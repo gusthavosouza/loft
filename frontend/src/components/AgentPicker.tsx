@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Search, X } from "lucide-react";
 import { type Agent } from "../lib/api";
 import { cx } from "../lib/format";
-import { mentionGroups, pickerChoices } from "../lib/mentionPicker";
+import { pickerChoices, pickerGroups } from "../lib/mentionPicker";
 import { MentionMenu } from "./MentionMenu";
 import { Sticker } from "./Sticker";
 
@@ -16,7 +16,7 @@ export function AgentPicker({ agents, project, value, onChange }: { agents: Agen
   const [index, setIndex] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const groups = mentionGroups(agents, project, query);
+  const groups = pickerGroups(agents, project, query);
   const choices = pickerChoices(groups);
   const at = Math.min(index, choices.length - 1);
 

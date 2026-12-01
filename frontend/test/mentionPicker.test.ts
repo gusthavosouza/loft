@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atQuery, insertMention, linkMentions, MENTION_TITLE, mentionedIn, mentionGroups, pickerChoices } from "../src/lib/mentionPicker.ts";
+import { atQuery, insertMention, linkMentions, MENTION_TITLE, mentionedIn, mentionGroups, pickerChoices, pickerGroups } from "../src/lib/mentionPicker.ts";
 
 const a = (name: string, project: string) => ({ id: name.toLowerCase().replace(/\s/g, "-"), name, project }) as never;
 const team = [a("Loft Dev", "loft"), a("Loft Dev 2", "loft"), a("Loft QA", "loft"), a("Web Dev", "shop"), a("Planner", "")];
@@ -66,4 +66,21 @@ test("a known agent's @mention in the thread becomes a link to its chat; other @
 
 test("an @mention in code stays code", () => {
   assert.equal(linkMentions("run `@Planner` and\n```\n@Planner\n```\n", team), "run `@Planner` and\n```\n@Planner\n```\n");
+});
+
+test("a mention in a fence that's ~~~, unclosed or indented stays code", () => {
+  for (const code of ["~~~\n@Planner\n~~~\n", "see\n```\n@Planner and the rest, cut short", "like this:\n\n    @Planner run\n\tand @Planner\n"]) {
+    assert.equal(linkMentions(code, team), code);
+  }
+  assert.ok(linkMentions("~~~\n@Planner\n~~~\nthen @Planner", team).endsWith(`then [@Planner](/agents/planner "${MENTION_TITLE}")`));
+});
+
+test("a mention that's already a link's text is left as that link", () => {
+  for (const md of ["[@Loft Dev](http://x.com)", "see [ask @Planner](https://x.com/a) now"]) assert.equal(linkMentions(md, team), md);
+});
+
+test("the Send to picker lists Devs first within each group, then by name", () => {
+  const r = (name: string, project: string, role: string) => ({ ...(a(name, project) as object), role }) as never;
+  const crew = [r("Ann QA", "loft", "qa"), r("Zed Dev", "loft", "dev"), r("Bob Lead", "shop", "lead"), r("Yan Dev", "shop", "dev")];
+  assert.deepEqual(pickerChoices(pickerGroups(crew, "loft", "")).map((x) => x?.name ?? "note"), ["note", "Zed Dev", "Ann QA", "Yan Dev", "Bob Lead"]);
 });

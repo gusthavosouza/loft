@@ -1,4 +1,5 @@
 import type { Agent } from "./api";
+import { issuePickerOrder } from "./team.ts";
 
 /** "@ho" at the end of the text: what's typed after the @, else undefined. */
 export const atQuery = (text: string) => /(?:^|[\s([{"'])@([^\s@]*)$/.exec(text)?.[1];
@@ -34,6 +35,9 @@ export function mentionedIn(text: string, agents: Agent[]): Agent[] {
   return agents.filter((a) => found.includes(a));
 }
 
+/** The Send to picker's groups: `mentionGroups` in `issuePickerOrder` (Devs first within each group, then by name). */
+export const pickerGroups = (agents: Agent[], project: string, query: string) => mentionGroups(issuePickerOrder(agents, project), project, query);
+
 /** The Send to picker's rows, in order: "Keep it as a note" (null), then the agents of `mentionGroups`. */
 export const pickerChoices = (groups: MentionGroup[]): (Agent | null)[] => [null, ...groups.flatMap((g) => g.agents)];
 
@@ -42,13 +46,14 @@ export const MENTION_TITLE = "loft-mention";
 
 /**
  * `text` (Markdown) with each @mention of a known agent, by `mentionedIn`'s rule, turned into a link to its chat
- * titled `MENTION_TITLE`. Code (fenced or inline) is left alone, and so is any other @text.
+ * titled `MENTION_TITLE`. Code (``` or ~~~ fenced, even unclosed, inline or indented), existing links and any other
+ * @text are left alone.
  */
 export function linkMentions(text: string, agents: Agent[]): string {
   const esc = (n: string) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const named = [...agents].filter((a) => a.name.trim()).sort((x, y) => y.name.length - x.name.length);
   return text
-    .split(/(```[\s\S]*?```|`[^`\n]*`)/)
+    .split(/(```[\s\S]*?(?:```|(?![\s\S]))|~~~[\s\S]*?(?:~~~|(?![\s\S]))|`[^`\n]*`|^(?: {4}|\t).*|\[[^\]\n]*\]\([^)\n]*\))/m)
     .map((part, i) => {
       if (i % 2 === 1) return part;
       const links: string[] = [];
