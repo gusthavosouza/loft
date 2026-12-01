@@ -2381,7 +2381,9 @@ async fn run_process(
                 }
                 capped = false;
                 // An error ends the run too, though it may come with no turns and nothing said (the first API call failed).
-                if (replied || ev["is_error"] == true) && bg.is_empty() {
+                // A turn a message sent now cut short isn't one, though claude reports it as `error_during_execution`.
+                let failed = ev["is_error"] == true && !aborted;
+                if (replied || failed) && bg.is_empty() {
                     // The run ends here, unless a message sent now is still on its way in: claude answers it first.
                     let grace = if close_input(state, agent_id, &mut stdin) { EXIT_GRACE } else { FOLLOW_UP_GRACE };
                     exit_by = Some(tokio::time::Instant::now() + grace);
@@ -2417,7 +2419,7 @@ async fn run_process(
                         a.total_cost_usd += cost;
                     })?;
                 }
-                if ev["is_error"].as_bool().unwrap_or(false) {
+                if failed {
                     let msg = ev["result"].as_str().or(ev["subtype"].as_str()).unwrap_or("run failed");
                     let msg = crate::login::with_fix(msg);
                     run_msg(quiet, state, agent_id, rid, "system", "error", &msg, json!({}));
@@ -2963,6 +2965,8 @@ pub(crate) mod tests {
     /// "goal-cap" is blocked by the goal and by a command Stop hook until claude's own limit ends the turn;
     /// "goal-hold" is blocked and waits for a message sent now: `/goal clear` clears it in a turn of its own;
     /// "goal-hold-resumed" does the same after the empty result (no turns, nothing said) a resume replays first.
+    /// "handoff" asks for a password, then takes two lines from its stdin as real claude does on Send now: each cuts the
+    /// turn short with an `error_during_execution` result (`aborted_tools`), and it answers both once the second is in.
     /// "hold-block" asks for a password, waits for a `go` file, is blocked by a Stop hook and then takes two lines
     /// from its stdin; "hold-plain" asks the same and replies at `go`, with no block.
     /// "/goal clear" as the prompt clears it, without a model turn; both then wait for their stdin to close.
@@ -3034,6 +3038,22 @@ case "$prompt" in *send-now*|*send-lost*)
   echo '{"type":"system","subtype":"init","session_id":"s1"}'
   said=$(printf '%s\n' "$next" | text)
   echo '{"type":"assistant","message":{"id":"g3","content":[{"type":"text","text":"Got it: '"$said"'"}]}}'
+  echo '{"type":"result","subtype":"success","result":"Got it","num_turns":1,"terminal_reason":"completed","session_id":"s1","total_cost_usd":0.02}'
+  cat > /dev/null
+  echo yes > stdin-closed
+  exit 0;;
+esac
+case "$prompt" in *handoff*)
+  echo '{"type":"assistant","message":{"id":"k1","content":[{"type":"text","text":"What is the password?"}]}}'
+  said=""
+  for i in 1 2; do
+    IFS= read -r next
+    printf '%s\n' "$next" >> sent.log
+    printf '%s\n' "$next" | sed 's/}$/,"isReplay":true}/'
+    said="$said $(printf '%s\n' "$next" | text)"
+    echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"terminal_reason":"aborted_tools","errors":["turn_handoff: the turn was stopped before any of its calls ran"],"session_id":"s1","total_cost_usd":0}'
+  done
+  echo '{"type":"assistant","message":{"id":"k2","content":[{"type":"text","text":"Got it:'"$said"'"}]}}'
   echo '{"type":"result","subtype":"success","result":"Got it","num_turns":1,"terminal_reason":"completed","session_id":"s1","total_cost_usd":0.02}'
   cat > /dev/null
   echo yes > stdin-closed
@@ -4112,6 +4132,31 @@ esac
         idle(&st, &a.id).await;
         assert!(sent_log(&ws).is_empty());
         assert!(st.db.get_message(&a.id, mine).unwrap().unwrap().meta.get("sent_now").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_now_twice_in_a_row_lands_both_and_the_run_carries_on() {
+        let (st, a) = fake_claude_state();
+        let ws = workspace(&st, &a.id);
+        enqueue(&st, &a.id, Some("handoff".into()), "user");
+        until("the run to be working", 60, || asked(&st, &a.id, 1)).await;
+        let one = enqueue_chat(&st, &a.id, "add these to the spec".into(), json!({})).unwrap().id;
+        let two = enqueue_chat(&st, &a.id, "in Portuguese please".into(), json!({})).unwrap().id;
+        assert!(send_now(&st, &a.id, one).unwrap());
+        assert!(send_now(&st, &a.id, two).unwrap());
+        until("the answer to both", 60, || st.db.list_messages(&a.id, 100, None).unwrap().iter().any(|m| m.content == "Got it: add these to the spec in Portuguese please")).await;
+        idle(&st, &a.id).await;
+        let msgs = st.db.list_messages(&a.id, 100, None).unwrap();
+        assert!(msgs.iter().all(|m| m.kind != "error"), "a handoff isn't an error: {msgs:?}");
+        assert_eq!(msgs.iter().filter(|m| m.kind == "run_start").count(), 1, "one run, carried on: {msgs:?}");
+        assert_eq!(msgs.iter().filter(|m| m.kind == "run_end").count(), 1, "{msgs:?}");
+        assert_eq!(sent_log(&ws).lines().count(), 2, "both went into the run");
+        for id in [one, two] {
+            assert_eq!(st.db.get_message(&a.id, id).unwrap().unwrap().meta["sent_now"], true);
+        }
+        assert!(st.rt.lock().unwrap().queued_messages.get(&a.id).is_none_or(|q| q.is_empty()), "nothing left to queue again");
+        assert!(ws.join("stdin-closed").exists(), "Loft closed claude's input at the end of the run, not before");
     }
 
     fn sent_log(ws: &std::path::Path) -> String {
