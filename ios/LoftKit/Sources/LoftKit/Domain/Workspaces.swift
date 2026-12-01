@@ -106,6 +106,12 @@ public struct CleanItem: Codable, Hashable, Identifiable {
         i.label = ""
         return i
     }
+    /// What Delete selected removes: the ticked rows shown, and the ticked folders opened inside them, at any depth. A
+    /// row a filter hides is never removed unseen, even if it was ticked.
+    public static func chosen(shown: [CleanItem], inside: [String: [CleanItem]?], ticked: Set<String>) -> [CleanItem] {
+        func rows(_ items: [CleanItem]) -> [CleanItem] { items.flatMap { [$0] + rows((inside[$0.path] ?? nil) ?? []) } }
+        return rows(shown).filter { ticked.contains($0.path) }
+    }
     /// The preview locks a clone until it is checked, for a client that doesn't check; Clean does, row by row, so it
     /// takes the lock off and `tickable(after:)` waits for a safe check instead.
     public static func unlockingToCheck(_ items: [CleanItem]) -> [CleanItem] {

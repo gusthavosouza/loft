@@ -38,6 +38,8 @@ struct CleanSheet: View {
     /// What idle agents left running, by agent id, and the agent whose Stop them is working.
     @State private var left: [String: [LeftProcess]] = [:]
     @State private var stoppingId: String?
+    /// Bumped by each load, so the checks run again even when the reloaded list is the same.
+    @State private var loads = 0
     /// Every item listed so far, opened folders' included, and those ticked.
     private var known: [CleanItem] { (items ?? []) + inside.values.flatMap { $0 ?? [] } }
     private var chosen: [CleanItem] { known.filter { ticked.contains($0.path) } }
@@ -66,7 +68,7 @@ struct CleanSheet: View {
             case .check: await load()
             }
         }
-        .task(id: items) { await checkOnOpen() }
+        .task(id: loads) { await checkOnOpen() }
     }
 
     /// Lists every agent's items; nothing is ticked.
@@ -76,6 +78,9 @@ struct CleanSheet: View {
             // Clones come unchecked ("Checking git…"); `checkOnOpen` checks each.
             items = CleanItem.unlockingToCheck(try await store.cleanPreview(agentId: nil))
             ticked = []
+            // No result from before the reload stands: each row is checked again.
+            checks = [:]
+            loads += 1
         } catch { self.error = APIError.from(error) }
     }
 
@@ -278,14 +283,16 @@ struct CleanSheet: View {
 
     private func runCheck(_ i: CleanItem) async {
         checks[i.path] = .some(nil)
+        // Not deletable while it is checked again; a safe result leaves it for the user to tick (git-ignored files like
+        // `.env` go with a clone).
+        tick(i.path, false)
         let c: GitCheck
         do { c = try await store.cleanCheck(agentId: i.agent, rel: i.rel) } catch {
-            if Task.isCancelled { return }
             c = GitCheck(state: "unknown", lines: ["Can't check: \(APIError.from(error).localizedDescription)"])
         }
+        // A reload cancelled it: its result belongs to the old list.
+        if Task.isCancelled { return }
         checks[i.path] = .some(c)
-        // A safe check only unlocks the row (git-ignored files like `.env` go with a clone); any other result unticks it.
-        if c.state != "safe" { tick(i.path, false) }
     }
 
     private func open(_ i: CleanItem) {

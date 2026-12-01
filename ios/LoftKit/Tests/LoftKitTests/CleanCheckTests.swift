@@ -48,6 +48,20 @@ final class CleanCheckTests: XCTestCase {
         XCTAssertEqual(item("folder", label: "reports and notes").afterCheck(safe).label, "reports and notes")
     }
 
+    func testDeleteSelectedTakesOnlyTheTickedRowsShownAndTheirOpenedFolders() {
+        func row(_ rel: String) -> CleanItem {
+            CleanItem(agent: "a", path: "/w/a/\(rel)", rel: rel, name: rel, kind: "folder", bytes: 1, changed: Date(), command: "",
+                      label: "", note: "", warning: "", ticked: false, blocked: "", opens: true)
+        }
+        let (shown, hidden) = (row("loft"), row("old"))
+        let inside: [String: [CleanItem]?] = ["/w/a/loft": [row("loft/backend")], "/w/a/loft/backend": [row("loft/backend/target")], "/w/a/old": [row("old/x")]]
+        let ticked: Set = ["/w/a/loft", "/w/a/loft/backend/target", "/w/a/old", "/w/a/old/x"]
+        XCTAssertEqual(CleanItem.chosen(shown: [shown], inside: inside, ticked: ticked).map(\.rel), ["loft", "loft/backend/target"],
+                       "a row a filter hides, and what is opened inside it, stay")
+        XCTAssertEqual(CleanItem.chosen(shown: [shown, hidden], inside: ["/w/a/loft": nil], ticked: ticked).map(\.rel), ["loft", "old"],
+                       "a folder still loading adds nothing")
+    }
+
     func testStatusSaysCheckingThenWhatTheCheckFound() {
         let clone = item("clone", toCheck: true)
         XCTAssertEqual(clone.status(checking: true, check: nil).text, "Checking git…")
