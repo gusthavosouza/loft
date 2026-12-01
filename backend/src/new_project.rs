@@ -120,7 +120,7 @@ fn make_dir(state: &AppState, name: &str) -> Result<PathBuf, ApiError> {
     let root = crate::sys::canonical(&root).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("the projects folder {} can't be read ({e})", root.display())))?;
     let dir = root.join(name);
     let workspaces = crate::sys::canonical(&state.cfg.storage_dir).unwrap_or_else(|_| state.cfg.storage_dir.clone());
-    if dir.parent() != Some(root.as_path()) || crate::sys::within(&dir, &workspaces) {
+    if dir.parent() != Some(root.as_path()) || dir.starts_with(&workspaces) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "That name points outside the projects folder.".into()));
     }
     match std::fs::create_dir(&dir) {

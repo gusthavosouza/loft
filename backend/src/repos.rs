@@ -194,7 +194,7 @@ pub fn project_dir(state: &AppState, project: &str) -> Option<std::path::PathBuf
     let root = state.settings.boot().projects_dir.canonical().ok()?;
     let dir = root.join(&name).canonical().ok()?;
     let workspaces = state.cfg.storage_dir.canonical().unwrap_or_else(|_| state.cfg.storage_dir.clone());
-    (crate::sys::within(&dir, &root) && !crate::sys::within(&dir, &workspaces)).then_some(dir)
+    (dir.starts_with(&root) && !dir.starts_with(&workspaces)).then_some(dir)
 }
 
 /// What's off about a project: `hint` is only worth a neutral note, otherwise the agent really can't work there.
