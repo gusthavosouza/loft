@@ -261,7 +261,8 @@ struct CleanSheet: View {
     private func statusText(_ i: CleanItem) -> (text: String, color: Color) {
         let check = checks[i.path] ?? nil
         let s = i.status(checking: checks[i.path] != nil && check == nil, check: check)
-        if s.locked || check.map({ $0.state != "safe" }) == true { return (s.text, Theme.attentionInk) }
+        // Locked is a warning; a clone not yet found safe (checking, unsafe, unknown) is neutral, as on the web.
+        if s.locked { return (s.text, Theme.attentionInk) }
         return (s.text, i.tickable(after: check) ? .green : .secondary)
     }
 

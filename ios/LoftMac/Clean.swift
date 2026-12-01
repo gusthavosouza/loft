@@ -199,7 +199,6 @@ struct CleanSheet: View {
         // A main clone found safe is deletable, as the preview leaves it without `defer`.
         let i = item.afterCheck(check)
         let status = i.status(checking: checks[i.path] != nil && check == nil, check: check)
-        let unsafe = status.locked || check.map { $0.state != "safe" } == true
         return HStack(alignment: .top, spacing: 10) {
             Text(depth == 0 ? name(i.agent) : "").foregroundStyle(.secondary).frame(width: 130, alignment: .leading).lineLimit(1)
             HStack(alignment: .top, spacing: 6) {
@@ -231,7 +230,8 @@ struct CleanSheet: View {
             Text(bytesText(i.bytes)).monospacedDigit().frame(width: 80, alignment: .trailing)
             Text(i.changed.shortAgo).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.text).foregroundStyle(unsafe ? Theme.attentionInk : i.tickable(after: check) ? Theme.working : Color.secondary).lineLimit(3)
+                // Locked is a warning; a clone not yet found safe (checking, unsafe, unknown) is neutral, as on the web.
+                Text(status.text).foregroundStyle(status.locked ? Theme.attentionInk : i.tickable(after: check) ? Theme.working : Color.secondary).lineLimit(3)
                 if !status.locked, !i.label.isEmpty { Text(i.label).font(.caption).foregroundStyle(.secondary) }
             }
             .frame(width: 180, alignment: .leading)
