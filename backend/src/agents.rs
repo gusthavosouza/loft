@@ -46,7 +46,7 @@ pub fn at_base(state: &AppState, a: &Agent) -> PathBuf {
     let projects = &state.settings.boot().projects_dir;
     let project = projects.join(a.project.trim());
     match (a.project.trim().is_empty(), project.canonical(), projects.canonical()) {
-        (false, Ok(p), Ok(root)) if crate::sys::within(&p, &root) && p.is_dir() => p,
+        (false, Ok(p), Ok(root)) if p.starts_with(&root) && p.is_dir() => p,
         _ => workspace(state, &a.id),
     }
 }

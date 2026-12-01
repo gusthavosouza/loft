@@ -246,13 +246,13 @@ fn safe_destination(new: &Path, root: &Path, projects_dir: &Path) -> Result<(), 
     }
     // Links anywhere above count: the real path decides.
     let real = key.canonical().map_err(|e| format!("couldn't resolve {}: {e}", key.display()))?;
-    if crate::sys::within(&real, &root.canonical().unwrap_or_else(|_| root.to_path_buf())) {
+    if real.starts_with(root.canonical().unwrap_or_else(|_| root.to_path_buf())) {
         return Err(format!("{} is inside Loft's checkout", real.display()));
     }
     let real_of = |p: &Path| p.canonical().unwrap_or_else(|_| p.to_path_buf());
     let projects_dir = real_of(projects_dir);
     let home = dirs::home_dir().map(|h| real_of(&h));
-    if crate::sys::within(&real, &projects_dir) && !home.is_some_and(|h| crate::sys::within(&h, &projects_dir)) {
+    if real.starts_with(&projects_dir) && !home.is_some_and(|h| h.starts_with(&projects_dir)) {
         return Err(format!("{} is inside the projects folder", real.display()));
     }
     // A home folder kept in git (dotfiles) is fine: GIT_CEILING_DIRECTORIES stops agents' git below it.
@@ -266,7 +266,7 @@ fn safe_destination(new: &Path, root: &Path, projects_dir: &Path) -> Result<(), 
 /// Loft uses, and nowhere else, whatever its folders are named (the old `<checkout>/agent-local-storage` included).
 /// Nothing is when `storage` isn't a full path.
 pub fn holds_in(folder: &Path, storage: &Path) -> bool {
-    storage.is_absolute() && crate::sys::within(folder, storage)
+    storage.is_absolute() && folder.starts_with(storage)
 }
 
 /// Replaces `from` with `to` in `file` when it holds it. False when it couldn't.

@@ -808,7 +808,7 @@ pub(crate) fn repo_dir(state: &AppState, project: &str, repo: &str) -> Result<st
     }
     let root = crate::repos::project_dir(state, project).ok_or_else(|| format!("there's no folder {project} in the projects folder"))?;
     crate::repos::project_dir(state, &format!("{project}/{repo}"))
-        .filter(|dir| crate::sys::within(dir, &root) && *dir != root && crate::repos::own_git_dir(dir))
+        .filter(|dir| dir.starts_with(&root) && *dir != root && crate::repos::own_git_dir(dir))
         .ok_or_else(|| format!("`{repo}` isn't a git repo of its own inside {project}"))
 }
 

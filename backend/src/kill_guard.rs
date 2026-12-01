@@ -3565,7 +3565,7 @@ pub async fn handle(
         let Ok(Some(a)) = state.db.get_agent(&agent_id) else { break };
         let at = change.folder.clone();
         let unchecked = change.command == TOO_COMPLEX;
-        if !unchecked && (!crate::sys::within(&at, &projects) || in_agent_storage(&at, &storage)) {
+        if !unchecked && (!at.starts_with(&projects) || in_agent_storage(&at, &storage)) {
             continue;
         }
         let folder = at.display().to_string();

@@ -1092,7 +1092,7 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
 
 /// Adds `path` to the plan when it is a real directory inside `root`.
 fn folder(root: &Path, id: &str, rel: &str, path: PathBuf, changed: SystemTime, p: &mut Plan) {
-    if !path.canonical().is_ok_and(|c| crate::sys::within(&c, root)) {
+    if !path.canonical().is_ok_and(|c| c.starts_with(root)) {
         p.skipped.push(skip(id, rel, "outside agent-local-storage"));
         return;
     }
@@ -1137,7 +1137,7 @@ fn trim_deps(root: &Path, id: &str, shared: &Path, mut total: u64, now: SystemTi
         f.files.push((file, bytes));
     }
     for f in by_dir {
-        if f.path.canonical().is_ok_and(|c| crate::sys::within(&c, root)) {
+        if f.path.canonical().is_ok_and(|c| c.starts_with(root)) {
             p.folders.push(f);
         } else {
             p.skipped.push(skip(id, &f.rel, "outside agent-local-storage"));
@@ -1365,7 +1365,7 @@ fn remove(root: &Path, path: &Path) -> Result<(), String> {
     if !path.symlink_metadata().is_ok_and(|m| m.is_dir() || m.is_file()) {
         return Err("no longer there".into());
     }
-    if !path.canonical().is_ok_and(|p| crate::sys::within(&p, root)) {
+    if !path.canonical().is_ok_and(|p| p.starts_with(root)) {
         return Err("outside agent-local-storage".into());
     }
     remove_under(root, path)
