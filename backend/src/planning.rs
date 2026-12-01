@@ -4599,9 +4599,40 @@ pub(crate) mod tests {
         assert_eq!(standing(&st, slug, 41).0, "review", "#41 waits for the head's newest submit");
         assert_eq!(standing(&st, slug, 42).0, "review");
 
-        crate::delivery::update(&st, slug, 40, |d| d.ticket_mut(42).unwrap().submitted_at = ago(11));
+        // A grace later: the newest submit and Loft's first sight of the head are both that old.
+        crate::delivery::update(&st, slug, 40, |d| {
+            d.ticket_mut(42).unwrap().submitted_at = ago(11);
+            d.ci_none_since = ago(11);
+        });
         crate::delivery::follow_all(&st).await;
         assert_eq!((standing(&st, slug, 41).0, standing(&st, slug, 42).0), ("closed".into(), "closed".into()));
+    }
+
+    #[tokio::test]
+    async fn a_head_pushed_before_its_submit_does_not_pass_no_ci_ran_on_an_older_submits_grace() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/ci-push-first";
+        let (_dev, _) = building_both(&st, &fake, "ci-push-first", &[]).await;
+        fake.route("GET", &format!("/repos/{slug}/actions/workflows"), 200, json!({ "total_count": 1, "workflows": [{ "name": "CI", "state": "active" }] }));
+        let ago = |m: i64| (chrono::Utc::now() - chrono::Duration::minutes(m)).to_rfc3339();
+        // #41 submitted 11 minutes ago; the Dev just pushed #42's commits (the head, no check yet) and hasn't submitted it.
+        crate::delivery::update(&st, slug, 40, |d| {
+            let t = d.ticket_mut(41).unwrap();
+            t.state = "review".into();
+            t.commits = vec!["fed4321abc".into()];
+            t.submitted_at = ago(11);
+            t.verdicts = [("ci".to_string(), "pending".to_string())].into();
+            d.ticket_mut(42).unwrap().commits = vec!["0123abcd".into()];
+        });
+        crate::delivery::follow_all(&st).await;
+        assert_eq!(standing(&st, slug, 41).0, "review", "a head Loft saw just now waits the grace, whatever #41's submit");
+        crate::delivery::follow_all(&st).await;
+        assert_eq!(standing(&st, slug, 41).0, "review", "the head keeps the time Loft first saw it");
+
+        // The same head, still with no check, a grace later: no CI ran, and #41 passes.
+        crate::delivery::update(&st, slug, 40, |d| d.ci_none_since = ago(11));
+        crate::delivery::follow_all(&st).await;
+        assert_eq!(standing(&st, slug, 41).0, "closed");
     }
 
     #[tokio::test]

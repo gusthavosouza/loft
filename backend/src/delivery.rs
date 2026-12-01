@@ -85,6 +85,8 @@ pub fn record_spec(state: &AppState, repo: &str, spec: i64, project: &str, plann
             billing: None,
             infra: None,
             ci_queued_since: String::new(),
+            ci_none_head: String::new(),
+            ci_none_since: String::new(),
             workflows: None,
             last_notes: String::new(),
             migrated: false,
@@ -2666,9 +2668,9 @@ async fn follow_ci(state: &AppState, d: &Delivery) -> Result<String, String> {
                 _ => "the repo runs no CI on its branch".to_string(),
             };
             let mut numbers: Vec<i64> = ready.iter().map(|t| t.number).collect();
-            // No check ran: the head waits the grace from the newest submit it includes, so a head pushed seconds ago
-            // never passes on an older ticket's grace.
-            if matches!(ci, Ci::NoneRan) && !past_grace(newest_submit(&ready), grace) {
+            // No check ran: the head waits the grace from the newest submit it includes, or from when Loft first saw
+            // it if later, so a head pushed seconds ago (its ticket not submitted yet) never passes on an older ticket's grace.
+            if matches!(ci, Ci::NoneRan) && !past_grace(newest_submit(&ready).max(&head_seen(state, d, &head)?), grace) {
                 numbers.clear();
             }
             // Said before they pass: passing can close them and end the Delivery.
@@ -2690,6 +2692,16 @@ async fn follow_ci(state: &AppState, d: &Delivery) -> Result<String, String> {
             }
         }
     }
+}
+
+/// When Loft first saw `head` with no check on it: now, the first time; kept on `d` across polls.
+fn head_seen(state: &AppState, d: &Delivery, head: &str) -> Result<String, String> {
+    if d.ci_none_head == head && !d.ci_none_since.is_empty() {
+        return Ok(d.ci_none_since.clone());
+    }
+    let now = crate::db::now();
+    update(state, &d.repo, d.spec, |d| (d.ci_none_head, d.ci_none_since) = (head.to_string(), now.clone())).ok_or("The Delivery record couldn't be saved.")?;
+    Ok(now)
 }
 
 /// [`follow_ci`] for a reply: its lines, or `waiting` when nothing changed. A GitHub error is logged and counts

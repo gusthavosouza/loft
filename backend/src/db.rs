@@ -133,6 +133,12 @@ pub struct Delivery {
     /// queued and when the CI last moved, or when Resume gave it another `CI_QUEUE_MINUTES`. Empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ci_queued_since: String,
+    /// The branch head Loft last saw with no check on it, and since when (RFC 3339): a head's "no CI ran" grace counts
+    /// from when it showed up, not only from a submit. Empty until then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ci_none_head: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ci_none_since: String,
     /// The notes of the last changes verdict (a ticket's reviewer, or the final Code Review): Resume on a
     /// ticket or final review waiting for the user hands them to the Dev.
     #[serde(default)]
@@ -1910,6 +1916,8 @@ impl Db {
                 billing: None,
                 infra: None,
                 ci_queued_since: String::new(),
+                ci_none_head: String::new(),
+                ci_none_since: String::new(),
                 workflows: None,
                 last_notes: String::new(),
                 migrated: true,
