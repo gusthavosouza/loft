@@ -113,12 +113,13 @@ export function GrillBar({ agent, session, fullScreen = false }: { agent: Agent;
   return (
     <>
       {fullScreen ? (
-        <div className="flex items-center gap-3" role="status">
+        <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
             {wait?.kind === "live" ? (
               <RunIndicator running startedAt={since} status={wait.text} />
             ) : (
-              <div className="truncate font-mono text-[11px] text-fg-3">
+              <div className="truncate font-mono text-[11px] text-fg-3" role="status">
+                {paused && <span className="mr-1.5 inline-block size-1.5 rounded-full bg-warn align-middle" aria-hidden="true" />}
                 {paused && !wait && <span className="text-warn">Paused · </span>}
                 {wait?.kind === "paused" ? <span className="text-warn">{where}</span> : where}
               </div>
@@ -130,7 +131,7 @@ export function GrillBar({ agent, session, fullScreen = false }: { agent: Agent;
           {sendButton}
         </div>
       ) : (
-      <div className={cx("mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-3 py-2", paused ? "border-warn/30 bg-warn/[0.07]" : "border-accent/25 bg-accent/[0.05]")} role="status">
+      <div className={cx("mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-3 py-2", paused ? "border-warn/30 bg-warn/[0.07]" : "border-accent/25 bg-accent/[0.05]")}>
         <MessagesSquare className={cx("size-4 shrink-0", paused ? "text-warn" : "text-accent")} />
         <div className="min-w-0 flex-1 basis-40">
           <div className="truncate text-[13px] text-fg">
@@ -138,11 +139,12 @@ export function GrillBar({ agent, session, fullScreen = false }: { agent: Agent;
           </div>
           <div className="truncate font-mono text-[11px] text-fg-3">
             {wait?.kind === "live" && (
-              <>
+              <span aria-hidden="true">
                 <span className="inline-block text-accent motion-safe:animate-star">✻</span> <RunTimer startedAt={since} /> ·{" "}
-              </>
+              </span>
             )}
-            {where}
+            {/* The one live region: the text only, never the ticking timer. */}
+            <span role="status">{where}</span>
           </div>
           {progress}
         </div>
