@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's own test runner; Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { interviewOpen, interviewPath, interviewShows, nextQuestion, questionAnchor, roundWait } from "../src/lib/interview.ts";
+import { interviewOpen, interviewPath, interviewShows, nextQuestion, questionAnchor, roundWait, stopPageOverscroll } from "../src/lib/interview.ts";
 import type { GrillQuestion, GrillSession } from "../src/lib/api.ts";
 
 const session = (over: Partial<GrillSession>): GrillSession => ({
@@ -66,4 +66,14 @@ test("an open round, or an ended interview, isn't a wait", () => {
   assert.equal(roundWait(session({}), true), null);
   assert.equal(roundWait(session({ state: "paused" }), false), null);
   assert.equal(roundWait(session({ state: "ended", waiting: true }), true), null);
+});
+
+test("while the modal is open the page doesn't overscroll, and closing it puts the page's setting back", () => {
+  const doc = { documentElement: { style: { overscrollBehaviorY: "" } }, body: { style: { overscrollBehaviorY: "auto" } } };
+  const restore = stopPageOverscroll(doc);
+  assert.equal(doc.documentElement.style.overscrollBehaviorY, "none");
+  assert.equal(doc.body.style.overscrollBehaviorY, "none");
+  restore();
+  assert.equal(doc.documentElement.style.overscrollBehaviorY, "");
+  assert.equal(doc.body.style.overscrollBehaviorY, "auto");
 });

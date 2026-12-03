@@ -34,3 +34,16 @@ export function roundWait(s: GrillSession, running: boolean): { kind: "live" | "
   if (!running) return { kind: "stopped", text: `Stopped before ${next}` };
   return { kind: "live", text: `Preparing ${next}…` };
 }
+
+type Styled = { style: { overscrollBehaviorY: string } };
+
+/**
+ * While the interview modal is open, the page under it doesn't overscroll: no Safari bounce dragging the modal down and
+ * no pull-to-refresh at the top of its list. Returns what puts the page's own setting back when it closes.
+ */
+export function stopPageOverscroll(doc: { documentElement: Styled; body: Styled }): () => void {
+  const els = [doc.documentElement, doc.body];
+  const before = els.map((e) => e.style.overscrollBehaviorY);
+  for (const e of els) e.style.overscrollBehaviorY = "none";
+  return () => els.forEach((e, i) => (e.style.overscrollBehaviorY = before[i]));
+}

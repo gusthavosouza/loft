@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ArrowLeft, X } from "lucide-react";
 import type { Agent, GrillSession } from "../../lib/api";
-import { interviewShows, roundWait } from "../../lib/interview";
+import { interviewShows, roundWait, stopPageOverscroll } from "../../lib/interview";
 import { Dialog } from "../../components/Dialog";
 import { GrillBar } from "./GrillBar";
 import { QuestionCard } from "./GrillRound";
@@ -33,12 +33,15 @@ export function InterviewView({ agent, session }: { agent: Agent; session: Grill
     else if (seen.current) closeRef.current();
   }, [shows]);
 
+  // No page bounce or pull-to-refresh in iPhone Safari while open; the list itself still scrolls.
+  useEffect(() => stopPageOverscroll(document), []);
+
   return (
     <Dialog title={`Interview with ${agent.name}`} size="page" id={BOX}
       // A column, so a short round still puts the footer at the bottom. At phone width: fields at 16px, or iOS Safari zooms the page in on focus and
       // leaves the footer cut off, with their placeholders on one line (a one-row field would show a sliver of a second);
       // scroll padding, so a field scrolled into view clears the sticky header and footer.
-      className="flex scroll-pt-28 scroll-pb-24 flex-col max-sm:[&_.input]:text-base max-sm:[&_.input]:placeholder:truncate"
+      className="flex overscroll-contain scroll-pt-28 scroll-pb-24 flex-col max-sm:[&_.input]:text-base max-sm:[&_.input]:placeholder:truncate"
       onClose={() => closeRef.current()} style={aboveKeyboard}>
       {/* Header and footer opaque, no backdrop blur: a filter would trap the End confirmation's fixed overlay inside them. */}
       <div className="sticky top-0 z-10 shrink-0 border-b border-line bg-ink-950">
