@@ -6,6 +6,7 @@ import { cx } from "../../lib/format";
 import { ConfirmDialog } from "../../components/Dialog";
 import { interviewPath, nextQuestion, questionAnchor, roundWait } from "../../lib/interview";
 import { RunIndicator, RunTimer } from "../../components/RunTimer";
+import { useNow } from "../../lib/useNow";
 import { ActionButton } from "../../components/ActionButton";
 import { ErrorLine } from "../../components/Callout";
 import { useAction } from "../../lib/useAction";
@@ -43,7 +44,11 @@ export function GrillBar({ agent, session, fullScreen = false }: { agent: Agent;
   const next = nextQuestion(session);
   const draft = useNoteDraft(session.session_id, session.waiting ? null : session.round);
   const noted = !!draft.text.trim() || draft.images.length > 0;
-  const wait = roundWait(session, !!agent.running);
+  // Ticks only while a wait has no run, so the grace runs out into "Stopped" on its own.
+  const now = useNow(1000, !agent.running && (session.round == null || session.waiting));
+  const wait = roundWait(session, !!agent.running, now);
+  // Before its run reports in, the wait counts from the round's send (the session's last change).
+  const since = agent.running ? agent.last_run_at : session.updated_at;
   const where =
     wait ? wait.text
     : (next ? `Round ${session.round} · Question ${next.n} of ${next.total}` : `Round ${session.round} · all ${total} answered`) + (noted ? " · with a note" : "");
@@ -111,7 +116,7 @@ export function GrillBar({ agent, session, fullScreen = false }: { agent: Agent;
         <div className="flex items-center gap-3" role="status">
           <div className="min-w-0 flex-1">
             {wait?.kind === "live" ? (
-              <RunIndicator running startedAt={agent.last_run_at} status={wait.text} />
+              <RunIndicator running startedAt={since} status={wait.text} />
             ) : (
               <div className="truncate font-mono text-[11px] text-fg-3">
                 {paused && !wait && <span className="text-warn">Paused · </span>}
@@ -134,7 +139,7 @@ export function GrillBar({ agent, session, fullScreen = false }: { agent: Agent;
           <div className="truncate font-mono text-[11px] text-fg-3">
             {wait?.kind === "live" && (
               <>
-                <span className="inline-block text-accent motion-safe:animate-star">✻</span> <RunTimer startedAt={agent.last_run_at} /> ·{" "}
+                <span className="inline-block text-accent motion-safe:animate-star">✻</span> <RunTimer startedAt={since} /> ·{" "}
               </>
             )}
             {where}

@@ -6,6 +6,8 @@ export const interviewPath = (agentId: string) => `/agents/${agentId}?interview=
 /** Whether the chat's URL opens the interview modal. */
 export const interviewOpen = (search: string) => new URLSearchParams(search).get("interview") === "1";
 
+export const STOPPED_GRACE_MS = 10_000;
+
 /** What the full-screen interview shows: the open round's questions, a wait for the next one, or no interview. */
 export function interviewShows(s: GrillSession | null): "round" | "waiting" | "none" {
   if (!s || s.state === "ended") return "none";
@@ -25,13 +27,14 @@ export const questionAnchor = (session: string, round: number, question: string)
 /**
  * While the agent prepares a round (the first, or the next after one was sent): `live` while its run goes on, `paused`
  * when the user paused the interview, `stopped` when the run ended without the round, so the wait never spins forever.
- * Null when no round is being prepared.
+ * Null when no round is being prepared. The agent's run is reported a moment after the round is sent, so for
+ * `STOPPED_GRACE_MS` after the session's last change a wait without a run still counts as live.
  */
-export function roundWait(s: GrillSession, running: boolean): { kind: "live" | "paused" | "stopped"; text: string } | null {
+export function roundWait(s: GrillSession, running: boolean, now: number): { kind: "live" | "paused" | "stopped"; text: string } | null {
   if (s.state === "ended" || (s.round != null && !s.waiting)) return null;
   const next = s.round == null ? "the first round" : `round ${s.round + 1}`;
   if (s.state === "paused") return { kind: "paused", text: `Paused · Preparing ${next}` };
-  if (!running) return { kind: "stopped", text: `Stopped before ${next}` };
+  if (!running && now - Date.parse(s.updated_at) > STOPPED_GRACE_MS) return { kind: "stopped", text: `Stopped before ${next}` };
   return { kind: "live", text: `Preparing ${next}…` };
 }
 

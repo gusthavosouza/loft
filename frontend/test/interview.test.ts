@@ -1,12 +1,12 @@
 // Run with `npm test` (Node's own test runner; Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { interviewOpen, interviewPath, interviewShows, nextQuestion, questionAnchor, roundWait, stopPageOverscroll } from "../src/lib/interview.ts";
+import { interviewOpen, interviewPath, interviewShows, nextQuestion, questionAnchor, roundWait, STOPPED_GRACE_MS, stopPageOverscroll } from "../src/lib/interview.ts";
 import type { GrillQuestion, GrillSession } from "../src/lib/api.ts";
 
 const session = (over: Partial<GrillSession>): GrillSession => ({
   session_id: "s", agent_id: "a", state: "active", end_reason: null, topic: "t", round: 2, total: 3, answered: 1,
-  waiting: false, questions: [{ id: "q", state: "open" } as GrillQuestion], started_at: "", updated_at: "", ...over,
+  waiting: false, questions: [{ id: "q", state: "open" } as GrillQuestion], started_at: "", updated_at: "2026-12-03T18:00:00Z", ...over,
 });
 
 test("the full-screen interview is a modal over the agent's chat, kept in its URL", () => {
@@ -47,25 +47,35 @@ test("a question card's anchor names its session, round and question", () => {
   assert.equal(questionAnchor("s1", 2, "q3"), "s1:2:q3");
 });
 
+const sent = Date.parse("2026-12-03T18:00:00Z");
+const later = sent + STOPPED_GRACE_MS + 1;
+
 test("while a round is prepared, the wait is live as long as the agent runs", () => {
-  assert.deepEqual(roundWait(session({ state: "preparing", round: null }), true), { kind: "live", text: "Preparing the first round…" });
-  assert.deepEqual(roundWait(session({ waiting: true }), true), { kind: "live", text: "Preparing round 3…" });
+  assert.deepEqual(roundWait(session({ state: "preparing", round: null }), true, later), { kind: "live", text: "Preparing the first round…" });
+  assert.deepEqual(roundWait(session({ waiting: true }), true, later), { kind: "live", text: "Preparing round 3…" });
+});
+
+test("right after Send round, before the agent's run reports in, the wait is live, not stopped", () => {
+  const s = session({ waiting: true, updated_at: new Date(sent).toISOString() });
+  assert.deepEqual(roundWait(s, false, sent + 2_000), { kind: "live", text: "Preparing round 3…" });
+  assert.deepEqual(roundWait(s, false, sent + STOPPED_GRACE_MS), { kind: "live", text: "Preparing round 3…" });
+  assert.deepEqual(roundWait(s, false, later), { kind: "stopped", text: "Stopped before round 3" });
 });
 
 test("a wait whose run ended without the round says so instead of spinning", () => {
-  assert.deepEqual(roundWait(session({ waiting: true }), false), { kind: "stopped", text: "Stopped before round 3" });
-  assert.deepEqual(roundWait(session({ state: "preparing", round: null }), false), { kind: "stopped", text: "Stopped before the first round" });
+  assert.deepEqual(roundWait(session({ waiting: true }), false, later), { kind: "stopped", text: "Stopped before round 3" });
+  assert.deepEqual(roundWait(session({ state: "preparing", round: null }), false, later), { kind: "stopped", text: "Stopped before the first round" });
 });
 
 test("a paused wait reads Paused, running or not", () => {
-  assert.deepEqual(roundWait(session({ state: "paused", waiting: true }), true), { kind: "paused", text: "Paused · Preparing round 3" });
-  assert.deepEqual(roundWait(session({ state: "paused", waiting: true }), false), { kind: "paused", text: "Paused · Preparing round 3" });
+  assert.deepEqual(roundWait(session({ state: "paused", waiting: true }), true, later), { kind: "paused", text: "Paused · Preparing round 3" });
+  assert.deepEqual(roundWait(session({ state: "paused", waiting: true }), false, later), { kind: "paused", text: "Paused · Preparing round 3" });
 });
 
 test("an open round, or an ended interview, isn't a wait", () => {
-  assert.equal(roundWait(session({}), true), null);
-  assert.equal(roundWait(session({ state: "paused" }), false), null);
-  assert.equal(roundWait(session({ state: "ended", waiting: true }), true), null);
+  assert.equal(roundWait(session({}), true, later), null);
+  assert.equal(roundWait(session({ state: "paused" }), false, later), null);
+  assert.equal(roundWait(session({ state: "ended", waiting: true }), true, later), null);
 });
 
 test("while the modal is open the page doesn't overscroll, and closing it puts the page's setting back", () => {

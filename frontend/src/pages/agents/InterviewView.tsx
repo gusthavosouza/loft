@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import { ArrowLeft, X } from "lucide-react";
 import type { Agent, GrillSession } from "../../lib/api";
 import { interviewShows, roundWait, stopPageOverscroll } from "../../lib/interview";
+import { useNow } from "../../lib/useNow";
 import { Dialog } from "../../components/Dialog";
 import { GrillBar } from "./GrillBar";
 import { QuestionCard } from "./GrillRound";
@@ -20,6 +21,7 @@ export function InterviewView({ agent, session }: { agent: Agent; session: Grill
   const { state } = useLocation();
   const shows = interviewShows(session);
   const aboveKeyboard = useAboveKeyboard();
+  const now = useNow(1000, shows === "waiting" && !agent.running);
   // Opened from the chat's button: Back, so the chat's history entry is the one left. A direct link: drop the param.
   const fromChat = !!(state as { fromChat?: boolean } | null)?.fromChat;
   const close = () => (fromChat ? navigate(-1) : navigate(`/agents/${agent.id}`, { replace: true }));
@@ -66,7 +68,7 @@ export function InterviewView({ agent, session }: { agent: Agent; session: Grill
             <RoundNote key={`${session.session_id}:${session.round}`} agentId={agent.id} sessionId={session.session_id} round={session.round!} card />
           </>
         ) : shows === "waiting" && session ? (
-          roundWait(session, !!agent.running)?.kind === "stopped" ? (
+          roundWait(session, !!agent.running, now)?.kind === "stopped" ? (
             <p className="py-16 text-[15px] text-fg-3" role="status">
               {agent.name} stopped before the round was ready. Ask it in the chat to carry on, or end the interview.
             </p>
