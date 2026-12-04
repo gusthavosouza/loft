@@ -545,6 +545,19 @@ fn clean_mockups(st: &AppState, path: PathBuf, leftovers: &[crate::design::Lefto
     }
 }
 
+/// Removes the spec mockups folders `planned` found left over at the sweep's start, into `log`, showing it after
+/// each; `now` reads them again first, once, as a spec may have reopened since.
+fn sweep_mockups(st: &AppState, planned: &[crate::design::Leftover], now: impl FnOnce() -> Vec<crate::design::Leftover>, log: &mut Log, show: &dyn Fn(&Log)) {
+    let now = if planned.iter().any(|l| l.kept.is_none()) { now() } else { vec![] };
+    for l in planned {
+        match &l.kept {
+            Some(why) => log.skipped.push(skip("", &format!("spec-mockups/{}", l.name), why)),
+            None => clean_mockups(st, l.path.clone(), &now, log),
+        }
+        show(log);
+    }
+}
+
 /// `items` with the git check run on each clone and worktree of an agent that isn't working, and on each `scratch/`
 /// entry that holds git repos: a safe one can be ticked, any other is locked with what the check found. With `defer`,
 /// a clone or worktree isn't checked here, as there may be dozens and a check takes seconds: it comes back locked
@@ -859,13 +872,7 @@ pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticke
         apply(&root, p.folders, &busy, SystemTime::now(), &tickets, &git, &clone_git, &mut log, &show);
         // After the clones: a removed clone's entries go with it.
         sweep_derived(derived_root(&st).as_deref(), storage, only.as_deref(), &busy, SystemTime::now(), idle, &mut log, &show);
-        for l in &leftovers {
-            match &l.kept {
-                Some(why) => log.skipped.push(skip("", &format!("spec-mockups/{}", l.name), why)),
-                None => clean_mockups(&st, l.path.clone(), &leftovers, &mut log),
-            }
-            show(&log);
-        }
+        sweep_mockups(&st, &leftovers, || rt.block_on(crate::design::leftovers(&st)), &mut log, &show);
         log.running = false;
         log.ended_at = Some(Local::now());
         log.title = what.into();
@@ -5726,6 +5733,37 @@ mod tests {
         assert!(dirs[0].exists());
         run(&st, None, None, false).await;
         assert!(!dirs[0].exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn spec_mockups_whose_spec_reopened_during_the_sweep_are_kept() {
+        let st = crate::planning::tests::state();
+        let local = crate::delivery::local_repo("web");
+        let plan = |status: &str| crate::db::Task { id: "plan-1".into(), title: "Plan 1".into(), status: status.into(), kind: "work".into(), ..Default::default() };
+        st.db.save_task(&plan("done")).unwrap();
+        crate::delivery::record_spec(&st, &local, 1, "web", "", "spec/1-x");
+        crate::delivery::update(&st, &local, 1, |d| (d.local, d.spec_id, d.title, d.state) = (true, "plan-1".into(), "Plan 1".into(), "running".into())).unwrap();
+        let dir = mockups_of(&st, &local, 1);
+        let planned = crate::design::leftovers(&st).await;
+        assert!(planned.iter().any(|l| l.path == dir && l.kept.is_none()), "{planned:?}");
+        let log = tokio::task::spawn_blocking({
+            let st = st.clone();
+            move || {
+                let rt = tokio::runtime::Handle::current();
+                let mut log = Log::default();
+                // The plan reopens while the sweep is on the workspaces.
+                let now = || {
+                    st.db.save_task(&plan("in_progress")).unwrap();
+                    rt.block_on(crate::design::leftovers(&st))
+                };
+                sweep_mockups(&st, &planned, now, &mut log, &|_| {});
+                log
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(log.skipped.iter().map(|s| s.reason.as_str()).collect::<Vec<_>>(), ["kept: spec \"Plan 1\" in progress"]);
+        assert!(dir.exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
