@@ -341,16 +341,16 @@ private struct ReadableLineLimit: ViewModifier {
 }
 
 extension View {
-    /// Text in `Theme.failureInk` for a destructive button, but only while it's enabled: an explicit
-    /// foreground style would otherwise override the disabled grey and keep a busy Deny red.
+    /// Text in `Theme.failureInk` for a destructive button while it's enabled, grey while it's disabled.
+    /// An explicit ink would keep a busy Deny red, and a List row drops back to primary text and a tint icon.
     func failureInkWhenEnabled() -> some View { modifier(FailureInkWhenEnabled()) }
 }
 
 private struct FailureInkWhenEnabled: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if isEnabled { content.foregroundStyle(Theme.failureInk) } else { content }
+    func body(content: Content) -> some View {
+        content.foregroundStyle(isEnabled ? AnyShapeStyle(Theme.failureInk) : AnyShapeStyle(.secondary))
     }
 }
 
