@@ -155,6 +155,20 @@ pub struct Folder {
     /// When not empty, only these files in it go (and what each frees), not the folder.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<(PathBuf, u64)>,
+    /// What [`apply`] reads again just before it removes the folder.
+    #[serde(skip)]
+    pub again: Again,
+}
+
+/// The rules a folder was planned by that [`apply`] checks again just before removing it, as planning did: the plan
+/// is minutes old by then, and an agent may have written in it or a ticket reopened meanwhile.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Again {
+    /// It goes only when its newest change, read now by this, is that old.
+    pub idle: Option<(Duration, fn(&Path) -> SystemTime)>,
+    /// A `scratch/<n>` entry: it stays while ticket `n` is open, goes a day after it closed, and 7 days after its
+    /// last change when GitHub can't say.
+    pub ticket: Option<u64>,
 }
 
 /// What a run leaves, and why.
@@ -838,7 +852,7 @@ pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticke
             save(&st, &log);
         }
         let root = storage.canonical().unwrap_or_default();
-        apply(&root, p.folders, &busy, &git, &clone_git, &mut log, &show);
+        apply(&root, p.folders, &busy, SystemTime::now(), &tickets, &git, &clone_git, &mut log, &show);
         // After the clones: a removed clone's entries go with it.
         sweep_derived(derived_root(&st).as_deref(), storage, only.as_deref(), &busy, SystemTime::now(), idle, &mut log, &show);
         for l in &leftovers {
@@ -1177,15 +1191,27 @@ fn holds_git(path: &Path) -> bool {
 /// When `path` last changed: its newest file's mtime or ctime, whichever is later. A copy that kept old mtimes
 /// (`cp -p`, `tar x`) still has a ctime of the day it arrived.
 fn changed_of(path: &Path) -> SystemTime {
-    fn ctime(path: &Path) -> SystemTime {
-        let Ok(m) = path.symlink_metadata() else { return SystemTime::UNIX_EPOCH };
-        let own = crate::sys::ctime(&m);
-        if !m.is_dir() {
-            return own;
-        }
-        std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| ctime(&e.path())).fold(own, SystemTime::max)
-    }
     measure(path).1.max(ctime(path))
+}
+
+/// [`changed_of`], walked now: [`measure`] answers what the sweep measured when it planned.
+fn changed_now(path: &Path) -> SystemTime {
+    measure_now(path).1.max(ctime(path))
+}
+
+/// `path`'s newest file's change, walked now.
+fn newest_now(path: &Path) -> SystemTime {
+    measure_now(path).1
+}
+
+/// The newest ctime in `path`.
+fn ctime(path: &Path) -> SystemTime {
+    let Ok(m) = path.symlink_metadata() else { return SystemTime::UNIX_EPOCH };
+    let own = crate::sys::ctime(&m);
+    if !m.is_dir() {
+        return own;
+    }
+    std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| ctime(&e.path())).fold(own, SystemTime::max)
 }
 
 /// The test output in a workspace's `notes/`, at most four folders down; a match isn't opened.
@@ -1221,7 +1247,7 @@ fn plan_scratch(storage: &Path, only: Option<&str>, busy: &dyn Fn(&str) -> bool,
         let ws = e.path();
         let rel = |path: &Path| crate::sys::forward_slashes(path.strip_prefix(&ws).unwrap_or(path));
         // A scratch entry with repos in it is planned only when the git check finds nothing to lose.
-        let go = |path: PathBuf, changed: SystemTime, p: &mut Plan| {
+        let go = |path: PathBuf, changed: SystemTime, again: Again, p: &mut Plan| {
             // A scratch entry that is build output by its signature is already planned.
             if p.folders.iter().any(|f| f.path == path) {
                 return;
@@ -1231,14 +1257,14 @@ fn plan_scratch(storage: &Path, only: Option<&str>, busy: &dyn Fn(&str) -> bool,
                 None => {
                     // Its build output found by signature goes with it: one line, its bytes counted once.
                     p.folders.retain(|f| !f.path.starts_with(&path));
-                    folder(&root, &id, &rel(&path), path, changed, p);
+                    folder(&root, &id, &rel(&path), path, changed, again, p);
                 }
             }
         };
-        let old = |path: PathBuf, p: &mut Plan| {
+        let old = |path: PathBuf, ticket: Option<u64>, p: &mut Plan| {
             let changed = changed_of(&path);
             if now.duration_since(changed).unwrap_or_default() >= TEST_IDLE {
-                go(path, changed, p);
+                go(path, changed, Again { idle: Some((TEST_IDLE, changed_now)), ticket }, p);
             } else {
                 p.skipped.push(skip(&id, &rel(&path), "younger than 7 days"));
             }
@@ -1252,19 +1278,20 @@ fn plan_scratch(storage: &Path, only: Option<&str>, busy: &dyn Fn(&str) -> bool,
             match ticket_number(&name).map(|n| (n, ticket(&id, n))) {
                 Some((n, Ticket::Open)) => p.skipped.push(skip(&id, &rel(&path), &format!("#{n} is open"))),
                 // A day unchanged too: the number may belong to another project's ticket.
-                Some((_, t)) if t.done() => {
+                Some((n, t)) if t.done() => {
                     let changed = changed_of(&path);
                     if now.duration_since(changed).unwrap_or_default() >= Duration::from_secs(24 * 60 * 60) {
-                        go(path, changed, p);
+                        go(path, changed, Again { idle: Some((Duration::from_secs(24 * 60 * 60), changed_now)), ticket: Some(n) }, p);
                     } else {
                         p.skipped.push(skip(&id, &rel(&path), "younger than 1 day"));
                     }
                 }
-                _ => old(path, p),
+                Some((n, _)) => old(path, Some(n), p),
+                None => old(path, None, p),
             }
         }
         for path in test_output_in(&ws.join("notes")) {
-            old(path, p);
+            old(path, None, p);
         }
     }
 }
@@ -1295,7 +1322,7 @@ fn plan_clones(storage: &Path, only: Option<&str>, busy: &dyn Fn(&str) -> bool, 
         }
         found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         for (_, name, dir, changed) in found {
-            folder(&root, &id, &name, dir, changed, p);
+            folder(&root, &id, &name, dir, changed, Again { idle: Some((idle, newest_now)), ticket: None }, p);
         }
     }
 }
@@ -1567,7 +1594,7 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
     for b in signed_in(ws, &mut links) {
         let (_, changed) = measure(&b);
         if now.duration_since(changed).unwrap_or_default() >= idle {
-            folder(root, id, &rel(&b), b, changed, p);
+            folder(root, id, &rel(&b), b, changed, Again { idle: Some((idle, newest_now)), ticket: None }, p);
         } else {
             p.skipped.push(skip(id, &rel(&b), &format!("younger than {}", days(idle))));
         }
@@ -1576,12 +1603,12 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
     for b in builds {
         let (_, changed) = measure(&b);
         if now.duration_since(changed).unwrap_or_default() >= idle {
-            folder(root, id, &rel(&b), b, changed, p);
+            folder(root, id, &rel(&b), b, changed, Again { idle: Some((idle, newest_now)), ticket: None }, p);
             continue;
         }
         let caches = if cache { caches_in(&b) } else { vec![] };
         if caches.contains(&b) {
-            folder(root, id, &rel(&b), b, changed, p);
+            folder(root, id, &rel(&b), b, changed, Again::default(), p);
             continue;
         }
         p.skipped.push(skip(id, &rel(&b), &format!("younger than {}", days(idle))));
@@ -1594,7 +1621,7 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
                 total = total.saturating_sub(cached);
                 for d in caches {
                     let (_, changed) = measure(&d);
-                    folder(root, id, &rel(&d), d, changed, p);
+                    folder(root, id, &rel(&d), d, changed, Again::default(), p);
                 }
             }
             if total > deps_cap() {
@@ -1608,7 +1635,7 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
                 for (name, dir) in subdirs(&profile) {
                     if ["deps", "incremental", "build"].contains(&name.as_str()) {
                         let (_, changed) = measure(&dir);
-                        folder(root, id, &rel(&dir), dir, changed, p);
+                        folder(root, id, &rel(&dir), dir, changed, Again::default(), p);
                     }
                 }
             }
@@ -1617,21 +1644,21 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
         for c in caches {
             if !p.folders.iter().any(|f| c.starts_with(&f.path)) {
                 let (_, changed) = measure(&c);
-                folder(root, id, &rel(&c), c, changed, p);
+                folder(root, id, &rel(&c), c, changed, Again::default(), p);
             }
         }
     }
 }
 
 /// Adds `path` to the plan when it is a real directory inside `root`.
-fn folder(root: &Path, id: &str, rel: &str, path: PathBuf, changed: SystemTime, p: &mut Plan) {
+fn folder(root: &Path, id: &str, rel: &str, path: PathBuf, changed: SystemTime, again: Again, p: &mut Plan) {
     if !path.canonical().is_ok_and(|c| crate::sys::within(&c, root)) {
         p.skipped.push(skip(id, rel, "outside agent-local-storage"));
         return;
     }
     let bytes = size(&path);
     let command = rm_command(&path);
-    p.folders.push(Folder { agent: id.into(), path, rel: rel.into(), bytes, changed: changed.into(), command, files: vec![] });
+    p.folders.push(Folder { agent: id.into(), path, rel: rel.into(), bytes, changed: changed.into(), command, files: vec![], again });
 }
 
 /// Plans the removal of `shared`'s `*/deps` files no build wrote for `DEPS_OLD`, oldest first, until the
@@ -1660,7 +1687,7 @@ fn trim_deps(root: &Path, id: &str, shared: &Path, mut total: u64, now: SystemTi
         let f = match by_dir.iter_mut().find(|f| f.path == deps) {
             Some(f) => f,
             None => {
-                by_dir.push(Folder { agent: id.into(), rel: rel(&deps), path: deps, bytes: 0, changed: t.into(), command: String::new(), files: vec![] });
+                by_dir.push(Folder { agent: id.into(), rel: rel(&deps), path: deps, bytes: 0, changed: t.into(), command: String::new(), files: vec![], again: Again::default() });
                 by_dir.last_mut().unwrap()
             }
         };
@@ -1701,8 +1728,10 @@ fn quoted(path: &Path) -> String {
 /// working keeps its, a `scratch/` entry with git repos in it goes only when `git` (agent, entry), asked just
 /// before, still finds nothing to lose, and a clone or worktree only when `clone_git` (agent, its name), Check asked
 /// just before, says it is safe. Clones are checked [`crate::git_check::CHECKS_AT_ONCE`] at a time, worktrees apart
-/// from base clones: a base clone is checked only once the worktrees planned before it are gone.
-fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, git: &dyn Fn(&str, &str) -> crate::git_check::GitCheck, clone_git: &(dyn Fn(&str, &str) -> crate::git_check::GitCheck + Sync), log: &mut Log, show: &dyn Fn(&Log)) {
+/// from base clones: a base clone is checked only once the worktrees planned before it are gone. A folder's age and
+/// ticket are read again before it goes ([`kept_now`]), as of `now` and by `ticket`.
+#[allow(clippy::too_many_arguments)]
+fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, now: SystemTime, ticket: &dyn Fn(&str, u64) -> Ticket, git: &dyn Fn(&str, &str) -> crate::git_check::GitCheck, clone_git: &(dyn Fn(&str, &str) -> crate::git_check::GitCheck + Sync), log: &mut Log, show: &dyn Fn(&Log)) {
     let base = |f: &Folder| f.path.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir());
     let mut checks: HashMap<PathBuf, crate::git_check::GitCheck> = HashMap::new();
     for (n, f) in folders.iter().enumerate() {
@@ -1712,6 +1741,10 @@ fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, git: &d
             (e, b, "Trimmed old build files in".into())
         } else if busy(&f.agent) {
             (Some("agent started working".into()), 0, String::new())
+        } else if let Some(why) = kept_now(&f, now, ticket) {
+            log.skipped.push(skip(&f.agent, &f.rel, &why));
+            show(log);
+            continue;
         } else if is_clone(&f) {
             if !checks.contains_key(&f.path) {
                 let batch: Vec<&Folder> = folders[n..].iter().take_while(|g| is_clone(g) && base(g) == base(&f)).filter(|g| !busy(&g.agent)).take(crate::git_check::CHECKS_AT_ONCE).collect();
@@ -1743,6 +1776,22 @@ fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, git: &d
         log.push(Line { agent: f.agent, path: f.path, rel: f.rel, bytes, error, command: f.command, done });
         show(log);
     }
+}
+
+/// Why planned folder `f` stays after all, its age (as of `now`) and its ticket read again as planning read them;
+/// None when it still goes.
+fn kept_now(f: &Folder, now: SystemTime, ticket: &dyn Fn(&str, u64) -> Ticket) -> Option<String> {
+    let mut idle = f.again.idle;
+    if let Some(n) = f.again.ticket {
+        let limit = match ticket(&f.agent, n) {
+            Ticket::Open => return Some(format!("#{n} is open")),
+            t if t.done() => Duration::from_secs(24 * 60 * 60),
+            _ => TEST_IDLE,
+        };
+        idle = idle.map(|(_, changed)| (limit, changed));
+    }
+    let (idle, changed) = idle?;
+    (now.duration_since(changed(&f.path)).unwrap_or_default() < idle).then(|| format!("younger than {}", days(idle)))
 }
 
 /// A removal's error and what it freed of `bytes`: all of it, or what went before it stopped (on Windows, all but
@@ -2762,13 +2811,18 @@ mod tests {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let p = untracked(rt.handle(), plan(storage, only, busy, now, idle, cache));
         let mut log = Log { skipped: p.skipped, ..Default::default() };
-        apply(&storage.canonical().unwrap(), p.folders, busy, &no_git, &no_clone, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders, busy, now, &no_ticket, &no_git, &no_clone, &mut log, &|_| {});
         log
     }
 
     /// Check, for a sweep that plans no whole clone.
     fn no_clone(id: &str, rel: &str) -> crate::git_check::GitCheck {
         unreachable!("no check of the clone {id}/{rel}")
+    }
+
+    /// A ticket's state, for a sweep with no `scratch/<n>` entry.
+    fn no_ticket(id: &str, n: u64) -> Ticket {
+        unreachable!("no ticket asked about for {id}/scratch/{n}")
     }
 
     /// The git check for a sweep with no `scratch/` entry holding repos.
@@ -3882,7 +3936,7 @@ mod tests {
         let p = deps_plan(&storage);
         fs::remove_file(deps.join("a.o")).unwrap();
         let mut log = Log::default();
-        apply(&storage.canonical().unwrap(), p.folders.clone(), &|_| false, &no_git, &no_clone, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders.clone(), &|_| false, SystemTime::now(), &no_ticket, &no_git, &no_clone, &mut log, &|_| {});
         assert_eq!((log.removed, log.failed, log.lines[0].bytes > 0), (1, 0, true), "{:?}", log.lines);
 
         let deps = deps_by_age(&storage.join("a"));
@@ -3894,7 +3948,7 @@ mod tests {
             asked.get() > 1
         };
         let mut log = Log::default();
-        apply(&storage.canonical().unwrap(), p.folders, &busy, &no_git, &no_clone, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders, &busy, SystemTime::now(), &no_ticket, &no_git, &no_clone, &mut log, &|_| {});
         assert!(!deps.join("a.o").exists() && deps.join("b.o").exists());
         assert_eq!(log.lines[0].error.as_deref(), Some("agent started working"));
         assert_eq!(log.freed_bytes, fs::metadata(deps.join("b.o")).unwrap().blocks() * 512, "the first file's freed bytes count");
@@ -4050,10 +4104,45 @@ mod tests {
         plan_scratch(&storage, None, &|_| false, now, &|_, _| Ticket::Unknown, &no_git, &mut p);
         assert_eq!(p.folders.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(), ["scratch/debug-py"], "the entry takes its cache");
         let mut log = Log::default();
-        apply(&storage.canonical().unwrap(), p.folders, &|_| false, &no_git, &no_clone, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, now, &|_, _| Ticket::Unknown, &no_git, &no_clone, &mut log, &|_| {});
         assert_eq!((log.lines.len(), log.removed, log.failed), (1, 1, 0), "{:?}", log.lines);
         assert_eq!(log.freed_bytes, bytes);
         assert!(!ws.join("scratch/debug-py").exists());
+    }
+
+    #[test]
+    fn a_folder_written_in_after_the_plan_is_kept_as_younger() {
+        let storage = temp();
+        let ws = storage.join("a");
+        clone(&ws.join("loft"));
+        age_by(&ws, Duration::from_secs(4 * 24 * 60 * 60));
+        let p = plan(&storage, None, &|_| false, SystemTime::now(), IDLE, &|_| false);
+        assert!(p.folders.iter().any(|f| f.rel == "loft/target"), "{:?}", p.skipped);
+        // An agent builds while the sweep is still on other folders.
+        file(&ws.join("loft/target/fresh.o"));
+        let mut log = Log::default();
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, SystemTime::now(), &no_ticket, &no_git, &no_clone, &mut log, &|_| {});
+        assert!(log.skipped.contains(&skip("a", "loft/target", "younger than 3 days")), "{:?}", log.skipped);
+        assert!(ws.join("loft/target/fresh.o").exists());
+    }
+
+    #[test]
+    fn a_scratch_entry_whose_ticket_reopened_after_the_plan_is_kept() {
+        let storage = temp();
+        let ws = storage.join("a");
+        file(&ws.join("scratch/412/run.log"));
+        let now = SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60);
+        let mut p = Plan::default();
+        plan_scratch(&storage, None, &|_| false, now, &|_, _| Ticket::Merged, &no_git, &mut p);
+        assert_eq!(planned(&p), ["scratch/412"]);
+        let mut log = Log::default();
+        apply(&storage.canonical().unwrap(), p.folders.clone(), &|_| false, now, &|_, _| Ticket::Open, &no_git, &no_clone, &mut log, &|_| {});
+        assert_eq!(log.skipped, [skip("a", "scratch/412", "#412 is open")]);
+        assert!(ws.join("scratch/412/run.log").exists());
+        // Still closed: it goes as planned.
+        let mut log = Log::default();
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, now, &|_, _| Ticket::Merged, &no_git, &no_clone, &mut log, &|_| {});
+        assert_eq!(removed_rels(&log), ["scratch/412"]);
     }
 
     #[cfg(unix)]
@@ -4339,7 +4428,7 @@ mod tests {
         }
         commit_in(&demo, "a.txt");
         let mut log = Log::default();
-        apply(&st.cfg.storage_dir.canonical().unwrap(), p.folders, &|_| false, &git_check, &no_clone, &mut log, &|_| {});
+        apply(&st.cfg.storage_dir.canonical().unwrap(), p.folders, &|_| false, SystemTime::now() + Duration::from_secs(8 * 24 * 3600), &ticket_of, &git_check, &no_clone, &mut log, &|_| {});
         assert_eq!(log.skipped, [skip(&a.id, "scratch/412", "kept: projects/demo: Can't check: remote origin can't be reached")]);
         assert_eq!(removed_rels(&log), ["scratch/deep", "scratch/no-remote", "scratch/plain", "scratch/pushed"]);
         assert!(demo.join("a.txt").exists());
@@ -5036,7 +5125,7 @@ mod tests {
             crate::git_check::GitCheck { state: if safe { "safe" } else { "unsafe" }, lines: vec![], ignored: vec![] }
         };
         let mut log = Log::default();
-        apply(&storage.canonical().unwrap(), p.folders, &|_| false, &no_git, &check, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, SystemTime::now(), &no_ticket, &no_git, &check, &mut log, &|_| {});
         assert_eq!(most.into_inner(), crate::git_check::CHECKS_AT_ONCE);
         assert_eq!(log.lines.iter().map(|l| l.rel.as_str()).collect::<Vec<_>>(), ["w1", "w2", "w3", "w4", "w5", "base"], "{:?}", log.skipped);
     }
