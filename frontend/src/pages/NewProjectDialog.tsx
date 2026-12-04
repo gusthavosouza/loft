@@ -90,7 +90,10 @@ export function NewProjectDialog({ projectsDir, onClose }: { projectsDir?: strin
         aria-labelledby={`${ids}-title`}
         className="relative max-h-full w-full max-w-[620px] animate-rise overflow-y-auto overflow-x-clip rounded-3xl border border-line-strong bg-ink-900 shadow-2xl max-sm:max-w-none"
       >
-        <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-80 rounded-full bg-[radial-gradient(closest-side,rgb(200_242_109/0.14),transparent)] blur-2xl" />
+        {/* The glow sticks out past the box: its own clip layer keeps it from widening what scrolls (#940). */}
+        <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute -right-20 -top-24 h-64 w-80 rounded-full bg-[radial-gradient(closest-side,rgb(200_242_109/0.14),transparent)] blur-2xl" />
+        </div>
         <div className="relative flex items-start justify-between px-7 pt-7 max-sm:px-5 max-sm:pt-5">
           <div>
             <div className="eyebrow">New project</div>
