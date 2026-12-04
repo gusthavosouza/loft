@@ -607,7 +607,7 @@ export function Chat({
           </div>
         </div>
         {/* On a phone each button gets a 44px slot, and `hit-44` a 44px hit area that fills it: the icons stay small. */}
-        <div className="flex shrink-0 items-center gap-1.5 max-md:gap-0 max-md:*:min-w-11 max-md:*:justify-center">
+        <div className="flex shrink-0 items-center gap-1.5 max-md:gap-0 max-md:*:min-w-11 max-md:*:justify-center" data-testid="chat-header-actions">
           {running ? (
             <Tip name="Stop the run">
               <ActionButton

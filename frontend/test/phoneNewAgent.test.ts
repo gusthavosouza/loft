@@ -75,7 +75,7 @@ test("on a phone, every chat header button gets a 44px hit area in a 44px slot",
   act(() => createRoot(div).render(h(MemoryRouter, { initialEntries: ["/agents/a1"] }, h(Routes, null, h(Route, { path: "/agents/:id", element: h(AgentsPage) })))));
   await settle();
 
-  const row = div.querySelector('button[aria-label="Wake"]')!.closest("div")!;
+  const row = div.querySelector('[data-testid="chat-header-actions"]')!;
   assert.ok(row.classList.contains("max-md:*:min-w-11") && row.classList.contains("max-md:gap-0"), "44px slots, side by side");
   const labels = [...row.querySelectorAll("button")].map((b) => [b.getAttribute("aria-label"), b.classList.contains("hit-44")]);
   assert.deepEqual(labels, [["Wake", true], ["Clear context", true], ["New agent", true], ["Show agent settings", true]]);
