@@ -163,7 +163,7 @@ struct AgentDetailView: View {
             if agent.builtin != true {
                 Section {
                     Button(role: .destructive) { askToDelete(agent) } label: {
-                        Label("Delete agent", systemImage: "trash").foregroundStyle(Theme.failureInk)
+                        Label("Delete agent", systemImage: "trash").failureInkWhenEnabled()
                     }
                     .disabled(!store.canWrite || busy)
                     .accessibilityIdentifier("deleteAgent")
@@ -215,7 +215,7 @@ struct AgentDetailView: View {
             Label("Ask for a status update", systemImage: "text.bubble")
         }
         if state == .working || state == .waitingApproval || agent.running == true {
-            Button(role: .destructive) { confirmStop = true } label: { Label("Stop current run", systemImage: "stop.circle").foregroundStyle(Theme.failureInk) }
+            Button(role: .destructive) { confirmStop = true } label: { Label("Stop current run", systemImage: "stop.circle").failureInkWhenEnabled() }
                 .disabled(!store.canWrite || busy)
                 .confirmationDialog("Stop \(agent.name)'s current run?", isPresented: $confirmStop, titleVisibility: .visible) {
                     Button("Stop run", role: .destructive) { act { try await store.stopRun(agent.id) } }

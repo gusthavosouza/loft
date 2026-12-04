@@ -272,7 +272,7 @@ struct NeedsYouRow: View {
                 case "answer":
                     Button(a.label) { answering = a.draft }.buttonStyle(.accent).controlSize(.small)
                 case "deny":
-                    Button(a.label, role: .destructive) { run(a) }.buttonStyle(.bordered).foregroundStyle(Theme.failureInk).controlSize(.small).disabled(busy)
+                    Button(a.label, role: .destructive) { run(a) }.buttonStyle(.bordered).failureInkWhenEnabled().controlSize(.small).disabled(busy)
                 default:
                     Button(a.label) { run(a) }
                         .buttonStyle(a.kind == "approve" || a.kind == "merge" || a.kind == "reopen" ? AnyButtonStyle(.accent) : AnyButtonStyle(.bordered))

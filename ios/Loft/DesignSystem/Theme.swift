@@ -341,6 +341,20 @@ private struct ReadableLineLimit: ViewModifier {
 }
 
 extension View {
+    /// Text in `Theme.failureInk` for a destructive button, but only while it's enabled: an explicit
+    /// foreground style would otherwise override the disabled grey and keep a busy Deny red.
+    func failureInkWhenEnabled() -> some View { modifier(FailureInkWhenEnabled()) }
+}
+
+private struct FailureInkWhenEnabled: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if isEnabled { content.foregroundStyle(Theme.failureInk) } else { content }
+    }
+}
+
+extension View {
     /// iOS 26's default (soft) scroll edge only fades content under the navigation and tab bars, so
     /// bubbles and cards stay legible behind titles and the status bar. The hard style puts a solid
     /// backing behind the bars once content scrolls under them. Earlier iOS already uses a bar material.

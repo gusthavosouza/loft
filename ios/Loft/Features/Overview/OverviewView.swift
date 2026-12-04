@@ -496,7 +496,7 @@ struct ApprovalCard: View {
                 let answers = AskQuestion.answers(qs, picks: picks)
                 AdaptiveStack {
                     Button(role: .destructive) { decide("deny") } label: { Text("Skip").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered).foregroundStyle(Theme.failureInk)
+                        .buttonStyle(.bordered).failureInkWhenEnabled()
                     Button { decide("allow_once", answers: answers) } label: { Text("Send answers").frame(maxWidth: .infinity) }
                         .buttonStyle(.accent)
                         .disabled(answers == nil)
@@ -508,7 +508,7 @@ struct ApprovalCard: View {
                 explainer
                 AdaptiveStack {
                     Button(role: .destructive) { decide("deny") } label: { Text("Deny").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered).foregroundStyle(Theme.failureInk)
+                        .buttonStyle(.bordered).failureInkWhenEnabled()
                     Button { decide("allow_once") } label: { Text("Allow once").frame(maxWidth: .infinity) }
                         .buttonStyle(.accent)
                     // A kill with no program to name has no rule to save.
