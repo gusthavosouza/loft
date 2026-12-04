@@ -52,7 +52,7 @@ test("with an agent, the chat header offers New agent on a phone, and it opens C
   // The phone's: outside the roster, hidden from md up, so desktop is unchanged.
   const phone = buttons.find((b) => !b.closest("aside"));
   assert.ok(phone, "a New agent outside the roster");
-  assert.ok(phone!.classList.contains("md:hidden"), "only on a phone");
+  assert.ok(phone!.closest(".md\\:hidden"), "only on a phone");
 
   await click(phone!);
   await settle();
@@ -61,5 +61,25 @@ test("with an agent, the chat header offers New agent on a phone, and it opens C
   await click(dialog!.querySelector('button[aria-haspopup="dialog"]')!);
   await settle();
   assert.ok(document.querySelector('[role="dialog"][aria-label="Choose a role"]'), "Choose a role opens");
+  document.body.innerHTML = "";
+});
+
+// #935: on a phone the chat header's buttons are 44px touch targets. Each sits in a 44px slot (the row's children) and
+// carries `hit-44`, an invisible 44px box centered on it, so the icons stay small. jsdom has no layout: the screenshots
+// in the PR measure it.
+test("on a phone, every chat header button gets a 44px hit area in a 44px slot", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { MemoryRouter, Routes, Route } = await vite.ssrLoadModule("/test/withRouter.ts");
+  const { default: AgentsPage } = await vite.ssrLoadModule("/src/pages/agents/AgentsPage.tsx");
+  const div = document.body.appendChild(document.createElement("div"));
+  act(() => createRoot(div).render(h(MemoryRouter, { initialEntries: ["/agents/a1"] }, h(Routes, null, h(Route, { path: "/agents/:id", element: h(AgentsPage) })))));
+  await settle();
+
+  const row = div.querySelector('button[aria-label="Wake"]')!.closest("div")!;
+  assert.ok(row.classList.contains("max-md:*:min-w-11") && row.classList.contains("max-md:gap-0"), "44px slots, side by side");
+  const labels = [...row.querySelectorAll("button")].map((b) => [b.getAttribute("aria-label"), b.classList.contains("hit-44")]);
+  assert.deepEqual(labels, [["Wake", true], ["Clear context", true], ["New agent", true], ["Show agent settings", true]]);
+  // Each button is its own slot: a bare button would be stretched to 44px instead.
+  for (const child of row.children) assert.equal(child.tagName, "SPAN", "a Tip wraps each button");
   document.body.innerHTML = "";
 });

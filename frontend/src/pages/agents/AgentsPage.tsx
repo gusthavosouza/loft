@@ -314,12 +314,14 @@ export default function AgentsPage() {
             headerActions={
               <>
                 {/* A phone has no roster, and with it no New agent: it lives here instead. */}
-                <button className="btn-primary size-8 justify-center p-0 md:hidden" onClick={() => setCreating(true)} aria-label="New agent" title="New agent">
-                  <Plus className="size-4" />
-                </button>
+                <Tip name="New agent" className="md:hidden">
+                  <button className="btn-primary hit-44 size-8 justify-center p-0" onClick={() => setCreating(true)} aria-label="New agent">
+                    <Plus className="size-4" />
+                  </button>
+                </Tip>
                 <Tip name={inspectorOpen ? "Hide agent settings" : "Show agent settings"}>
                   <button
-                    className="btn-ghost"
+                    className="btn-ghost hit-44"
                     onClick={toggleInspector}
                     aria-expanded={inspectorOpen}
                     aria-controls="inspector"

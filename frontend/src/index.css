@@ -243,6 +243,16 @@ body::after {
       }
     }
   }
+  /* A small button with a 44px hit area on a phone: an invisible 44px box centered on it (the chat header's). */
+  .hit-44 {
+    @apply relative;
+    @media (width < 48rem) {
+      &::after {
+        content: "";
+        @apply absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2;
+      }
+    }
+  }
   .chip {
     @apply inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 font-mono text-[11px] text-fg-2;
   }

@@ -606,10 +606,12 @@ export function Chat({
             <ContextSize session={agent.session_id != null} tokens={agent.context_tokens ?? null} running={running} onCompact={() => compactContext("")} onClear={() => clearContext()} onResume={() => setResuming(true)} />
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* On a phone each button gets a 44px slot, and `hit-44` a 44px hit area that fills it: the icons stay small. */}
+        <div className="flex shrink-0 items-center gap-1.5 max-md:gap-0 max-md:*:min-w-11 max-md:*:justify-center">
           {running ? (
             <Tip name="Stop the run">
               <ActionButton
+                className="hit-44"
                 variant="secondary"
                 aria-label="Stop"
                 icon={<Square className="size-3 fill-current" />}
@@ -623,6 +625,7 @@ export function Chat({
           ) : (
             <Tip name="Wake: run a check-in now">
               <ActionButton
+                className="hit-44"
                 variant="secondary"
                 aria-label="Wake"
                 icon={<Play className="size-3 fill-current" />}
@@ -636,6 +639,7 @@ export function Chat({
           )}
           <Tip name="Clear context (/clear): memory is kept">
             <ActionButton
+              className="hit-44"
               variant="ghost"
               icon={<RotateCcw className="size-3.5" />}
               pending={clear.busy}
