@@ -119,12 +119,22 @@ final class ThemeTests: XCTestCase {
     func testEachStateTakesItsInkForText() {
         let inks = [(AgentState.working.ink, "1A7563"), (AgentState.waitingApproval.ink, "995C00"), (AgentState.failed.ink, "C22E29"),
                     (TaskState.inProgress.ink, "1A7563"), (TaskState.blocked.ink, "995C00"), (TaskState.waitingApproval.ink, "995C00"),
-                    (TaskState.failed.ink, "C22E29"), (TaskState.done.ink, "4F6A26")]
+                    (TaskState.failed.ink, "C22E29"), (TaskState.done.ink, "1A7563")]
         for (ink, light) in inks {
             XCTAssertEqual(hex(ink, .aqua), light)
             XCTAssertGreaterThanOrEqual(contrastOnWhite(ink), 4.5)
         }
         XCTAssertEqual(hex(AgentState.working.ink, .darkAqua), hex(AgentState.working.color, .darkAqua))
         XCTAssertEqual(hex(AgentState.failed.ink, .darkAqua), hex(AgentState.failed.color, .darkAqua))
+    }
+
+    /// Done is the web's `good` mint, never the accent, which DESIGN.md keeps off status (#945).
+    func testDoneIsTheWebsGoodNotTheAccent() {
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            XCTAssertEqual(hex(TaskState.done.color, appearance), hex(Theme.working, appearance))
+            XCTAssertNotEqual(hex(TaskState.done.color, appearance), hex(Theme.accent, appearance))
+            XCTAssertNotEqual(hex(TaskState.done.ink, appearance), hex(Theme.accent, appearance))
+        }
+        XCTAssertEqual(hex(TaskState.done.ink, .darkAqua), "5FD4B8")
     }
 }

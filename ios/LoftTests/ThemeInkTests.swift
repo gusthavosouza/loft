@@ -21,5 +21,9 @@ final class ThemeInkTests: XCTestCase {
         }
         XCTAssertEqual(hex(TaskState.blocked.ink, .light), "995C00")
         XCTAssertEqual(hex(TaskState.inProgress.ink, .light), "1A7563")
+        // Done is the web's good mint, not the accent (#945).
+        XCTAssertEqual(hex(TaskState.done.ink, .light), "1A7563")
+        XCTAssertEqual(hex(TaskState.done.ink, .dark), "5FD4B8")
+        XCTAssertEqual(hex(TaskState.done.color, .dark), "5FD4B8")
     }
 }

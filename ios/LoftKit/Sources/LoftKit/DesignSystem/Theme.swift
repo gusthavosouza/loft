@@ -83,10 +83,10 @@ extension AgentState {
 extension TaskState {
     public var color: Color {
         switch self {
-        case .inProgress: Theme.working
+        // Done takes the web's `good` mint, like the web; the accent is never a status (DESIGN.md).
+        case .inProgress, .done: Theme.working
         case .blocked, .waitingApproval: Theme.attention
         case .failed: Theme.failure
-        case .done: Theme.accent
         case .inbox, .ready, .cancelled, .unknown: Theme.neutral
         }
     }
@@ -94,10 +94,9 @@ extension TaskState {
     /// Text in the state's colour: darker in light mode, so it reads on white.
     public var ink: Color {
         switch self {
-        case .inProgress: Theme.workingInk
+        case .inProgress, .done: Theme.workingInk
         case .blocked, .waitingApproval: Theme.attentionInk
         case .failed: Theme.failureInk
-        case .done: Theme.accent
         case .inbox, .ready, .cancelled, .unknown: Theme.neutral
         }
     }
