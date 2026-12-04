@@ -165,11 +165,15 @@ pub struct Folder {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Again {
     /// It goes only when its newest change, read now by this, is that old.
-    pub idle: Option<(Duration, fn(&Path) -> SystemTime)>,
+    /// The walk fails on anything it can't read: the folder then stays.
+    pub idle: Option<(Duration, ChangedNow)>,
     /// A `scratch/<n>` entry: it stays while ticket `n` is open, goes a day after it closed, and 7 days after its
     /// last change when GitHub can't say.
     pub ticket: Option<u64>,
 }
+
+/// A walk, now, of when a folder last changed.
+type ChangedNow = fn(&Path) -> std::io::Result<SystemTime>;
 
 /// What a run leaves, and why.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1195,13 +1199,39 @@ fn changed_of(path: &Path) -> SystemTime {
 }
 
 /// [`changed_of`], walked now: [`measure`] answers what the sweep measured when it planned.
-fn changed_now(path: &Path) -> SystemTime {
-    measure_now(path).1.max(ctime(path))
+fn changed_now(path: &Path) -> std::io::Result<SystemTime> {
+    newest_read(path, true)
 }
 
-/// `path`'s newest file's change, walked now.
-fn newest_now(path: &Path) -> SystemTime {
-    measure_now(path).1
+/// `path`'s newest file's change (its own, with no files in it), walked now.
+fn newest_now(path: &Path) -> std::io::Result<SystemTime> {
+    newest_read(path, false)
+}
+
+/// The newest mtime of `path`'s files (its own, with no files in it), and with `ctimes` the newest ctime of anything
+/// in it too, symlinks not followed. Unlike [`du`], an entry it can't read, or that went while it looked, is an
+/// error: it is the last look before a removal. Its entries are walked [`WALKERS`] at a time.
+fn newest_read(path: &Path, ctimes: bool) -> std::io::Result<SystemTime> {
+    fn walk(path: &Path, ctimes: bool) -> std::io::Result<Option<SystemTime>> {
+        let m = path.symlink_metadata()?;
+        let own = ctimes.then(|| crate::sys::ctime(&m));
+        if !m.is_dir() {
+            return Ok(own.max(Some(m.modified()?)));
+        }
+        std::fs::read_dir(path)?.try_fold(own, |t, e| Ok(t.max(walk(&e?.path(), ctimes)?)))
+    }
+    let m = path.symlink_metadata()?;
+    if !m.is_dir() {
+        return Ok(walk(path, ctimes)?.unwrap_or(SystemTime::UNIX_EPOCH));
+    }
+    let entries: Vec<PathBuf> = std::fs::read_dir(path)?.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?;
+    let newest = in_parallel(&entries, |e| walk(e, ctimes)).into_iter().try_fold(None, |t, n| n.map(|n| t.max(n)))?;
+    // The folder's own ctime is never older than its mtime.
+    match newest {
+        _ if ctimes => Ok(newest.max(Some(crate::sys::ctime(&m))).unwrap_or(SystemTime::UNIX_EPOCH)),
+        Some(t) => Ok(t),
+        None => m.modified(),
+    }
 }
 
 /// The newest ctime in `path`.
@@ -1729,7 +1759,8 @@ fn quoted(path: &Path) -> String {
 /// before, still finds nothing to lose, and a clone or worktree only when `clone_git` (agent, its name), Check asked
 /// just before, says it is safe. Clones are checked [`crate::git_check::CHECKS_AT_ONCE`] at a time, worktrees apart
 /// from base clones: a base clone is checked only once the worktrees planned before it are gone. A folder's age and
-/// ticket are read again before it goes ([`kept_now`]), as of `now` and by `ticket`.
+/// ticket are read again before it goes ([`kept_now`]), as of `now` and by `ticket`: after its git check, and before
+/// `busy` is asked a last time.
 #[allow(clippy::too_many_arguments)]
 fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, now: SystemTime, ticket: &dyn Fn(&str, u64) -> Ticket, git: &dyn Fn(&str, &str) -> crate::git_check::GitCheck, clone_git: &(dyn Fn(&str, &str) -> crate::git_check::GitCheck + Sync), log: &mut Log, show: &dyn Fn(&Log)) {
     let base = |f: &Folder| f.path.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir());
@@ -1743,10 +1774,6 @@ fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, now: Sy
             (e, b, "Trimmed old build files in".into())
         } else if busy(&f.agent) {
             (Some("agent started working".into()), 0, String::new())
-        } else if let Some(why) = kept_now(&f, now, ticket) {
-            log.skipped.push(skip(&f.agent, &f.rel, &why));
-            show(log);
-            continue;
         } else if is_clone(&f) {
             if !checks.contains_key(&f.path) {
                 // A batch stops at an agent that is working: one that ends later would get a check of its own while
@@ -1762,6 +1789,12 @@ fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, now: Sy
                 show(log);
                 continue;
             }
+            // After its git check, which takes seconds: a write meanwhile keeps it.
+            if let Some(why) = kept_now(&f, now, ticket) {
+                log.skipped.push(skip(&f.agent, &f.rel, &why));
+                show(log);
+                continue;
+            }
             if busy(&f.agent) {
                 (Some("agent started working".into()), 0, String::new())
             } else {
@@ -1770,10 +1803,13 @@ fn apply(root: &Path, folders: Vec<Folder>, busy: &dyn Fn(&str) -> bool, now: Sy
                 let (e, b) = removed(remove(root, &f.path), &f.path, bytes);
                 (e, b, String::new())
             }
-        } else if let Some(why) = scratch_kept(&f.agent, &f.path, git) {
+        } else if let Some(why) = scratch_kept(&f.agent, &f.path, git).or_else(|| kept_now(&f, now, ticket)) {
             log.skipped.push(skip(&f.agent, &f.rel, &why));
             show(log);
             continue;
+        } else if busy(&f.agent) {
+            // Asked again: the re-check may have waited on GitHub.
+            (Some("agent started working".into()), 0, String::new())
         } else {
             let (e, b) = removed(remove(root, &f.path), &f.path, f.bytes);
             (e, b, String::new())
@@ -1796,7 +1832,10 @@ fn kept_now(f: &Folder, now: SystemTime, ticket: &dyn Fn(&str, u64) -> Ticket) -
         idle = idle.map(|(_, changed)| (limit, changed));
     }
     let (idle, changed) = idle?;
-    (now.duration_since(changed(&f.path)).unwrap_or_default() < idle).then(|| format!("younger than {}", days(idle)))
+    match changed(&f.path) {
+        Ok(t) => (now.duration_since(t).unwrap_or_default() < idle).then(|| format!("younger than {}", days(idle))),
+        Err(e) => Some(format!("couldn't read it: {e}")),
+    }
 }
 
 /// A removal's error and what it freed of `bytes`: all of it, or what went before it stopped (on Windows, all but
@@ -4129,6 +4168,63 @@ mod tests {
         apply(&storage.canonical().unwrap(), p.folders, &|_| false, SystemTime::now(), &no_ticket, &no_git, &no_clone, &mut log, &|_| {});
         assert!(log.skipped.contains(&skip("a", "loft/target", "younger than 3 days")), "{:?}", log.skipped);
         assert!(ws.join("loft/target/fresh.o").exists());
+    }
+
+    #[test]
+    fn a_clone_written_in_during_its_git_check_is_kept_as_younger() {
+        let storage = temp().join("storage");
+        let ws = storage.join("a");
+        file(&ws.join("c1/.git/HEAD"));
+        age_by(&ws, WEEK_AND_A_DAY);
+        let mut p = Plan::default();
+        plan_clones(&storage, None, &|_| false, SystemTime::now(), Duration::from_secs(7 * 24 * 60 * 60), &mut p);
+        let check = |_: &str, _: &str| {
+            file(&ws.join("c1/fresh.txt"));
+            crate::git_check::GitCheck { state: "safe", lines: vec![], ignored: vec![] }
+        };
+        let mut log = Log::default();
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, SystemTime::now(), &no_ticket, &no_git, &check, &mut log, &|_| {});
+        assert_eq!(log.skipped, [skip("a", "c1", "younger than 7 days")]);
+        assert!(ws.join("c1/fresh.txt").exists());
+    }
+
+    #[test]
+    fn a_scratch_entry_whose_agent_starts_working_during_its_ticket_lookup_is_kept() {
+        let storage = temp();
+        let ws = storage.join("a");
+        file(&ws.join("scratch/412/run.log"));
+        let now = SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60);
+        let mut p = Plan::default();
+        plan_scratch(&storage, None, &|_| false, now, &|_, _| Ticket::Merged, &no_git, &mut p);
+        let started = std::cell::Cell::new(false);
+        let ticket = |_: &str, _: u64| {
+            started.set(true);
+            Ticket::Merged
+        };
+        let mut log = Log::default();
+        apply(&storage.canonical().unwrap(), p.folders, &|_| started.get(), now, &ticket, &no_git, &no_clone, &mut log, &|_| {});
+        assert_eq!(log.lines[0].error.as_deref(), Some("agent started working"));
+        assert!(ws.join("scratch/412/run.log").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_re_check_can_t_read_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let storage = temp();
+        let ws = storage.join("a");
+        clone(&ws.join("loft"));
+        file(&ws.join("loft/target/debug/old.o"));
+        age_by(&ws, Duration::from_secs(4 * 24 * 60 * 60));
+        let p = plan(&storage, None, &|_| false, SystemTime::now(), IDLE, &|_| false);
+        assert!(p.folders.iter().any(|f| f.rel == "loft/target"), "{:?}", p.skipped);
+        let debug = ws.join("loft/target/debug");
+        fs::set_permissions(&debug, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut log = Log::default();
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, SystemTime::now(), &no_ticket, &no_git, &no_clone, &mut log, &|_| {});
+        fs::set_permissions(&debug, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(log.skipped.iter().any(|s| s.rel == "loft/target" && s.reason.starts_with("couldn't read it")), "{:?}", log.skipped);
+        assert!(debug.join("old.o").exists());
     }
 
     #[test]
