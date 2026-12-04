@@ -5152,12 +5152,14 @@ mod tests {
         let check = |id: &str, _: &str| {
             if id == "q" {
                 file(&commit);
+                // Old enough that only the check can keep it, not its age.
+                age_by(&storage.join("r/c1"), WEEK_AND_A_DAY);
             }
             let safe = id != "r" || !commit.exists();
             crate::git_check::GitCheck { state: if safe { "safe" } else { "unsafe" }, lines: vec![], ignored: vec![] }
         };
         let mut log = Log::default();
-        apply(&storage.canonical().unwrap(), p.folders, &busy, &no_git, &check, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders, &busy, SystemTime::now(), &no_ticket, &no_git, &check, &mut log, &|_| {});
         assert!(commit.exists(), "{:?}", log.lines);
         assert_eq!(log.skipped, [skip("r", "c1", "kept: ")]);
     }
@@ -5171,7 +5173,7 @@ mod tests {
         plan_clones(&storage, None, &|_| false, SystemTime::now(), Duration::from_secs(7 * 24 * 60 * 60), &mut p);
         let check = |_: &str, _: &str| -> crate::git_check::GitCheck { panic!("the check failed") };
         let mut log = Log::default();
-        apply(&storage.canonical().unwrap(), p.folders, &|_| false, &no_git, &check, &mut log, &|_| {});
+        apply(&storage.canonical().unwrap(), p.folders, &|_| false, SystemTime::now(), &no_ticket, &no_git, &check, &mut log, &|_| {});
         assert_eq!(log.skipped, [skip("a", "c1", "kept: not checked")]);
         assert!(storage.join("a/c1").exists());
     }
