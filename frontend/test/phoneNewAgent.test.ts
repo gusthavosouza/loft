@@ -58,6 +58,9 @@ test("with an agent, the chat header offers New agent on a phone, and it opens C
   await settle();
   const dialog = document.querySelector('[role="dialog"][aria-label="New agent"]');
   assert.ok(dialog, "New agent opens");
+  // #940: the glow, wider than the box, sits in a clip layer, so the dialog can't be swiped sideways. Measured in the PR.
+  const glow = dialog!.querySelector(".blur-2xl")!;
+  assert.ok(glow.parentElement!.matches(".absolute.inset-0.overflow-hidden"), "the glow is clipped to the box");
   await click(dialog!.querySelector('button[aria-haspopup="dialog"]')!);
   await settle();
   assert.ok(document.querySelector('[role="dialog"][aria-label="Choose a role"]'), "Choose a role opens");
