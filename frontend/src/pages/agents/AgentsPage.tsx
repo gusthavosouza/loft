@@ -15,6 +15,7 @@ import { Chat } from "./Chat";
 import { Inspector } from "./Inspector";
 import { InterviewView } from "./InterviewView";
 import { NewAgentDialog } from "./NewAgentDialog";
+import { ImportAgentDialog } from "./ImportAgentDialog";
 import { statusOf } from "./Status";
 import { saveLastAgent, selectedAgent } from "../../lib/lastAgent";
 import { saveRecent } from "../../lib/shortcuts";
@@ -47,6 +48,7 @@ export default function AgentsPage() {
   const prList = usePullRequests().items;
   const prs = useMemo(() => prList ?? [], [prList]);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [grill, setGrill] = useState<GrillSession | null>(null);
   // Groups folded away in the roster, remembered per browser.
   const folded = useCollapsed(COLLAPSED_KEY);
@@ -363,11 +365,28 @@ export default function AgentsPage() {
         </div>
       </aside>
 
+      {importing && (
+        <ImportAgentDialog
+          agents={agents ?? []}
+          groups={teams}
+          projects={projects}
+          onClose={() => setImporting(false)}
+          onCreated={(a) => {
+            setImporting(false);
+            agentsList.set((as) => (as.some((x) => x.id === a.id) ? as : [...as, a]));
+            navigate(`/agents/${a.id}`);
+          }}
+        />
+      )}
       {creating && (
         <NewAgentDialog
           groups={teams}
           projects={projects}
           onClose={() => setCreating(false)}
+          onImport={() => {
+            setCreating(false);
+            setImporting(true);
+          }}
           onCreated={(a) => {
             setCreating(false);
             agentsList.set((as) => (as.some((x) => x.id === a.id) ? as : [...as, a]));

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { canEditShared, memberLabel, refreshOrg, useOrg } from "../../lib/org";
 import {
-  Bot, Brain, Code2, Copy, File, Folder, FolderGit2, Paintbrush, Plus, Save, Server, Shield, SlidersHorizontal, Terminal, Trash2, X,
+  Bot, Brain, Code2, Copy, Download, File, Folder, FolderGit2, Paintbrush, Plus, Save, Server, Shield, SlidersHorizontal, Terminal, Trash2, X,
 } from "lucide-react";
 import { api, ROLES, type Agent, type FileEntry, type PermissionRequest } from "../../lib/api";
 import { pendingClick, redrawBusy, redrawClick, type RedrawClick } from "../../lib/redraw";
@@ -12,6 +12,7 @@ import { PermissionCard } from "./PermissionCard";
 import { GroupInput, ProjectsField } from "./ProjectsField";
 import { projectsOf, withTyped } from "../../lib/team";
 import { FRESH_CONTEXT } from "../../lib/newAgent";
+import { agentFile, agentFileName } from "../../lib/agentFile";
 import { AutonomyTab } from "./AutonomyTab";
 import { MemoryTab } from "./MemoryTab";
 import { CommandsPanel } from "./CommandsPanel";
@@ -303,9 +304,23 @@ function ConfigTab({ agent, groups, projects, onCleared }: { agent: Agent; group
 
       <WorkspaceSize id={agent.id} />
 
+      <div className="space-y-1.5">
+        <button className="btn text-[12.5px]" onClick={() => exportAgent(agent)}>
+          <Download className="size-3.5" /> Export agent
+        </button>
+        <p className="text-[11.5px] text-fg-3">Its definition only: no memories, chat, files, projects or permissions.</p>
+      </div>
+
       <DangerZone agent={agent} onCleared={onCleared} />
     </div>
   );
+}
+
+/** Downloads the agent's definition as `<name>.loft-agent.json`, to import into another Loft (agentFile.ts). */
+function exportAgent(a: Agent) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(agentFile(a), null, 2)], { type: "application/json" }));
+  Object.assign(document.createElement("a"), { href: url, download: agentFileName(a.name) }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** How much disk the agent's workspace takes, and a link to Clean showing only its items. */
