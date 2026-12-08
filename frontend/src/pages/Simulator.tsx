@@ -5,6 +5,7 @@ import { cx } from "../lib/format";
 import { errorText } from "../lib/useAction";
 import { usePoll } from "../hooks/usePoll";
 import { ErrorLine } from "../components/Callout";
+import { PageHeader } from "../components/PageHeader";
 
 type Devices = { interactive: boolean; devices: Simulator[]; error?: string };
 type Ripple = { id: number; x: number; y: number };
@@ -40,17 +41,21 @@ export default function SimulatorPage() {
   const device = data?.devices.find((d) => d.udid === udid) ?? data?.devices[0];
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col items-center gap-4 px-4 py-5">
-      <div className="flex w-full items-center gap-3">
-        <h1 className="text-[15px] font-medium tracking-tight">Simulator</h1>
-        {data && data.devices.length > 1 && (
-          <select className="input ml-auto w-auto min-w-0 max-w-full" aria-label="Device" value={device?.udid} onChange={(e) => pick(e.target.value)}>
-            {data.devices.map((d) => (
-              <option key={d.udid} value={d.udid}>{label(d)}</option>
-            ))}
-          </select>
-        )}
-        {data?.devices.length === 1 && device && <span className="ml-auto min-w-0 truncate font-mono text-[11px] text-fg-3">{label(device)}</span>}
+    <div className="mx-auto flex h-full max-w-3xl flex-col items-center gap-4 px-4 pb-5">
+      <div className="w-full">
+        <PageHeader
+          title="Simulator"
+          subtitle="An agent's iOS Simulator on this Mac, live. Tap or drag on the screen; each action takes about a second to land."
+          actions={data && data.devices.length > 1 ? (
+            <select className="input w-auto min-w-0 max-w-full" aria-label="Device" value={device?.udid} onChange={(e) => pick(e.target.value)}>
+              {data.devices.map((d) => (
+                <option key={d.udid} value={d.udid}>{label(d)}</option>
+              ))}
+            </select>
+          ) : data?.devices.length === 1 && device ? (
+            <span className="min-w-0 truncate font-mono text-[11px] text-fg-3">{label(device)}</span>
+          ) : null}
+        />
       </div>
       {data === null ? (
         <div className="skeleton aspect-[9/19.5] h-full max-h-[75vh] max-w-full rounded-[2.5rem]" />

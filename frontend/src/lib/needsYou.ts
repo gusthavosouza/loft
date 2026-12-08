@@ -172,6 +172,11 @@ export function headline(total: number, fresh: number): string {
   return fresh > 0 ? `${fresh} new · ${total} in all` : `${total} waiting, none new`;
 }
 
+/** The empty list's line about what runs instead: "6 agents working · 4 Deliveries running". */
+export function runningLine(working: number, deliveries: number): string {
+  return `${working} ${working === 1 ? "agent" : "agents"} working · ${deliveries} ${deliveries === 1 ? "Delivery" : "Deliveries"} running`;
+}
+
 /** What Mark all done does: the items that offer Done go (`ids`, what the call sends), the others stay. */
 export function clearAll(items: NeedsYouItem[]): { ids: string[]; clear: number; stay: number } {
   const ids = items.filter((i) => i.actions.some((a) => a.kind === "dismiss")).map((i) => i.id);
