@@ -10377,6 +10377,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_teammate_takes_over_the_review_of_a_designer_that_left() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-designer-left", "octo/rv-designer-left");
+        let mut store = ticket("Store", &[]);
+        store["ui"] = json!(true);
+        let (dev, team) = building_with(&st, &fake, name, &["designer", "designer"], vec![store]).await;
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        let gone = team.iter().find(|a| woken(&st, a).len() == 1).expect("one Designer woken for #41");
+        let other = team.iter().find(|a| a.id != gone.id).unwrap();
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], gone.id);
+
+        // The Designer it was sent to is deleted: the other one's verdict is posted, and it's now #41's reviewer.
+        st.db.delete_agent(&gone.id).unwrap();
+        tool(&st, other, "review_ticket", json!({ "number": 41, "verdict": "changes", "notes": "The list overflows." })).await.unwrap();
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], other.id);
+        tool(&st, &dev, "submit_ticket", json!({ "number": 41, "commits": ["1234567abc"] })).await.unwrap();
+        assert_eq!(woken(&st, other).len(), 1, "round 2 of #41");
+    }
+
+    #[tokio::test]
+    async fn the_designer_that_replaced_a_deleted_one_reviews_its_ticket() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-designer-new", "octo/rv-designer-new");
+        let mut store = ticket("Store", &[]);
+        store["ui"] = json!(true);
+        let (dev, team) = building_with(&st, &fake, name, &["designer"], vec![store, ticket("API", &[])]).await;
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert_eq!(woken(&st, &team[0]).len(), 1);
+
+        // The only Designer is deleted while its review is queued, and a new one joins the team.
+        st.db.delete_agent(&team[0].id).unwrap();
+        let new = busy(&st, "New designer", name, "designer");
+        tool(&st, &new, "review_ticket", json!({ "number": 41, "verdict": "changes", "notes": "The list overflows." })).await.unwrap();
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], new.id);
+    }
+
+    #[tokio::test]
     async fn a_ui_ticket_skips_the_designer_when_the_team_has_none_or_the_settings_take_it_off() {
         // No Designer on the team: QA alone reviews the UI ticket.
         let (fake, st) = (fake_github(), state());

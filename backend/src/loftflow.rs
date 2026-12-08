@@ -168,12 +168,15 @@ fn view(state: &AppState, project: &str) -> Value {
     json!({ "project": project, "flow": flow(state, project), "default": !edited, "log": log, "roles": roles(state, project) })
 }
 
-/// Every role a step can have, as the user sees it, with the team's agent in it (none: a step skips it).
+/// Every role a step can have, as the user sees it, with the team's agents in it (none: a step skips it): the
+/// first one's face and every one's name.
 fn roles(state: &AppState, project: &str) -> Vec<Value> {
     std::iter::once("dev")
         .chain(crate::project_settings::REVIEWER_ROLES.iter().map(|(k, _)| *k))
         .map(|r| {
-            let agent = state.db.agent_with_role(project, r).ok().flatten().map(|a| json!({ "id": a.id, "name": a.name, "avatar": a.avatar }));
+            let all = state.db.agents_with_role(project, r).unwrap_or_default();
+            let names = all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            let agent = all.first().map(|a| json!({ "id": a.id, "name": names, "avatar": a.avatar }));
             json!({ "role": r, "label": crate::planning::role_label(r), "agent": agent })
         })
         .collect()
@@ -328,6 +331,21 @@ mod tests {
             { "kind": "check", "roles": [{ "role": "qa" }, { "role": "security" }, { "role": "designer", "label": "ui" }], "on": true },
             { "kind": "final_review", "roles": [{ "role": "code_reviewer" }], "on": true },
         ])
+    }
+
+    #[tokio::test]
+    async fn a_role_shows_every_agent_of_the_team_in_it() {
+        let st = crate::tasks::tests::state();
+        for n in ["Loft Designer", "Loft Designer (2)"] {
+            let mut a = crate::tasks::tests::agent(&st, n);
+            (a.project, a.role) = ("two".into(), "designer".into());
+            st.db.save_agent(&a).unwrap();
+        }
+        let v = get(&st, "two").await;
+        let designer = v["roles"].as_array().unwrap().iter().find(|r| r["role"] == "designer").unwrap();
+        assert_eq!(designer["agent"]["name"], "Loft Designer, Loft Designer (2)");
+        let rows = crate::project_settings::reviewer_rows(&st, "two");
+        assert_eq!(rows.iter().find(|r| r["role"] == "designer").unwrap()["agent"]["name"], "Loft Designer, Loft Designer (2)");
     }
 
     #[tokio::test]

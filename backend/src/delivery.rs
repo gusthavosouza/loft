@@ -1900,16 +1900,21 @@ async fn send_back(state: &AppState, d: &Delivery, n: i64, rounds: u32, notes: &
     Ok(format!(" The Dev is fixing {name} (round {rounds} of {limit})."))
 }
 
-/// The agent with `role` that works in the Delivery's project (its main project or one of its projects), if any.
+/// The agents with `role` that work in the Delivery's project (its main project or one of its projects), in list order.
+fn agents_in_role(state: &AppState, d: &Delivery, role: &str) -> Vec<crate::db::Agent> {
+    state.db.agents_with_role(&d.project, role).unwrap_or_default()
+}
+
+/// The first agent with `role` in the Delivery's project, if any.
 fn with_role(state: &AppState, d: &Delivery, role: &str) -> Option<crate::db::Agent> {
-    state.db.agent_with_role(&d.project, role).ok()?
+    agents_in_role(state, d, role).into_iter().next()
 }
 
 /// The agent of `role` that reviews ticket `t`: the one its reviews went to before (or, for the Designer, the one
 /// whose UI grill drew its design) while it's still on the team; else a free one: not running, with the fewest
 /// reviews waiting, the first in list order on a tie.
 fn reviewer(state: &AppState, d: &Delivery, t: &DeliveryTicket, role: &str) -> Option<crate::db::Agent> {
-    let all = state.db.agents_with_role(&d.project, role).ok()?;
+    let all = agents_in_role(state, d, role);
     let grill = d.design.as_ref().filter(|_| role == "designer").map(|x| &x.by);
     if let Some(a) = t.reviewers.get(role).or(grill).and_then(|id| all.iter().find(|a| &a.id == id)) {
         return Some(a.clone());
@@ -2759,9 +2764,10 @@ async fn review(state: &AppState, me: &crate::db::Agent, args: &Value) -> Result
         Some(_) => return Err(format!("You already passed {name} in this round: nothing was posted.")),
         None => return Err(format!("{name} isn't waiting for a {} review: only the project's ticket reviewers review tickets.", crate::planning::role_label(role))),
     }
-    if let Some(id) = t.reviewers.get(role).filter(|id| **id != me.id) {
-        let who = state.db.get_agent(id).ok().flatten().map_or("another agent".to_string(), |a| a.name);
-        return Err(format!("{name}'s {} review is with {who}: only the agent it was sent to reviews it. Nothing was posted.", crate::planning::role_label(role)));
+    // The review stays with the agent it was sent to while it's still of the role on the team; once it's gone, any
+    // other agent of the role may give the verdict, and the ticket's later rounds go to that one.
+    if let Some(who) = t.reviewers.get(role).filter(|id| **id != me.id).and_then(|id| agents_in_role(state, &d, role).into_iter().find(|a| &a.id == id)) {
+        return Err(format!("{name}'s {} review is with {}: only the agent it was sent to reviews it. Nothing was posted.", crate::planning::role_label(role), who.name));
     }
     // A run woken for an earlier round reviewed that round's commits: a red CI or another reviewer may have
     // sent the ticket back since, and its verdict isn't on the fixes. A run with no Delivery wake (a user's
@@ -2779,6 +2785,15 @@ async fn review(state: &AppState, me: &crate::db::Agent, args: &Value) -> Result
             "That verdict is on round {old}'s commits of {name}, but it was sent back and resubmitted since (now {commits}): nothing was posted. Loft wakes you for round {}'s.",
             t.rounds
         ));
+    }
+    if t.reviewers.get(role) != Some(&me.id) {
+        // A teammate of a reviewer that left takes the review over, with its later rounds.
+        let record = |d: &mut Delivery| {
+            if let Some(t) = d.ticket_mut(n) {
+                t.reviewers.insert(role.into(), me.id.clone());
+            }
+        };
+        update(state, &slug, d.spec, record).ok_or("The Delivery record couldn't be saved.")?;
     }
     let label = crate::planning::role_label(role);
     let sha = t.commits.last().map(|c| short(c).to_string()).unwrap_or_default();
