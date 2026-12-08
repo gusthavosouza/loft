@@ -237,7 +237,8 @@ async fn approve(state: &AppState, me: &Agent, command: &str, what: &str, said: 
         return Ok(());
     }
     let input = json!({ "command": command, "description": what });
-    let reason = format!("{} wants Loft to run this command in its workspace, as its {what}. If you allow it, Loft won't ask again when {} uses this exact command; you can remove it in its Autonomy tab.", me.name, me.name);
+    // What Allow remembers goes first: Needs you shows only the start of a long reason.
+    let reason = format!("Allow remembers this exact command for {0}; remove it in its Autonomy tab. {0} wants Loft to run this command in its workspace, as its {what}.", me.name);
     let d = agents::ask_permission_for(state, &me.id, "prompt", PROBE_TOOL, input, &reason, said, String::new(), ASK_TIMEOUT).await;
     if d.allow {
         if let Ok(Some(a)) = state.db.update_agent(&me.id, |a| {
@@ -952,6 +953,11 @@ pub async fn toggle_probe(State(state): State<AppState>, Path((id, pid)): Path<(
     let a = state
         .db
         .update_agent(&id, |a| {
+            // Turned off, its command is no longer allowed: as a watch, or added again, it asks.
+            if !t.enabled {
+                let off: Vec<String> = a.heartbeat.probes.iter().filter(|p| p.id == pid).map(|p| p.command.clone()).collect();
+                a.heartbeat.approved_commands.retain(|c| !off.contains(c));
+            }
             for p in a.heartbeat.probes.iter_mut().filter(|p| p.id == pid) {
                 p.enabled = t.enabled;
                 // Turned back on, it's asked about again.
@@ -974,6 +980,11 @@ pub async fn toggle_wake(State(state): State<AppState>, Path((id, wid)): Path<(S
     let a = state
         .db
         .update_agent(&id, |a| {
+            // Turned off, its watched command is no longer allowed: as a probe, or watched again, it asks.
+            if !t.enabled {
+                let off: Vec<String> = a.wakes.iter().filter(|w| w.id == wid).filter_map(|w| w.watch.clone()).collect();
+                a.heartbeat.approved_commands.retain(|c| !off.contains(c));
+            }
             for w in a.wakes.iter_mut().filter(|w| w.id == wid) {
                 w.enabled = t.enabled;
                 if t.enabled {
@@ -1143,8 +1154,8 @@ mod tests {
         let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "CI", "watch": "touch again" }), answering(&st, Some("allow_once"))).await;
         r.unwrap();
         assert_eq!(asked.len(), 1);
-        // The card says so, in words true before the user answers and after a denial or expiry.
-        assert!(asked[0].reason.ends_with(". If you allow it, Loft won't ask again when Beater uses this exact command; you can remove it in its Autonomy tab."), "{}", asked[0].reason);
+        // The card says so first, in words true before the user answers and after a denial or expiry.
+        assert!(asked[0].reason.starts_with("Allow remembers this exact command for Beater; remove it in its Autonomy tab. Beater wants Loft to run"), "{}", asked[0].reason);
         assert_eq!(remembered(&st, &a.id), vec!["touch again"]);
         // The same watch again, then as a probe: no card, and it runs.
         std::fs::remove_file(ws.join("again")).unwrap();
@@ -1206,12 +1217,82 @@ mod tests {
         let watch = json!({ "in_minutes": 30, "reason": "x", "watch": "touch removed" });
         let (r, _) = call(&st, &a.id, "schedule_wake", watch.clone(), answering(&st, Some("allow_once"))).await;
         r.unwrap();
-        let forget = |c: &str| forget_command(State(st.clone()), Path(a.id.clone()), Json(Forget { command: c.into() }));
-        assert!(forget("touch other").await.is_err(), "not one it has");
-        assert!(forget("touch removed").await.is_ok());
+        // Through the server's own routes, as the Autonomy tab sends it.
+        let dist = crate::testdir::for_this_test("dist-forget");
+        std::fs::create_dir_all(&dist).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/agents", listener.local_addr().unwrap());
+        let router = crate::app(&st, &dist);
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let forget = |agent: &str, command: &str, site: &str| http.delete(format!("{base}/{agent}/approved-commands")).header("sec-fetch-site", site).json(&json!({ "command": command })).send();
+        let status = |r: reqwest::Response| r.status().as_u16();
+        assert_eq!(status(forget(&a.id, "touch other", "same-origin").await.unwrap()), 404, "not one it has");
+        assert_eq!(status(forget("nobody", "touch removed", "same-origin").await.unwrap()), 404, "no such agent");
+        assert_eq!(status(forget(&a.id, "touch removed", "cross-site").await.unwrap()), 403, "another site's page can't");
+        assert_eq!(remembered(&st, &a.id), vec!["touch removed"], "nothing removed yet");
+        assert_eq!(status(forget(&a.id, "touch removed", "same-origin").await.unwrap()), 200);
         assert!(remembered(&st, &a.id).is_empty());
         let (r, asked) = call(&st, &a.id, "schedule_wake", watch, answering(&st, Some("deny"))).await;
         assert!(r.is_err() && asked.len() == 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn needs_you_shows_that_allow_remembers_even_for_a_long_agent_name() {
+        let st = crate::tasks::tests::state();
+        let name = "Caldeira Labs Delivery Lead 02";
+        assert_eq!(name.chars().count(), 30);
+        let a = crate::tasks::tests::agent(&st, name);
+        st.db.update_agent(&a.id, |a| a.interval_minutes = 30).unwrap();
+        // What Needs you shows of each card while it asks: the start, within the 160 characters it once kept.
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (st2, seen) = (st.clone(), shown.clone());
+        let look = move |p: &crate::db::PermissionRequest| {
+            let items = crate::needs_you::snapshot(&st2).unwrap()["items"].clone();
+            let item = items.as_array().unwrap().iter().find(|i| i["id"] == format!("permission:{}", p.id)).unwrap().clone();
+            seen.lock().unwrap().push(item["reason"].as_str().unwrap().chars().take(160).collect());
+            agents::decide(&st2, &p.id, "deny", None, None, None).unwrap();
+        };
+        let _ = call(&st, &a.id, "add_probe", json!({ "name": "P", "command": "true", "why": "x" }), look.clone()).await;
+        let _ = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": "true" }), look).await;
+        let shown = shown.lock().unwrap();
+        assert_eq!(shown.len(), 2);
+        for r in shown.iter() {
+            assert!(r.starts_with(&format!("Allow remembers this exact command for {name}; remove it in its Autonomy tab.")), "{r}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_or_watch_the_user_turned_off_asks_again_as_the_other_kind() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        let ws = agents::workspace(&st, &a.id);
+        // A probe turned off: the same command as a watch asks, and denied, doesn't run.
+        let (r, _) = call(&st, &a.id, "add_probe", json!({ "name": "P", "command": "touch from-probe", "why": "x" }), answering(&st, Some("allow_once"))).await;
+        r.unwrap();
+        let pid = st.db.get_agent(&a.id).unwrap().unwrap().heartbeat.probes[0].id.clone();
+        let _ = toggle_probe(State(st.clone()), Path((a.id.clone(), pid)), Json(Toggle { enabled: false })).await.unwrap();
+        assert!(remembered(&st, &a.id).is_empty());
+        std::fs::remove_file(ws.join("from-probe")).unwrap();
+        let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": "touch from-probe" }), answering(&st, Some("deny"))).await;
+        assert!(r.is_err() && asked.len() == 1, "{r:?}");
+        assert!(!ws.join("from-probe").exists());
+        // A watch turned off: the same command as a probe asks.
+        let (r, _) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": "touch from-watch" }), answering(&st, Some("allow_once"))).await;
+        r.unwrap();
+        let wid = st.db.get_agent(&a.id).unwrap().unwrap().wakes[0].id.clone();
+        let _ = toggle_wake(State(st.clone()), Path((a.id.clone(), wid)), Json(Toggle { enabled: false })).await.unwrap();
+        assert!(remembered(&st, &a.id).is_empty());
+        std::fs::remove_file(ws.join("from-watch")).unwrap();
+        let (r, asked) = call(&st, &a.id, "add_probe", json!({ "name": "W", "command": "touch from-watch", "why": "x" }), answering(&st, Some("deny"))).await;
+        assert!(r.is_err() && asked.len() == 1, "{r:?}");
+        assert!(!ws.join("from-watch").exists());
+        // Turned back on, nothing is allowed again by it.
+        let wid = st.db.get_agent(&a.id).unwrap().unwrap().wakes[0].id.clone();
+        let _ = toggle_wake(State(st.clone()), Path((a.id.clone(), wid)), Json(Toggle { enabled: true })).await.unwrap();
+        assert!(remembered(&st, &a.id).is_empty());
     }
 
     #[cfg(unix)]
