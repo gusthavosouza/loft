@@ -227,9 +227,11 @@ pub fn missing_roles(state: &AppState, team: &str, ui: bool) -> Vec<&'static str
     roles.filter(|r| !team.iter().any(|t| t == r)).collect()
 }
 
-/// The Designer of `team` (a group), who runs the UI grill of a spec with UI tickets.
+/// The Designer of `team` (a group) who runs the UI grill of a spec with UI tickets: the first in list order that
+/// isn't running, else the first.
 pub fn designer(state: &AppState, team: &str) -> Option<Agent> {
-    team_agents(state, team).into_iter().find(|a| a.role == "designer")
+    let all: Vec<Agent> = team_agents(state, team).into_iter().filter(|a| a.role == "designer").collect();
+    all.iter().find(|a| !crate::agents::is_running(state, &a.id)).or(all.first()).cloned()
 }
 
 #[derive(serde::Deserialize)]
@@ -6260,6 +6262,17 @@ pub(crate) mod tests {
         assert!(!posts(&fake, slug, "issues/500/comments").iter().any(|c| c["body"].as_str().unwrap().contains("Code reviewer")), "nothing is posted");
         assert_eq!(st.db.get_delivery(slug, 40).unwrap().unwrap().state, "final_review");
 
+        // #1058: a Code reviewer of another project folder with the same GitHub origin finds the Delivery too, but
+        // isn't on its team: refused, with nothing posted.
+        planner_on(&st, "cr-flow-copy", Some(&format!("git@github.com:{slug}.git")));
+        let outside = busy(&st, "Outside reviewer", "cr-flow-copy", "code_reviewer");
+        for verdict in ["pass", "changes"] {
+            let err = tool(&st, &outside, "review_ticket", json!({ "number": 500, "verdict": verdict, "notes": "x" })).await.unwrap_err();
+            assert_eq!(err, "#500 is reviewed by the Code reviewer agents of the project cr-flow, and you aren't one: nothing was posted.");
+        }
+        assert!(!posts(&fake, slug, "issues/500/comments").iter().any(|c| c["body"].as_str().unwrap().contains("Code reviewer")), "nothing is posted");
+        assert_eq!(st.db.get_delivery(slug, 40).unwrap().unwrap().state, "final_review");
+
         // Any finding is changes: back to the Dev, round 1 of 3, and the PR stays a draft.
         let before = woken(&st, &dev).len();
         let out = tool(&st, cr, "review_ticket", json!({ "number": 500, "verdict": "changes", "notes": "store.rs:12 drops the error. split.rs:1 is long." })).await.unwrap();
@@ -6962,6 +6975,36 @@ pub(crate) mod tests {
         assert!(fake.seen("/").is_empty(), "no GitHub at all");
     }
 
+    /// #1041: in a plan kept in Loft, the ticket handed to a Dev is in progress with that Dev on its Loft issue (as
+    /// a GitHub ticket is labelled `in-progress`), moves with a reassign, and is done once it closes.
+    #[tokio::test]
+    async fn a_plan_kept_in_loft_puts_the_ticket_being_built_in_progress_with_its_dev() {
+        let st = state();
+        let _fake = own_fake(&st);
+        let project = "local-in-progress";
+        let (a, m, team, _dir) = local_plan(&st, project, &["lead", "dev", "dev", "qa"]).await;
+        let (lead, first, second, qa) = (&team[0], &team[1], &team[2], &team[3]);
+        press(&st, &a, &m).await.unwrap();
+        let (store, api) = (loft_ticket(&st, project, "Store"), loft_ticket(&st, project, "API"));
+        let of = |id: &str| st.db.get_task(id).unwrap().unwrap();
+        let shown = |id: &str| (of(id).status, of(id).agent_id);
+        let before = shown(&api.id);
+        assert_ne!(before.0, "in_progress");
+
+        tool(&st, lead, "assign_ticket", json!({ "ticket": store.id, "dev": first.id })).await.unwrap();
+        assert_eq!(shown(&store.id), ("in_progress".to_string(), Some(first.id.clone())));
+        assert!(of(&store.id).started_at.is_some());
+        assert_eq!(shown(&api.id), before, "the next ticket isn't touched");
+
+        tool(&st, lead, "assign_ticket", json!({ "ticket": store.id, "dev": second.id, "reassign": true })).await.unwrap();
+        assert_eq!(shown(&store.id), ("in_progress".to_string(), Some(second.id.clone())), "it moves with the reassign");
+
+        tool(&st, second, "submit_ticket", json!({ "number": store.id, "commits": ["abc1234def"] })).await.unwrap();
+        assert_eq!(of(&store.id).status, "in_progress", "in review, it's still being worked on");
+        tool(&st, qa, "review_ticket", json!({ "number": store.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert_eq!(of(&store.id).status, "done");
+    }
+
     /// #430 review: in a plan kept in Loft, a message naming the waiting ticket by its Loft issue id ends the
     /// wait; one naming another ticket doesn't.
     #[tokio::test]
@@ -7227,7 +7270,7 @@ pub(crate) mod tests {
         tool(&st, qa, "review_ticket", json!({ "number": t.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
         let out = tool(&st, sec, "review_ticket", json!({ "number": t.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
         assert!(out.ends_with("\n\"Dark mode\" passed its reviews. The ticket branch `ticket/1-dark-mode` is ready to merge into `main`: the user is offered Merge."), "{out}");
-        assert_eq!(st.db.get_task(&t.id).unwrap().unwrap().status, "ready", "not done before it's merged");
+        assert_eq!(st.db.get_task(&t.id).unwrap().unwrap().status, "in_progress", "not done before it's merged");
 
         let d = crate::delivery::local_of(&st, project, &t.id).unwrap();
         let clone = dev_builds(&st, &d, &dir, "dark.css", "body { background: black }\n");
@@ -7600,6 +7643,12 @@ pub(crate) mod tests {
         add("Iris", "designer", "team-a");
         assert!(missing_roles(&st, "team-a", true).is_empty());
         assert!(designer(&st, "team-a").is_some_and(|d| d.name == "Iris") && designer(&st, "team-b").is_none());
+        // A second Designer runs the UI grill while the first is busy.
+        let iris = st.db.list_agents().unwrap().into_iter().find(|a| a.name == "Iris").unwrap();
+        add("Ines", "designer", "team-a");
+        assert!(designer(&st, "team-a").is_some_and(|d| d.name == "Iris"), "the first when both are free");
+        st.rt.lock().unwrap().running.insert(iris.id.clone(), std::sync::Arc::new(tokio::sync::Notify::new()));
+        assert!(designer(&st, "team-a").is_some_and(|d| d.name == "Ines"), "a free one while the first runs");
         assert_eq!(missing_roles(&st, " ", false), all, "no project, no team");
         // A group is one team across its projects; its agents leave their projects' teams.
         let mut b = add("Web", "qa", "team-b");
@@ -10206,7 +10255,7 @@ pub(crate) mod tests {
         assert_eq!(ticket_reviewers(&st, name), ["qa", "code_reviewer"], "nothing refused was saved");
         assert_eq!(revs(&change(json!([])).await.unwrap().0)["value"], json!([]), "none at all");
 
-        // The Lead reads them, but only the user changes them: they shape the LoftFlow (ADR 0008).
+        // The Lead reads them, but only the user changes them: they shape the LoftFlow (ADR 0009).
         change(json!(["qa"])).await.unwrap();
         let lead = busy(&st, "Lead", name, "lead");
         let out = settings_tool(&st, &lead, "project_settings", json!({})).await.unwrap();
@@ -10332,6 +10381,88 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_value(&d.tickets[1].verdicts).unwrap(), json!({ "ci": "pending", "qa": "pending" }));
         let err = tool(&st, designer, "review_ticket", json!({ "number": 42, "verdict": "pass", "notes": "x" })).await.unwrap_err();
         assert_eq!(err, "#42 isn't waiting for a Designer review: only the project's ticket reviewers review tickets.");
+    }
+
+    #[tokio::test]
+    async fn two_designers_share_the_ui_tickets_and_each_keeps_its_ticket_rounds() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-two-designers", "octo/rv-two-designers");
+        let (mut store, mut api) = (ticket("Store", &[]), ticket("API", &[]));
+        (store["ui"], api["ui"]) = (json!(true), json!(true));
+        let (dev, team) = building_with(&st, &fake, name, &["designer", "designer"], vec![store, api]).await;
+        let pair = |a: &Agent| if a.id == team[0].id { (&team[0], &team[1]) } else { (&team[1], &team[0]) };
+
+        // #41 goes to one Designer, #42 (submitted while #41 waits) to the other.
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        let first = team.iter().find(|a| woken(&st, a).len() == 1).expect("one Designer woken for #41");
+        let (first, second) = pair(first);
+        assert!(woken(&st, second).is_empty());
+        assert_eq!(standing(&st, slug, 42).0, "started");
+        tool(&st, &dev, "submit_ticket", json!({ "number": 42, "commits": ["0123abcd"] })).await.unwrap();
+        assert_eq!(woken(&st, first).len(), 1, "not woken for #42");
+        assert_eq!(woken(&st, second).len(), 1);
+        assert!(woken(&st, second)[0].contains("review ticket #42"), "{}", woken(&st, second)[0]);
+
+        // Only the Designer #42 was sent to reviews it.
+        let err = tool(&st, first, "review_ticket", json!({ "number": 42, "verdict": "pass", "notes": "x" })).await.unwrap_err();
+        assert!(err.contains("only the agent it was sent to reviews it. Nothing was posted."), "{err}");
+        tool(&st, second, "review_ticket", json!({ "number": 42, "verdict": "changes", "notes": "The list overflows." })).await.unwrap();
+
+        // The first one is free again, but #42's second round goes back to the Designer who reviewed its first.
+        tool(&st, first, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "Matches." })).await.unwrap();
+        st.rt.lock().unwrap().running.remove(&first.id);
+        assert_eq!(standing(&st, slug, 42).0, "started");
+        tool(&st, &dev, "submit_ticket", json!({ "number": 42, "commits": ["1234567abc"] })).await.unwrap();
+        assert_eq!(woken(&st, second).len(), 2, "round 2 of #42");
+        assert!(woken(&st, first).len() == 1 && !crate::agents::is_running(&st, &first.id), "the free one isn't woken for #42");
+    }
+
+    #[tokio::test]
+    async fn a_teammate_takes_over_the_review_of_a_designer_that_left() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-designer-left", "octo/rv-designer-left");
+        let mut store = ticket("Store", &[]);
+        store["ui"] = json!(true);
+        let (dev, team) = building_with(&st, &fake, name, &["designer", "designer"], vec![store]).await;
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        let gone = team.iter().find(|a| woken(&st, a).len() == 1).expect("one Designer woken for #41");
+        let other = team.iter().find(|a| a.id != gone.id).unwrap();
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], gone.id);
+
+        // The Designer it was sent to is deleted. A Designer of another project folder with the same GitHub origin
+        // finds the Delivery too, but isn't on its team: refused, and nothing is recorded or posted.
+        st.db.delete_agent(&gone.id).unwrap();
+        planner_on(&st, "rv-designer-left-copy", Some(&format!("git@github.com:{slug}.git")));
+        let outside = busy(&st, "Outside designer", "rv-designer-left-copy", "designer");
+        let comments = posts(&fake, slug, "issues/500/comments").len();
+        let err = tool(&st, &outside, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "x" })).await.unwrap_err();
+        assert_eq!(err, "#41 is reviewed by the Designer agents of the project rv-designer-left, and you aren't one: nothing was posted.");
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], gone.id);
+        assert_eq!(posts(&fake, slug, "issues/500/comments").len(), comments);
+        assert_eq!(standing(&st, slug, 41).0, "review");
+
+        // The other Designer of the team: its verdict is posted, and it's now #41's reviewer.
+        tool(&st, other, "review_ticket", json!({ "number": 41, "verdict": "changes", "notes": "The list overflows." })).await.unwrap();
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], other.id);
+        tool(&st, &dev, "submit_ticket", json!({ "number": 41, "commits": ["1234567abc"] })).await.unwrap();
+        assert_eq!(woken(&st, other).len(), 1, "round 2 of #41");
+    }
+
+    #[tokio::test]
+    async fn the_designer_that_replaced_a_deleted_one_reviews_its_ticket() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-designer-new", "octo/rv-designer-new");
+        let mut store = ticket("Store", &[]);
+        store["ui"] = json!(true);
+        let (dev, team) = building_with(&st, &fake, name, &["designer"], vec![store, ticket("API", &[])]).await;
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert_eq!(woken(&st, &team[0]).len(), 1);
+
+        // The only Designer is deleted while its review is queued, and a new one joins the team.
+        st.db.delete_agent(&team[0].id).unwrap();
+        let new = busy(&st, "New designer", name, "designer");
+        tool(&st, &new, "review_ticket", json!({ "number": 41, "verdict": "changes", "notes": "The list overflows." })).await.unwrap();
+        assert_eq!(delivery(&st, slug).ticket(41).unwrap().reviewers["designer"], new.id);
     }
 
     #[tokio::test]

@@ -29,7 +29,7 @@ const item = (stale = false): NeedsYouItem => ({
   id: "loftflow:7", type: "loftflow", urgency: 2, agent: { id: "l", name: "Lead" }, task_id: null, title: "Run Security before QA",
   reason: "Security fails often.", text: "Security fails often on secrets in config; running it first saves QA a run.",
   created_at: new Date().toISOString(), age_seconds: 0, links: [], project: "loft",
-  // The server hands out only a link to this card (ADR 0008): the card decides from the proposal's id.
+  // The server hands out only a link to this card (ADR 0009): the card decides from the proposal's id.
   actions: [{ kind: "open", label: "Review in Loft", target: { url: "/needs-you" } }],
   loftflow: { id: 7, project: "loft", now: { steps: NOW }, proposed: { steps: PROPOSED }, stale, roles: ROLES, lead_avatar: { svg: "<svg/>" } },
 });

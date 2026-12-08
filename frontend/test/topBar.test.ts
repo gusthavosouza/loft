@@ -37,7 +37,7 @@ let update: object = waiting;
 globalThis.fetch = (async (url: string) => {
   const json = (v: unknown) => new Response(JSON.stringify(v));
   if (url.includes("/api/settings")) return json({ settings: { readings_in_bar: false, show_simulator: false } });
-  if (url.includes("/api/info")) return json({ platform: "macos", features: [] });
+  if (url.includes("/api/info")) return json({ platform: "macos", features: ["simulator"] });
   if (url.includes("/api/needs-you")) return json({ version: 1, count: needsYou.length, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: needsYou });
   if (url.includes("/api/update")) return json(update);
   if (url.includes("/api/usage")) return json({ windows: [{ key: "five_hour", label: "session", percent: 48, resets_at: null }, { key: "seven_day", label: "week", percent: 48.4, resets_at: null }], error: null });
@@ -152,7 +152,7 @@ test("Bar puts the readings in the bar from 1280 px, and the menu then keeps onl
     const barsHide = (cls: string) => [...meters.querySelectorAll(".w-\\[34px\\]")].map((b) => b.classList.contains(cls));
     assert.deepEqual(barsHide("max-[90rem]:hidden"), [true, true, true], "five tabs: bars from 1440");
     assert.deepEqual(barsHide("max-2xl:hidden"), [false, false, false]);
-    await act(async () => window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: { readings_in_bar: true, show_live_view: true } })));
+    await act(async () => window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: { readings_in_bar: true, show_simulator: true } })));
     assert.deepEqual(barsHide("max-2xl:hidden"), [true, true, true], "a sixth tab: bars from 1536");
     // With the meters in the bar the notice gives way below 1440 already.
     assert.equal(pill(div).querySelectorAll(".max-\\[90rem\\]\\:hidden").length, 2);

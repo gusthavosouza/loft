@@ -1,4 +1,4 @@
-// A project's LoftFlow (ADR 0008) and the editor's list operations on it. Each operation returns a new list of steps
+// A project's LoftFlow (ADR 0009) and the editor's list operations on it. Each operation returns a new list of steps
 // and keeps the fixed shape the backend checks: the Design step first, the Build, the check steps, the Code Review last.
 import type { Avatar } from "./api";
 

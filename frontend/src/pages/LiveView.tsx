@@ -61,6 +61,7 @@ export default function LiveViewPage() {
   return (
     <div className="mx-auto max-w-[1600px] px-5 pb-6 max-sm:px-4">
       <PageHeader
+        back={{ to: "/agents", label: "Agents" }}
         title="Live view"
         counts={view && <LiveCounts view={view} />}
         subtitle="One team at a glance: who is working, who is waiting and who needs you. Open a card for that agent's chat."

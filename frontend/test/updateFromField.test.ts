@@ -67,3 +67,66 @@ test("a failed build's error keeps its lines", () => {
   assert.equal(why.textContent, error);
   assert.match(why.className, /\bwhitespace-pre-wrap\b/);
 });
+
+test("an update waiting for a click shows its commit's subject and 'Update to <sha>' beside Update from (#1038)", async () => {
+  const { api } = await vite.ssrLoadModule("/src/lib/api.ts");
+  const sent: string[] = [];
+  api.installUpdate = async (sha: string) => (sent.push(sha), { ok: true });
+  const available = { ...status("develop"), phase: "available", latest: "def5678", latest_sha: "def5678a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e", subject: "Add the Update click" };
+  const render = mount({ value: "", saved: "develop", status: available });
+  const row = document.querySelector("[data-update-to]")!;
+  assert.equal(row.textContent, "Add the Update clickUpdate to def5678");
+  assert.match(document.querySelector('[role="status"]')!.textContent!, /^update available/);
+  await act(async () => void (row.querySelector("button") as HTMLButtonElement).click());
+  assert.deepEqual(sent, [available.latest_sha]);
+  // No button without the full sha (an older server): the server would refuse any other (#1059).
+  render({ value: "", saved: "develop", status: { ...available, latest_sha: null } });
+  assert.equal(document.querySelector("[data-update-to] button"), null);
+  // Gone once it waits for agents: the click was given.
+  render({ value: "", saved: "develop", status: { ...status("develop"), phase: "waiting", latest: "def5678" } });
+  assert.equal(document.querySelector("[data-update-to]"), null);
+});
+
+test("'Update to <sha>' sends the full sha and shows it as its tooltip (#1052)", async () => {
+  const { api } = await vite.ssrLoadModule("/src/lib/api.ts");
+  const sent: string[] = [];
+  api.installUpdate = async (sha: string) => (sent.push(sha), { ok: true });
+  const full = "def5678a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e";
+  mount({ value: "develop", saved: "develop", status: { ...status("develop"), phase: "available", latest: "def5678", latest_sha: full, subject: "x" } });
+  const button = document.querySelector("[data-update-to] button") as HTMLButtonElement;
+  assert.equal(button.textContent, "Update to def5678");
+  assert.equal(button.title, `${full}\nx`, "the full sha and the subject");
+  await act(async () => void button.click());
+  assert.deepEqual(sent, [full]);
+});
+
+test("in Settings 'Update to <sha>' is a 44-point secondary button, and a refusal shows under it (#1052)", async () => {
+  const { api } = await vite.ssrLoadModule("/src/lib/api.ts");
+  api.installUpdate = async () => {
+    throw new Error("That isn't the update Loft offers.");
+  };
+  mount({ value: "develop", saved: "develop", status: { ...status("develop"), phase: "available", latest: "def5678", latest_sha: "def5678a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e", subject: "x" } });
+  const row = document.querySelector("[data-update-to]")!;
+  assert.match(row.className, /items-center/);
+  const button = row.querySelector("button") as HTMLButtonElement;
+  assert.deepEqual([button.classList.contains("btn"), button.classList.contains("hit-44")], [true, true]);
+  assert.equal(button.querySelector(".font-mono")!.textContent, "def5678", "the sha in mono");
+  await act(async () => void button.click());
+  assert.equal(row.querySelector("[role=alert]")?.textContent, "That isn't the update Loft offers.");
+});
+
+test("an empty Update from on a branch that asks says Loft stays there, naming origin's default branch (#1059)", () => {
+  const stays = () => document.querySelector("[data-stays]")?.textContent ?? null;
+  const asking = { ...status("develop"), asks: true, default_branch: "main" };
+  const render = mount({ value: "", saved: "develop", status: asking });
+  assert.equal(stays(), "Loft stays on develop: pick main to go back. Each new commit on develop waits for your click.");
+  render({ value: "main", saved: "develop", status: asking });
+  assert.equal(stays(), null, "not once a branch is typed");
+  // The server says whether the branch asks: main asks on a repo whose default is master, and master doesn't.
+  render({ value: "", saved: "", status: { ...status("main"), asks: true, default_branch: "master" } });
+  assert.equal(stays(), "Loft stays on main: pick master to go back. Each new commit on main waits for your click.");
+  render({ value: "", saved: "", status: { ...status("master"), asks: false, default_branch: "master" } });
+  assert.equal(stays(), null, "not on the default branch");
+  render({ value: "", saved: "", status: status("develop") });
+  assert.equal(stays(), null, "not when an older server doesn't say");
+});

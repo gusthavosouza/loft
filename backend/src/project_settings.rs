@@ -292,14 +292,17 @@ pub fn ticket_reviewers(state: &AppState, project: &str) -> Vec<&'static str> {
     saved.and_then(|s| reviewers_in(&s.value).ok()).unwrap_or_else(|| DEFAULT_REVIEWERS.to_vec())
 }
 
-/// The reviewers setting as the page shows it: one row per role, with the project's agent in it (none when the
-/// team has none, so the page offers to create one) and whether it reviews each ticket.
-fn reviewer_rows(state: &AppState, project: &str) -> Vec<Value> {
+/// The reviewers setting as the page shows it: one row per role, with the project's agents in it, the first one's
+/// face and every one's name (none when the team has none, so the page offers to create one), and whether it
+/// reviews each ticket.
+pub(crate) fn reviewer_rows(state: &AppState, project: &str) -> Vec<Value> {
     let on = ticket_reviewers(state, project);
     REVIEWER_ROLES
         .iter()
         .map(|(role, note)| {
-            let agent = state.db.agent_with_role(project, role).ok().flatten().map(|a| json!({ "id": a.id, "name": a.name, "avatar": a.avatar }));
+            let all = state.db.agents_with_role(project, role).unwrap_or_default();
+            let names = all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            let agent = all.first().map(|a| json!({ "id": a.id, "name": names, "avatar": a.avatar }));
             json!({ "role": role, "label": crate::planning::role_label(role), "note": note, "agent": agent, "on": on.contains(role) })
         })
         .collect()
@@ -822,7 +825,7 @@ pub async fn lead_change(state: &AppState, me: &Agent, args: &Value) -> Result<S
     }
     let project = project_arg(me, args)?;
     let key = args["key"].as_str().map(str::trim).filter(|k| !k.is_empty()).ok_or("key is required, like `ci_mode`")?;
-    // They shape the project's LoftFlow, which decides the checks a change gets before it merges (ADR 0008).
+    // They shape the project's LoftFlow, which decides the checks a change gets before it merges (ADR 0009).
     if key == TICKET_REVIEWERS {
         return Err(format!("Only the user changes who reviews {project}'s tickets, in its LoftFlow on {project}'s Project settings page: ask them."));
     }

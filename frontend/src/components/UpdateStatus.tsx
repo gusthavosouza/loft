@@ -9,6 +9,7 @@ import { usePoll } from "../hooks/usePoll";
 import { useAction } from "../lib/useAction";
 import { ActionButton } from "./ActionButton";
 import { ErrorLine } from "./Callout";
+import { toast } from "./FloatingBar";
 import { RunTimer } from "./RunTimer";
 
 /** Auto-update's status (LOFT_AUTO_UPDATE), kept current: read on (re)connect, as a restart after an update drops the
@@ -67,6 +68,7 @@ export function UpdateRow({ s }: { s: Status }) {
         <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
           <span className={cx("size-1.5 shrink-0 rounded-full", view.dot)} />
           <span data-update-label className="min-w-0 whitespace-normal">{view.state}</span>
+          {s.phase === "available" && <UpdateToButton s={s} bar />}
           {restarting && (
             <ActionButton type="button" variant="link" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
               Restart
@@ -77,5 +79,43 @@ export function UpdateRow({ s }: { s: Status }) {
       {s.branch && <span data-branch className="col-start-2 truncate font-mono text-[11px] text-fg-2">{s.branch}</span>}
       <ErrorLine error={ask.error && `Couldn't restart: ${ask.error}`} className="col-span-2 text-[11px]" />
     </div>
+  );
+}
+
+/** "Update to <sha>": an update from a branch other than the default one waits for this click, and installs the commit it
+ * names. Busy until the status moves on; if the branch moved since, it says so and the status offers the new commit.
+ * In the top `bar` it's a link and its error a toast; in Settings a secondary button with its error under it. */
+export function UpdateToButton({ s, bar = false }: { s: Status; bar?: boolean }) {
+  const ask = useAction();
+  const [sent, setSent] = useState<string | null>(null);
+  const sha = s.latest ?? "";
+  // The server installs only the exact commit it offers: the full sha, never a 7-character prefix.
+  const full = s.latest_sha ?? "";
+  const update = () => ask.run(async () => {
+    await api.installUpdate(full);
+    setSent(full);
+  });
+  // The server's refusals are whole sentences ("Not installed: develop moved on. …").
+  useEffect(() => {
+    if (bar && ask.error) toast(ask.error);
+  }, [bar, ask.error]);
+  const title = s.subject ? `${full}\n${s.subject}` : full;
+  // Without the full sha (an older server) a click could only be refused.
+  if (!full) return null;
+  return (
+    <>
+      <ActionButton
+        type="button"
+        variant={bar ? "link" : "secondary"}
+        className={bar ? undefined : "hit-44 shrink-0 text-[12px]"}
+        title={title}
+        pending={ask.busy || sent === full}
+        pendingLabel="Updating…"
+        onClick={update}
+      >
+        Update to <span className="font-mono">{sha}</span>
+      </ActionButton>
+      {!bar && <ErrorLine error={ask.error} className="basis-full text-[12px]" />}
+    </>
   );
 }

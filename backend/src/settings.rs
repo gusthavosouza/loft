@@ -27,8 +27,6 @@ pub struct Settings {
     pub update_from: String,
     /// Show the Simulator tab in the web navbar. Off by default: only useful for iOS work on this Mac.
     pub show_simulator: bool,
-    /// Show the Live view (one team at a glance) in the web navbar, and offer its route. Off by default.
-    pub show_live_view: bool,
     /// Session, week, RAM and temperature as meters in the web top bar; off (the default) puts them in its status menu.
     pub readings_in_bar: bool,
     /// Give every agent Loft's messaging rules (see `agents::MESSAGING_RULES`). On by default.
@@ -104,7 +102,6 @@ impl Default for Settings {
             auto_update: false,
             update_from: String::new(),
             show_simulator: false,
-            show_live_view: false,
             readings_in_bar: false,
             auto_publish_all: None,
             messaging_rules: true,
@@ -414,6 +411,13 @@ mod tests {
         bar.readings_in_bar = true;
         s.save(bar).unwrap();
         assert!(s.get().readings_in_bar);
+    }
+
+    #[test]
+    fn a_show_live_view_saved_before_it_went_is_ignored_and_dropped_on_the_next_save() {
+        let s = store(r#"{ "projects_dir": "PROJECTS", "show_live_view": true }"#);
+        s.save(s.get()).unwrap();
+        assert!(!std::fs::read_to_string(&s.path).unwrap().contains("show_live_view"));
     }
 
     #[test]

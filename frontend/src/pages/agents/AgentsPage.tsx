@@ -12,6 +12,7 @@ import { ProjectHeader, useCollapsed } from "../../components/ProjectGroup";
 import { Sticker } from "../../components/Sticker";
 import { RunTimer } from "../../components/RunTimer";
 import { Chat } from "./Chat";
+import { AgentCounts } from "./AgentCounts";
 import { Inspector } from "./Inspector";
 import { InterviewView } from "./InterviewView";
 import { NewAgentDialog } from "./NewAgentDialog";
@@ -173,6 +174,13 @@ export default function AgentsPage() {
   const teams = useMemo(() => groups.map((g) => g.team).filter(Boolean), [groups]);
   const projects = useMemo(() => [...new Set((agents ?? []).flatMap(projectsOf))].sort((a, b) => a.localeCompare(b)), [agents]);
 
+  // A phone has no roster: its counts and the Live view link sit in a line under the chat header.
+  const phoneLine = (
+    <div className="border-b border-line bg-ink-950 px-4 py-[7px] md:hidden" data-testid="phone-agent-counts">
+      <AgentCounts total={agents?.length ?? 0} working={working} phone />
+    </div>
+  );
+
   return (
     <div
       className={cx(
@@ -182,16 +190,16 @@ export default function AgentsPage() {
     >
       {/* roster */}
       <aside className="flex min-h-0 flex-col border-r border-line bg-ink-950 max-md:hidden">
-        <div className="flex items-center justify-between px-4 pb-3 pt-5">
-          <div>
-            <div className="eyebrow">Agents</div>
-            <div className="mt-1 font-mono text-[11px] text-fg-3">
-              {agents?.length ?? 0} total · <span className={working ? "text-accent" : ""}>{working} working</span>
-            </div>
+        <div className="px-4 pb-3 pt-5">
+          <div className="flex items-center justify-between">
+            <h1 className="text-[16px] font-medium tracking-[-0.01em] text-fg">Agents</h1>
+            <button className="btn-primary size-8 justify-center p-0" onClick={() => setCreating(true)} aria-label="New agent" title="New agent">
+              <Plus className="size-4" />
+            </button>
           </div>
-          <button className="btn-primary size-8 justify-center p-0" onClick={() => setCreating(true)} aria-label="New agent" title="New agent">
-            <Plus className="size-4" />
-          </button>
+          <div className="mt-1.5">
+            <AgentCounts total={agents?.length ?? 0} working={working} />
+          </div>
         </div>
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-4">
           {groups.map((g) => {
@@ -303,7 +311,12 @@ export default function AgentsPage() {
         {agentsFailed ? (
           <p className="p-6 text-[12.5px] text-bad">Couldn't load agents: {agentsFailed}</p>
         ) : agents && agents.length === 0 ? (
-          <Empty onCreate={() => setCreating(true)} />
+          <div className="flex h-full flex-col">
+            {phoneLine}
+            <div className="min-h-0 flex-1">
+              <Empty onCreate={() => setCreating(true)} />
+            </div>
+          </div>
         ) : selected ? (
           <Chat
             agent={selected}
@@ -313,6 +326,7 @@ export default function AgentsPage() {
             perms={permMap}
             prs={prs}
             grill={grill}
+            belowHeader={phoneLine}
             headerActions={
               <>
                 {/* A phone has no roster, and with it no New agent: it lives here instead. */}

@@ -244,3 +244,33 @@ test("Settings → Disk opens the run's live log from ?log=, on load and from a 
   assert.equal(heading(), "Sweep before update");
   page.unmount();
 });
+
+test("an update from another branch waits for 'Update to <sha>' in the status menu; the click installs that commit (#1038)", async () => {
+  const full = "def5678a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e";
+  const s = { phase: "available", current: "abc1234", latest: "def5678", latest_sha: full, subject: "Add the Update click", running_agents: 0, error: null, why: null, branch: "develop" };
+  const sent: string[] = [];
+  let answer = later<{ ok: boolean }>();
+  api.installUpdate = (sha: string) => (sent.push(sha), answer.promise);
+  const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const { Toaster } = await vite.ssrLoadModule("/src/components/FloatingBar.tsx");
+  const { div, unmount } = await render(h("div", {}, h(UpdateRow, { s }), h(Toaster)));
+  await flush();
+  const bar = div.querySelector("[data-update]")!;
+  assert.equal(bar.querySelector("[data-update-label]")!.textContent, "Update available");
+  assert.match(bar.getAttribute("title")!, /^def5678 from develop is available: Add the Update click\. It installs only when you click Update to def5678\./);
+  const button = () => bar.querySelector("button")!;
+  assert.equal(button().textContent, "Update to def5678");
+  assert.equal(button().title, `${full}\nAdd the Update click`, "the full sha and the subject on the button's own title (#1052)");
+  // Refused: the branch moved on. It says so in a toast, not in the row, and the button can be clicked again (#1052).
+  await act(async () => void button().click());
+  await act(async () => answer.reject(new Error("Not installed: develop moved on. Loft now offers 9abcdef.")));
+  assert.equal(div.querySelector("[role=status]")!.textContent, "Not installed: develop moved on. Loft now offers 9abcdef.");
+  assert.doesNotMatch(bar.textContent!, /moved on/);
+  answer = later();
+  await act(async () => void button().click());
+  await act(async () => answer.resolve({ ok: true }));
+  assert.deepEqual(sent, [full, full], "exactly the commit it showed");
+  assert.equal(button().getAttribute("aria-busy"), "true", "busy until the status moves on");
+  assert.equal(button().textContent, "Updating…");
+  unmount();
+});

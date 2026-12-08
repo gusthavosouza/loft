@@ -133,14 +133,14 @@ test("every card of the old page is on exactly one of the six pages, in the list
 test("General's toggles, Show Simulator only where the server offers it; Updates has auto-update; no Hand-offs outside an org", async () => {
   const { reloadInfo } = await vite.ssrLoadModule("/src/hooks/useOffered.ts");
   let { div, unmount } = await render("/settings/general");
-  assert.deepEqual(switches(div), ["Messaging rules for agents", "Lead starts and resumes Deliveries", "Show Live view"]);
+  assert.deepEqual(switches(div), ["Messaging rules for agents", "Lead starts and resumes Deliveries"]);
   assert.ok(!cards(div).includes("handoffs"));
   unmount();
 
   features = ["simulator"];
   await act(async () => void (await reloadInfo()));
   ({ div, unmount } = await render("/settings/general"));
-  assert.deepEqual(switches(div), ["Messaging rules for agents", "Lead starts and resumes Deliveries", "Show Simulator", "Show Live view"]);
+  assert.deepEqual(switches(div), ["Messaging rules for agents", "Lead starts and resumes Deliveries", "Show Simulator"]);
   unmount();
 
   ({ div, unmount } = await render("/settings/updates"));

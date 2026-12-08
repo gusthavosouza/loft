@@ -651,11 +651,19 @@ type HerdrStatus = {
 };
 
 export type UpdateStatus = {
-  phase: "disabled" | "up_to_date" | "waiting" | "updating" | "restart" | "error" | "blocked";
+  phase: "disabled" | "up_to_date" | "waiting" | "available" | "updating" | "restart" | "error" | "blocked";
   current: string;
   /** The branch Loft follows: Update from in Settings, else the checkout's; null when detached (older servers omit it). */
   branch?: string | null;
   latest: string | null;
+  /** For "available": the full sha of `latest`, which the Update click sends (older servers omit it). */
+  latest_sha?: string | null;
+  /** For "available": the subject line of the commit it offers (older servers omit it). */
+  subject?: string | null;
+  /** Whether each new commit on `branch` waits for the Update click: it isn't origin's default branch (older servers omit it). */
+  asks?: boolean;
+  /** origin's default branch, which updates by itself (older servers omit it). */
+  default_branch?: string | null;
   running_agents: number;
   error: string | null;
   /** For "restart": why the restart hasn't happened. For "blocked": why the checkout can't update. */
@@ -676,8 +684,6 @@ export type Settings = {
   /** The branch of origin auto-update follows; "" follows the checkout's own, as before. Saving another switches to it. */
   update_from?: string;
   show_simulator: boolean;
-  /** Show the Live view tab and route (Settings → Navigation). Off by default; missing from older servers. */
-  show_live_view?: boolean;
   /** Session, week, RAM and temperature as meters in the top bar; off (Menu, the default) puts them in its status menu. Missing from older servers. */
   readings_in_bar?: boolean;
   messaging_rules: boolean;
@@ -1015,6 +1021,8 @@ export const api = {
   leadDelivery: (project: string) => req<LeadDeliveryView>("GET", `/projects/lead-delivery?project=${encodeURIComponent(project)}`),
   saveLeadDelivery: (project: string, change: Partial<LeadDeliveryOptions>) => req<LeadDeliveryView>("PUT", "/projects/lead-delivery", { project, ...change }),
   restart: () => req<{ ok: boolean }>("POST", "/restart"),
+  /** "Update to <sha>": installs the commit an update from another branch offers; refused once the branch moved on. */
+  installUpdate: (sha: string) => req<{ ok: boolean }>("POST", "/update/install", { sha }),
   herdrStatus: () => req<HerdrStatus>("GET", "/herdr"),
   /** Builds the client, links Loft's plugin into this machine's Herdr and opens the agents' tabs. */
   herdrSetup: () => req<{ ok: boolean; done: string[]; message: string }>("POST", "/herdr/setup"),
