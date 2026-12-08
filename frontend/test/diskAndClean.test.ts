@@ -176,7 +176,7 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   unmount();
 });
 
-test("in the status menu the Update row's state is cut with an ellipsis instead of running past its branch (#1011)", async () => {
+test("in the status menu the Update row's state shows in full, wrapping, with the branch on its own line under it (#1025)", async () => {
   const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
   const since = new Date().toISOString();
   const cases = [
@@ -187,18 +187,23 @@ test("in the status menu the Update row's state is cut with an ellipsis instead 
     [{ phase: "restart", before_restart: { what: "sweeping", since } }, "Sweeping workspaces before the restart"],
   ] as const;
   for (const [over, text] of cases) {
-    const s = { current: "abc", latest: "def", running_agents: 0, error: null, why: null, branch: "develop", ...over };
+    const branch = "spec/1022-web-navigation-and-pages-redesign";
+    const s = { current: "abc", latest: "def", running_agents: 0, error: null, why: null, branch, ...over };
     const { div, unmount } = await render(h(UpdateRow, { s }));
     await flush();
-    // jsdom has no layout: the classes that do it. The state can shrink and is cut with an ellipsis; the row's tooltip
-    // keeps the full sentence, and the branch has its own column.
+    // jsdom has no layout: the classes that do it. The menu is where the state is read, so it is never cut: it wraps
+    // (the menu's bar sets nowrap), and a Delivery's long branch goes on its own line under it, cut there instead.
     const label = div.querySelector("[data-update-label], [role=status]")!;
     assert.equal(label.textContent, text);
-    for (const c of ["min-w-0", "truncate"]) assert.ok(label.classList.contains(c), `${text}: ${c}`);
-    assert.ok(label.parentElement!.classList.contains("min-w-0"), `${text}: its line shrinks`);
+    assert.ok(!label.classList.contains("truncate"), `${text}: not cut`);
+    assert.ok(label.classList.contains("whitespace-normal"), `${text}: wraps; only the state, so the timer and Restart stay whole`);
+    assert.ok(label.parentElement!.classList.contains("min-w-0"), `${text}: its line wraps in its column`);
     const row = div.querySelector("[data-update]")!;
+    assert.ok(row.classList.contains("grid-cols-[74px_1fr]"), `${text}: no third column for the branch`);
     assert.ok(row.getAttribute("title")!.length > 0, "the tooltip has it in full");
-    assert.equal(row.children[2].textContent, "develop", "the branch in its own column");
+    const b = row.querySelector("[data-branch]")!;
+    assert.equal(b.textContent, branch);
+    for (const c of ["col-start-2", "truncate"]) assert.ok(b.classList.contains(c), `${text}: branch ${c}, on its own line`);
     unmount();
   }
 });

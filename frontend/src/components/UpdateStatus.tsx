@@ -49,19 +49,21 @@ export function UpdateRow({ s }: { s: Status }) {
   });
   const working = ask.busy || (sent && !s.why?.startsWith("restart failed"));
   return (
-    <div data-update className="grid grid-cols-[74px_1fr_auto] items-center gap-x-2.5 border-t border-line px-3 py-2 text-[12.5px]" title={view.title}>
+    // The state gets the whole width and wraps rather than being cut (the timer and Restart stay whole), and the branch
+    // goes on its own line under it: the menu is where the state is read in full, and a Delivery's branch is long.
+    <div data-update className="grid grid-cols-[74px_1fr] items-start gap-x-2.5 border-t border-line px-3 py-2 text-[12.5px]" title={view.title}>
       <span className="text-fg-3">Update</span>
       {held ? (
-        <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
+        <span className="flex min-w-0 items-baseline gap-1.5 text-fg-2">
           <span className="text-[13px] leading-none text-accent motion-safe:animate-star" aria-hidden="true">✻</span>
           <RunTimer startedAt={held.since} />
-          <span role="status" className="min-w-0 truncate">{held.text}</span>
+          <span role="status" className="min-w-0 whitespace-normal">{held.text}</span>
           {held.log && <Link to={held.log} className="text-accent hover:underline">log</Link>}
         </span>
       ) : (
         <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
           <span className={cx("size-1.5 shrink-0 rounded-full", view.dot)} />
-          <span data-update-label className="min-w-0 truncate">{view.state}</span>
+          <span data-update-label className="min-w-0 whitespace-normal">{view.state}</span>
           {restarting && (
             <ActionButton type="button" variant="link" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
               Restart
@@ -69,8 +71,8 @@ export function UpdateRow({ s }: { s: Status }) {
           )}
         </span>
       )}
-      <span className="max-w-[16ch] truncate font-mono text-[11px] text-fg-2">{s.branch}</span>
-      <ErrorLine error={ask.error && `Couldn't restart: ${ask.error}`} className="col-span-3 text-[11px]" />
+      {s.branch && <span data-branch className="col-start-2 truncate font-mono text-[11px] text-fg-2">{s.branch}</span>}
+      <ErrorLine error={ask.error && `Couldn't restart: ${ask.error}`} className="col-span-2 text-[11px]" />
     </div>
   );
 }
