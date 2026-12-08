@@ -158,7 +158,7 @@ export default function TasksPage() {
         )}
         subtitle="Specs, tickets and GitHub issues from every project, by stage. Open a spec to follow its Delivery."
         actions={<>
-          <label className="flex w-60 min-w-0 items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-1.5 max-md:flex-1">
+          <label className="flex w-60 min-w-0 items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-1.5 max-md:w-full max-md:basis-full">
             <Search className="size-3.5 text-fg-3" />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search issues, or #42" aria-label="Search issues" className="w-full bg-transparent text-[13px] outline-none placeholder:text-fg-3" />
           </label>
