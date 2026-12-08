@@ -4,6 +4,7 @@ import { api, type UpdateStatus } from "../lib/api";
 import { useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
 import { Callout } from "../components/Callout";
+import { UpdateToButton } from "../components/UpdateStatus";
 import { SettingsField } from "../components/SettingsField";
 import { SWITCH_WARNING, UPDATE_BRANCHES, runningOn, switches, updateView } from "../lib/updateFrom";
 
@@ -54,6 +55,12 @@ export function UpdateFromView({ value, saved, status, onChange }: { value: stri
           <span className="max-sm:hidden" aria-hidden="true">·</span>
           <span className="text-fg-2 max-sm:basis-full">{runningOn(status)}</span>
           {(status.phase === "blocked" || status.phase === "error") && <span data-why className={cx("basis-full whitespace-pre-wrap", status.phase === "blocked" && "font-sans")}>{view.title}</span>}
+        </div>
+      )}
+      {status?.phase === "available" && (
+        <div data-update-to className="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
+          {status.subject && <span className="min-w-0 text-fg-2 [overflow-wrap:anywhere]">{status.subject}</span>}
+          <UpdateToButton s={status} />
         </div>
       )}
       {switches(value, following) && (

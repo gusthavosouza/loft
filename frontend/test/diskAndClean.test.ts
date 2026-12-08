@@ -257,3 +257,28 @@ test("Settings → Disk opens the run's live log from ?log=, on load and from a 
   assert.equal(heading(), "Sweep before update");
   page.unmount();
 });
+
+test("an update from another branch waits for 'Update to <sha>' in the navbar; the click installs that commit (#1038)", async () => {
+  api.update = async () => ({ phase: "available", current: "abc1234", latest: "def5678", subject: "Add the Update click", running_agents: 0, error: null, why: null, branch: "develop" });
+  const sent: string[] = [];
+  let answer = later<{ ok: boolean }>();
+  api.installUpdate = (sha: string) => (sent.push(sha), answer.promise);
+  const { UpdateStatus } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const { div, unmount } = await render(h(UpdateStatus, { live: true }));
+  await flush();
+  assert.equal(div.querySelector("[data-update-label]")!.textContent, "update available");
+  assert.match(div.firstElementChild!.getAttribute("title")!, /^def5678 from develop is available: Add the Update click\. It installs only when you click Update to def5678\./);
+  const button = () => div.querySelector("button")!;
+  assert.equal(button().textContent, "Update to def5678");
+  // Refused: the branch moved on. It says so, and the button can be clicked again.
+  await act(async () => void button().click());
+  await act(async () => answer.reject(new Error("The branch moved on: Loft now offers 9abcdef.")));
+  assert.match(div.textContent!, /Couldn't update: The branch moved on: Loft now offers 9abcdef\./);
+  answer = later();
+  await act(async () => void button().click());
+  await act(async () => answer.resolve({ ok: true }));
+  assert.deepEqual(sent, ["def5678", "def5678"], "exactly the commit it showed");
+  assert.equal(button().getAttribute("aria-busy"), "true", "busy until the status moves on");
+  assert.equal(button().textContent, "Updating…");
+  unmount();
+});

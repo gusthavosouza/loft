@@ -16,6 +16,7 @@ export function updateView(s: UpdateStatus): { dot: string; label: string; title
   const views: Partial<Record<string, [string, string, string]>> = {
     up_to_date: ["bg-good", "up to date", `Running ${s.current}${from}, the latest commit.`],
     waiting: ["bg-warn animate-pulse-soft", "update waiting for agents", `${s.latest}${from} is available. Installs once ${agents} finish.`],
+    available: ["bg-accent", "update available", `${s.latest}${from} is available${s.subject ? `: ${s.subject}` : ""}. It installs only when you click Update to ${s.latest}.`],
     updating: ["bg-warn animate-pulse-soft", "updating…", `Building ${s.latest}${from}; loft restarts when done.`],
     restart: ["bg-warn animate-pulse-soft", "restart to update", s.why ?? "A newer build is on disk than the one running."],
     error: ["bg-bad", "update failed", s.error ?? "Update failed."],

@@ -92,6 +92,15 @@ pub async fn update_status(State(state): State<AppState>) -> Json<Value> {
     Json(json!(*state.update.lock().unwrap()))
 }
 
+/// `POST /api/update/install` with `{ sha }`: the user's "Update to <sha>" click. An update from a branch other than the
+/// default one waits for it, and only the commit the status offers installs: 409 once the branch moved on. Like
+/// Restart, a user's endpoint (ADR 0004): no agent tool reaches it.
+pub async fn install_update(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Value> {
+    let sha = body["sha"].as_str().unwrap_or_default();
+    crate::updater::click(&state, sha).map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn usage(State(state): State<AppState>) -> Json<Value> {
     Json(crate::usage::get(&state).await)
 }
@@ -152,11 +161,10 @@ pub async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>
     // A new branch to update from is refused before it's saved when the checkout can't switch to it (the updater
     // checks again before switching).
     s.update_from = s.update_from.trim().to_string();
-    if !s.update_from.is_empty()
-        && s.update_from != state.settings.get().update_from
-        && let Err(why) = crate::updater::can_switch(&state.cfg.root, &s.update_from).await
-    {
-        return Err(bad(why));
+    if !s.update_from.is_empty() && s.update_from != state.settings.get().update_from {
+        // Choosing the branch is the click for the commit it's at now: that one installs, a newer one asks.
+        let tip = crate::updater::can_switch(&state.cfg.root, &s.update_from).await.map_err(bad)?;
+        crate::updater::approve(&state, &tip);
     }
     let wake_updater = s.update_from != state.settings.get().update_from;
     s.github_token = match token {

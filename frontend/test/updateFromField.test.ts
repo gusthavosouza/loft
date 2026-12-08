@@ -67,3 +67,18 @@ test("a failed build's error keeps its lines", () => {
   assert.equal(why.textContent, error);
   assert.match(why.className, /\bwhitespace-pre-wrap\b/);
 });
+
+test("an update waiting for a click shows its commit's subject and 'Update to <sha>' beside Update from (#1038)", async () => {
+  const { api } = await vite.ssrLoadModule("/src/lib/api.ts");
+  const sent: string[] = [];
+  api.installUpdate = async (sha: string) => (sent.push(sha), { ok: true });
+  const render = mount({ value: "", saved: "develop", status: { ...status("develop"), phase: "available", latest: "def5678", subject: "Add the Update click" } });
+  const row = document.querySelector("[data-update-to]")!;
+  assert.equal(row.textContent, "Add the Update clickUpdate to def5678");
+  assert.match(document.querySelector('[role="status"]')!.textContent!, /^update available/);
+  await act(async () => void (row.querySelector("button") as HTMLButtonElement).click());
+  assert.deepEqual(sent, ["def5678"]);
+  // Gone once it waits for agents: the click was given.
+  render({ value: "", saved: "develop", status: { ...status("develop"), phase: "waiting", latest: "def5678" } });
+  assert.equal(document.querySelector("[data-update-to]"), null);
+});
