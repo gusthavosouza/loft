@@ -134,11 +134,12 @@ const label = (s: ProjectSetting) => (TEAM_SETTINGS.includes(s.key) ? s.label.re
 /** The first sentence of a setting's help: the line of a setting with no choices to describe. */
 export const firstSentence = (help: string) => help.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? help;
 
-/** "Loft's default" for a setting never changed, else who set it and when: "Set by you 12d ago". */
+/** "Loft's default" for a setting never changed, else who set it and when: "Set by you 12d ago". A long agent name
+ *  wraps, aligned with the control, rather than widening the control's column. */
 export function SetBy({ setting: s }: { setting: ProjectSetting }) {
   if (!s.changed) return <p className="font-mono text-[11px] text-fg-3">Loft's default</p>;
   return (
-    <p className="font-mono text-[11px] text-fg-2">
+    <p className="max-w-48 text-right font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere] max-md:max-w-full max-md:text-left">
       Set by {s.changed.agent ? s.changed.agent.name : "you"} <span title={fmtDateTime(s.changed.at)}>{relTime(s.changed.at)}</span>
     </p>
   );
@@ -158,7 +159,7 @@ function SettingRow({ project, setting: s, onSaved }: { project: string; setting
   const values = s.choices.map((c) => c.value).sort().join();
   const control =
     values === "off,on" ? (
-      <Switch on={s.value === "on"} aria-label={s.label} disabled={save.busy} onChange={(on) => choose(on ? "on" : "off")} />
+      <Switch on={s.value === "on"} aria-label={s.label} className="hit-44" disabled={save.busy} onChange={(on) => choose(on ? "on" : "off")} />
     ) : s.choices.length === 2 ? (
       <Segmented label={s.label} options={s.choices} value={s.value} busy={save.busy} onChoose={choose} />
     ) : (
@@ -194,7 +195,7 @@ function Segmented<T extends string | number>({ label, options, value, busy, onC
 /** A select of a setting's choices, in mono like the other values. */
 function Select({ label, options, value, busy, onChoose, children }: { label: string; options: { value: string; label: string }[]; value: string; busy: boolean; onChoose: (v: string) => void; children?: ReactNode }) {
   return (
-    <select aria-label={label} value={value} disabled={busy} onChange={(e) => onChoose(e.target.value)} className="input w-auto min-w-0 max-w-[min(100%,16rem)] py-1.5 font-mono text-[12.5px] disabled:opacity-60">
+    <select aria-label={label} value={value} disabled={busy} onChange={(e) => onChoose(e.target.value)} className="input w-auto min-w-0 max-w-64 py-1.5 max-md:max-w-full font-mono text-[12.5px] disabled:opacity-60">
       {children}
       {options.map((o) => (
         <option key={o.value} value={o.value}>{o.label}</option>
