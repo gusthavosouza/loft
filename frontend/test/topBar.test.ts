@@ -147,11 +147,13 @@ test("Bar puts the readings in the bar from 1280 px, and the menu then keeps onl
     assert.ok(meters, "Saved as Bar: the meters show without a reload");
     assert.equal(meters.textContent, "Session48%Week48%RAM73%Temp78°");
     assert.ok(meters.classList.contains("max-xl:hidden"), "below 1280 they always go in the menu");
-    // With the five tabs the bars fit wherever the meters are in the bar; beside a sixth tab only from 1536.
-    const barsHide = () => [...meters.querySelectorAll(".w-\\[34px\\]")].map((b) => b.classList.contains("max-2xl:hidden"));
-    assert.deepEqual(barsHide(), [false, false, false], "five tabs: bars at every width");
+    // With the five tabs the bars wait for 1440 (at 1280 full readings push the gear into the gutter); beside a sixth
+    // tab for 1536.
+    const barsHide = (cls: string) => [...meters.querySelectorAll(".w-\\[34px\\]")].map((b) => b.classList.contains(cls));
+    assert.deepEqual(barsHide("max-[90rem]:hidden"), [true, true, true], "five tabs: bars from 1440");
+    assert.deepEqual(barsHide("max-2xl:hidden"), [false, false, false]);
     await act(async () => window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: { readings_in_bar: true, show_live_view: true } })));
-    assert.deepEqual(barsHide(), [true, true, true], "a sixth tab: bars from 1536");
+    assert.deepEqual(barsHide("max-2xl:hidden"), [true, true, true], "a sixth tab: bars from 1536");
     // With the meters in the bar the notice gives way below 1440 already.
     assert.equal(pill(div).querySelectorAll(".max-\\[90rem\\]\\:hidden").length, 2);
 

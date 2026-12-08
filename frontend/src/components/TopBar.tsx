@@ -269,7 +269,7 @@ export function TopBar({ live }: { live: boolean }) {
         </nav>
         <div className="ml-auto flex min-w-0 items-center gap-2.5 whitespace-nowrap max-md:gap-4">
           <NeedsYouButton live={live} />
-          {inBar && <BarReadings readings={readings} className="max-xl:hidden" bars={showSimulator || showLiveView ? "max-2xl:hidden" : undefined} />}
+          {inBar && <BarReadings readings={readings} className="max-xl:hidden" bars={showSimulator || showLiveView ? "max-2xl:hidden" : "max-[90rem]:hidden"} />}
           <StatusPill live={live} update={update} readings={readings} inBar={inBar} />
           <HelpMenu live={live} />
           <Tip name="Settings" keys={goKeys("/settings")}>

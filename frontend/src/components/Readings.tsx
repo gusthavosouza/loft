@@ -29,7 +29,7 @@ const fill = (r: Reading) => (r.tone === "bad" ? "bg-bad" : r.tone === "warn" ? 
 const text = (r: Reading) => (r.tone === "bad" ? "text-bad" : r.tone === "warn" ? "text-warn" : "text-fg-2");
 
 /** The readings as compact meters in the top bar, each with its tooltip. `bars` hides the bars where they don't fit
- *  (below 1536 px beside a Simulator or Live view tab), leaving the values. */
+ *  (below 1440 px with the five tabs, below 1536 px beside a Simulator or Live view tab), leaving the values. */
 export function BarReadings({ readings, className, bars }: { readings: Reading[]; className?: string; bars?: string }) {
   if (!readings.length) return null;
   return (
