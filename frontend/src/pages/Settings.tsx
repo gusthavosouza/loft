@@ -561,7 +561,7 @@ export default function SettingsPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-settings-scroll>
-      <div className="mx-auto max-w-3xl px-5 pb-28 lg:grid lg:max-w-5xl lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
+      <div className="mx-auto max-w-3xl px-5 pb-28 max-md:px-4 lg:grid lg:max-w-5xl lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
         <nav aria-label="On this page" className="hidden pt-7 lg:block">
           <div className="sticky top-6 space-y-0.5">
             <span className="eyebrow block px-2.5 pb-2">On this page</span>
@@ -579,21 +579,24 @@ export default function SettingsPage() {
           </div>
         </nav>
         <div className="min-w-0 space-y-5">
-        <PageHeader
-          title="Settings"
-          subtitle="How Loft runs on this Mac. Each project and each agent keeps its own settings."
-          actions={
-            <select
-              aria-label="Jump to"
-              className="input w-auto max-w-full py-1.5 text-[13px] lg:hidden"
-              value=""
-              onChange={(e) => e.target.value && (goTo(e.target.value), pin(e.target.value))}
-            >
-              <option value="">Jump to…</option>
-              {titled.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-            </select>
-          }
-        />
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="mb-0">
+          <PageHeader
+            title="Settings"
+            subtitle="How Loft runs on this Mac. Each project and each agent keeps its own settings."
+            actions={
+              <select
+                aria-label="Jump to"
+                className="input w-auto max-w-full py-1.5 text-[13px] lg:hidden"
+                value=""
+                onChange={(e) => e.target.value && (goTo(e.target.value), pin(e.target.value))}
+              >
+                <option value="">Jump to…</option>
+                {titled.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+              </select>
+            }
+          />
+        </div>
 
         {(view.pending_restart.length > 0 || restarting) && (
           <Callout

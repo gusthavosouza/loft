@@ -144,7 +144,7 @@ export default function TasksPage() {
 
   // The header with the filters the Issues and the specs share.
   const header = (
-    <div className="border-b border-line px-4 pb-3">
+    <div className="border-b border-line px-5 pb-3 max-md:px-4">
       <PageHeader
         title="Issues"
         counts={tasks ? (

@@ -21,6 +21,7 @@ import { TopBar } from "./components/TopBar";
 import { interviewPath } from "./lib/interview";
 import { useSimulatorPage } from "./hooks/useOffered";
 import { useNavSetting } from "./hooks/useNavSetting";
+import { PageHeader } from "./components/PageHeader";
 
 /** `/issues/:project/:number` from the old Issues tab: the list, searched for `#number` in that project. */
 function OldIssue() {
@@ -44,9 +45,8 @@ function SimulatorRoute() {
   if (page === "show") return <SimulatorPage />;
   if (page === "wait") return null;
   return (
-    <div className="mx-auto max-w-3xl px-4 py-5">
-      <h1 className="text-[15px] font-medium tracking-tight">Simulator</h1>
-      <p className="mt-3 text-[13px] text-fg-3">The iOS Simulator is a Mac-only feature: it shows here when Loft runs on a Mac.</p>
+    <div className="mx-auto max-w-3xl px-4">
+      <PageHeader title="Simulator" subtitle="The iOS Simulator is a Mac-only feature: it shows here when Loft runs on a Mac." />
     </div>
   );
 }

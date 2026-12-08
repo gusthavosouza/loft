@@ -57,8 +57,11 @@ test("the header holds a back link, the title with its counts, a subtitle and th
     assert.match(title.querySelector("span")!.className, /text-warn/);
     assert.equal(header.querySelector("p")!.textContent, "What each agent keeps on disk.");
     const actions = header.querySelector("button")!.parentElement!;
-    assert.match(actions.className, /max-md:justify-start/, "below 768px the actions sit under the text, at its start");
-    assert.match(header.className, /max-md:grid-cols-\[minmax\(0,1fr\)\]/, "below 768px it's one column");
+    // The text keeps 320px: when the actions don't fit beside it they wrap under it, left aligned (jsdom has no layout).
+    assert.match(header.className, /(^| )flex-wrap( |$)/);
+    assert.match(title.parentElement!.className, /flex-\[1_1_320px\]/);
+    assert.match(title.parentElement!.className, /max-md:basis-full/, "below 768px the actions always go under the text");
+    assert.doesNotMatch(actions.className, /justify-end/, "wrapped, they start at the text's left edge");
   } finally {
     done();
   }
@@ -75,6 +78,20 @@ test("with no back link and no actions, only the title and subtitle show", async
   } finally {
     done();
   }
+});
+
+test("Live view counts the Lead too, and 0 working isn't drawn in the accent", async () => {
+  const { LiveCounts } = await mod("/src/pages/LiveView.tsx");
+  const card = (state: string) => ({ state });
+  const counts = async (view: object) => {
+    const { div, done } = await render(h(LiveCounts, { view }));
+    const spans = [...div.querySelectorAll("span")].map((s) => [s.textContent, s.className.includes("text-accent")]);
+    done();
+    return spans;
+  };
+  assert.deepEqual(await counts({ hub: { lead: card("working") }, cards: [card("idle"), card("needs_you")] }), [["1 working", true], ["1 needs you", false]]);
+  assert.deepEqual(await counts({ hub: { lead: card("needs_you") }, cards: [card("idle")] }), [["0 working", false], ["1 needs you", false]]);
+  assert.deepEqual(await counts({ hub: { name: "loft" }, cards: [card("idle")] }), [["0 working", false]]);
 });
 
 test("Needs you has no Close, and its empty state says what runs and links to Live view", async () => {

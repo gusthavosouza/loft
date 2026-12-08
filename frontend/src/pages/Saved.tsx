@@ -44,11 +44,14 @@ function ListPage() {
   const tags = tagOptions(list?.tags ?? []);
   return (
     <div className={cx(PAGE, "pb-5")}>
-      <PageHeader
-        title="Saved"
-        counts={list && !q && !tag && <Count>{list.items.length}</Count>}
-        subtitle="Replies you saved from chats, to find again. Save one with the bookmark under any message."
-      />
+      {/* The header keeps its own space under it: no gap after it. */}
+      <div className="-mb-4">
+        <PageHeader
+          title="Saved"
+          counts={list && !q && !tag && <Count>{list.items.length}</Count>}
+          subtitle="Replies you saved from chats, to find again. Save one with the bookmark under any message."
+        />
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex min-w-[160px] flex-1 items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-1.5 sm:max-w-xs">
           <Search className="size-3.5 text-fg-3" />

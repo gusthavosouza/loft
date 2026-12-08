@@ -6,17 +6,20 @@ import { useLiveWork } from "../hooks/useLiveWork";
 import { cx } from "../lib/format";
 import { fmtDateTime, relTimeShort } from "../lib/time";
 import { useNow } from "../lib/useNow";
-import { deliveryWork, LINE_TONE, linePath, liveTeam, loadTeam, pendingAsks, pickTeam, saveTeam, teamsOf, type LineTone, type LiveCard, type LiveState } from "../lib/liveView";
+import { deliveryWork, LINE_TONE, linePath, liveTeam, loadTeam, pendingAsks, pickTeam, saveTeam, teamsOf, type LineTone, type LiveCard, type LiveState, type LiveTeam } from "../lib/liveView";
 import { teamOf } from "../lib/team";
 import { Sticker } from "../components/Sticker";
 import { Count, PageHeader } from "../components/PageHeader";
 
-/** The title's counts: who works, and who needs you when anyone does. */
-function LiveCounts({ cards }: { cards: LiveCard[] }) {
-  const needs = cards.filter((c) => c.state === "needs_you").length;
+/** The title's counts: who works, and who needs you when anyone does, the Lead (the hub) included. "0 working" isn't
+ *  drawn in the accent: it marks only the active thing. */
+export function LiveCounts({ view }: { view: LiveTeam }) {
+  const all = "lead" in view.hub ? [view.hub.lead, ...view.cards] : view.cards;
+  const working = all.filter((c) => c.state === "working").length;
+  const needs = all.filter((c) => c.state === "needs_you").length;
   return (
     <>
-      <Count tone="accent">{cards.filter((c) => c.state === "working").length} working</Count>
+      <Count tone={working > 0 ? "accent" : undefined}>{working} working</Count>
       {needs > 0 && <Count tone="warn">{needs} needs you</Count>}
     </>
   );
@@ -59,7 +62,7 @@ export default function LiveViewPage() {
     <div className="mx-auto max-w-[1600px] px-5 pb-6 max-sm:px-4">
       <PageHeader
         title="Live view"
-        counts={view && <LiveCounts cards={view.cards} />}
+        counts={view && <LiveCounts view={view} />}
         subtitle="One team at a glance: who is working, who is waiting and who needs you. Open a card for that agent's chat."
         actions={teams.length > 0 && team !== null && <TeamSwitcher teams={teams} counts={counts} value={team} onChange={pick} />}
       />

@@ -277,16 +277,19 @@ export default function NeedsYouPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[900px] flex-col gap-4 px-4 pb-5 sm:px-5">
-        <PageHeader
-          title="Needs you"
-          counts={list && list.count > 0 && <NeedsYouCounts total={list.count} fresh={list.items.filter((i) => fresh.has(i.id)).length} />}
-          subtitle="Questions, permissions and stalled Deliveries that wait for you. An item leaves the list when you answer it or mark it done."
-          actions={list && clearAll(list.items).clear > 0 && (
-            <button type="button" className="btn-ghost inline-flex items-center gap-1.5 whitespace-nowrap text-[12.5px]" data-needs-you-clear-all onClick={() => setConfirming(clearAll(list.items).ids)}>
-              <Check className="size-3.5" /> Mark all done
-            </button>
-          )}
-        />
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="-mb-4">
+          <PageHeader
+            title="Needs you"
+            counts={list && list.count > 0 && <NeedsYouCounts total={list.count} fresh={list.items.filter((i) => fresh.has(i.id)).length} />}
+            subtitle="Questions, permissions and stalled Deliveries that wait for you. An item leaves the list when you answer it or mark it done."
+            actions={list && clearAll(list.items).clear > 0 && (
+              <button type="button" className="btn-ghost inline-flex items-center gap-1.5 whitespace-nowrap text-[12.5px] max-md:-ml-2.5" data-needs-you-clear-all onClick={() => setConfirming(clearAll(list.items).ids)}>
+                <Check className="size-3.5" /> Mark all done
+              </button>
+            )}
+          />
+        </div>
         {confirming && (
           <ConfirmDialog
             title={clearTitle(confirming.length)}

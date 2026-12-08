@@ -100,13 +100,16 @@ export default function CleanPage() {
   return (
     <div className="flex h-full flex-col">
       <div className="mx-auto flex min-h-0 w-full max-w-[1400px] flex-1 flex-col gap-3 px-4 pb-5 sm:px-5">
-        <PageHeader
-          back={{ to: "/settings#workspaces", label: "Settings" }}
-          title="Clean up"
-          counts={s && <Count>{s.agents.length} workspaces · {fmtBytes(s.agents.reduce((n, a) => n + a.bytes, 0))}</Count>}
-          subtitle="What each agent keeps on disk and what can go. Loft never deletes work that isn't pushed."
-          actions={<span role="status" className="min-w-0 text-[12.5px] text-fg-3">{[cleanProgress(checking, s ? s.agents.length : null, git), sizesAge(sizes)].filter(Boolean).join(" · ")}</span>}
-        />
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="-mb-3">
+          <PageHeader
+            back={{ to: "/settings#workspaces", label: "Settings" }}
+            title="Clean up"
+            counts={s && <Count>{s.agents.length} workspaces · {fmtBytes(s.agents.reduce((n, a) => n + a.bytes, 0))}</Count>}
+            subtitle="What each agent keeps on disk and what can go. Loft never deletes work that isn't pushed."
+            actions={<span role="status" className="min-w-0 text-[12.5px] text-fg-3">{[cleanProgress(checking, s ? s.agents.length : null, git), sizesAge(sizes)].filter(Boolean).join(" · ")}</span>}
+          />
+        </div>
         {err && (table ? <Callout tone="bad" icon={<TriangleAlert />}>{err}</Callout> : <ErrorLine error={`Couldn't measure the workspaces: ${err}`} onRetry={checkSpace} />)}
         {!table && checking && <CleanSkeleton />}
         {table && <CleanTable onProgress={setGit} table={table} name={name} left={left} notes={{ over: notesOver(s), warn: s?.notes_warn_bytes ?? 0 }} search={search} stop={{ agent: stopping, busy: stop.busy, error: stop.error }} busy={busy} onTick={tick} onStop={stopThem} onConfirm={confirm} />}

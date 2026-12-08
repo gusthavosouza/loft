@@ -41,8 +41,9 @@ export default function SimulatorPage() {
   const device = data?.devices.find((d) => d.udid === udid) ?? data?.devices[0];
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col items-center gap-4 px-4 pb-5">
-      <div className="w-full">
+    <div className="mx-auto flex h-full max-w-3xl flex-col items-center gap-4 px-5 pb-5 max-md:px-4">
+      {/* The header keeps its own space under it: no gap after it. */}
+      <div className="-mb-4 w-full">
         <PageHeader
           title="Simulator"
           subtitle="An agent's iOS Simulator on this Mac, live. Tap or drag on the screen; each action takes about a second to land."
@@ -167,7 +168,6 @@ function LiveScreen({ device }: { device: Simulator }) {
         <button className="btn" title="Delete" onClick={() => send({ action: "key", code: 42 })}><Delete className="size-4" /></button>
         <button className="btn" title="Return" onClick={() => send({ action: "key", code: 40 })}><CornerDownLeft className="size-4" /></button>
       </div>
-      <p className="text-[11.5px] text-fg-3">Tap or drag on the screen. Each action takes about a second to land.</p>
     </>
   );
 }

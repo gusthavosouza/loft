@@ -52,7 +52,8 @@ export default function ProjectsPage() {
   return (
     <div className="motion-calm h-full overflow-y-auto">
       <div className="mx-auto max-w-[1600px] space-y-6 px-4 pb-8 sm:px-5">
-        <div>
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="mb-0">
           <PageHeader
             title="Projects"
             counts={repos && <Count>{repos.length}</Count>}
