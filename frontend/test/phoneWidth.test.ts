@@ -100,6 +100,12 @@ test("Projects calms its cards under reduced motion, and its sort and Project se
   assert.equal(choices.length, 2);
   assert.ok([...choices].every(hit44));
   assert.deepEqual(growingGrids(settings), [], "one column on a phone");
+
+  stub({ repos: [repo], projectSettings: { project: "harbor", settings: [
+    { key: "sccache", label: "Rust build cache", help: "Whether.", kind: "choice", default: "off", value: "off", changed: null, choices: [{ value: "off", label: "Off", help: "" }, { value: "on", label: "On", help: "" }] },
+  ] } });
+  const build = await render("/projects/harbor/settings/build", "/src/pages/ProjectSettings.tsx", "/projects/:name/settings/:page");
+  assert.ok(hit44(build.querySelector('[role="switch"][aria-label="Rust build cache"]')), "a row's switch");
 });
 
 test("the help (?), the interview's Close and the Autonomy tab's Cancel have 44px hit areas", async () => {
