@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router";
-import { Bookmark, Bot, FolderGit2, House, Inbox, ListTodo, Settings as SettingsIcon, Smartphone, Waypoints } from "lucide-react";
+import { Bookmark, Bot, FolderGit2, House, Inbox, ListTodo, Settings as SettingsIcon, Smartphone } from "lucide-react";
 import { api, type UpdateStatus } from "../lib/api";
 import { useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
@@ -188,30 +188,26 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
   );
 }
 
-/** The top bar: the tabs (Home, Projects, Agents, Issues, Saved, and Live view and Simulator when their settings are on),
+/** The top bar: the tabs (Home, Projects, Agents, Issues, Saved, and Simulator when its setting is on),
  *  then Needs you, the readings when they're in the bar, the status pill, Help and Settings. Below 1024 px the tabs are
  *  icons; below 768 the Home tab and the pill hide (the logo is Home, Help says whether Loft is connected). */
 export function TopBar({ live }: { live: boolean }) {
   const location = useLocation();
   const offers = useOffered();
   const showSimulator = useNavSetting("show_simulator") && offers.simulator;
-  const showLiveView = useNavSetting("show_live_view");
   const inBar = !!useNavSetting("readings_in_bar");
   const update = useUpdateStatus(live);
   const readings = readingsOf(useUsage(live), useSystem(live), Date.now());
-  // Both optional tabs on: their labels wait for 1280 px (1600 with the readings in the bar), as seven labelled tabs
-  // don't fit beside Needs you and the pill below it, and six icons tighten the bar from 27rem, as they don't fit a 390 px phone's bar otherwise (and once more
-  // below 24rem, for a 320-380 px phone).
-  const six = showLiveView && showSimulator;
   const tab = ({ isActive }: { isActive: boolean }) =>
     cx(
-      "relative flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] transition-colors max-lg:px-2",
-      six ? "max-[27rem]:px-1.5 max-[24rem]:px-1" : "max-[24rem]:px-1.5",
+      "relative flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] transition-colors max-lg:px-2 max-[24rem]:px-1.5",
       isActive ? "text-fg" : "text-fg-3 hover:text-fg",
     );
-  const label = !six ? "max-lg:hidden" : inBar ? "max-[100rem]:hidden" : "max-xl:hidden";
+  const label = "max-lg:hidden";
   // Home's Overview and Stats are both the Home tab.
   const home = location.pathname === "/" || location.pathname === "/stats";
+  // Live view has no tab: it opens from the Agents page, so the Agents tab stays lit.
+  const agentsTab = location.pathname.startsWith("/agents") || location.pathname === "/live";
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-ink-950/80 backdrop-blur-xl">
       <div className="mx-auto flex h-14 max-w-[1600px] items-center gap-6 px-5 max-md:gap-3 max-md:px-4 max-[21rem]:gap-2 max-[21rem]:px-3">
@@ -219,9 +215,9 @@ export function TopBar({ live }: { live: boolean }) {
           <Logo />
           <span className="text-[15px] font-medium tracking-tight max-md:hidden">loft</span>
         </Link>
-        <nav aria-label="Main" className={cx("relative flex items-center gap-1 rounded-full border border-line bg-ink-900 p-1", six ? "max-[27rem]:gap-0 max-[27rem]:p-0.5" : "max-[24rem]:gap-0 max-[24rem]:p-0.5")}>
+        <nav aria-label="Main" className="relative flex items-center gap-1 rounded-full border border-line bg-ink-900 p-1 max-[24rem]:gap-0 max-[24rem]:p-0.5">
           {/* Off any tab's route (Needs you, Settings), the pill fades out. */}
-          <ElasticPill className={cx("inset-y-1 bg-white/[0.08]", six ? "max-[27rem]:inset-y-0.5" : "max-[24rem]:inset-y-0.5")} />
+          <ElasticPill className="inset-y-1 bg-white/[0.08] max-[24rem]:inset-y-0.5" />
           <Tip left name="Home" className="max-md:hidden">
             <Link to="/" className={tab({ isActive: home })} data-tab aria-label="Home" aria-current={home ? "page" : undefined}>
               <House className="size-3.5" /> <span className={label}>Home</span>
@@ -233,14 +229,14 @@ export function TopBar({ live }: { live: boolean }) {
             </NavLink>
           </Tip>
           <Tip left name="Agents" keys={goKeys("/agents")}>
-            <NavLink to="/agents" className={tab} data-tab aria-label="Agents">
+            <Link to="/agents" className={tab({ isActive: agentsTab })} data-tab aria-label="Agents" aria-current={agentsTab ? "page" : undefined}>
               {/* The dot sits on the icon so it still shows where the label hides. */}
               <span className="relative">
                 <Bot className="size-3.5" />
                 <UnreadDot />
               </span>{" "}
               <span className={label}>Agents</span>
-            </NavLink>
+            </Link>
           </Tip>
           <Tip left name="Issues" keys={goKeys("/issues")}>
             <NavLink to={issuesLink(location.pathname)} className={tab} data-tab aria-label="Issues">
@@ -252,13 +248,6 @@ export function TopBar({ live }: { live: boolean }) {
               <Bookmark className="size-3.5" /> <span className={label}>Saved</span>
             </NavLink>
           </Tip>
-          {showLiveView && (
-            <Tip left name="Live view">
-              <NavLink to="/live" className={tab} data-tab aria-label="Live view">
-                <Waypoints className="size-3.5" /> <span className={label}>Live view</span>
-              </NavLink>
-            </Tip>
-          )}
           {showSimulator && (
             <Tip left name="Simulator" keys={goKeys("/simulator")}>
               <NavLink to="/simulator" className={tab} data-tab aria-label="Simulator">
@@ -269,7 +258,7 @@ export function TopBar({ live }: { live: boolean }) {
         </nav>
         <div className="ml-auto flex min-w-0 items-center gap-2.5 whitespace-nowrap max-md:gap-4">
           <NeedsYouButton live={live} />
-          {inBar && <BarReadings readings={readings} className="max-xl:hidden" bars={showSimulator || showLiveView ? "max-2xl:hidden" : "max-[90rem]:hidden"} />}
+          {inBar && <BarReadings readings={readings} className="max-xl:hidden" bars={showSimulator ? "max-2xl:hidden" : "max-[90rem]:hidden"} />}
           <StatusPill live={live} update={update} readings={readings} inBar={inBar} />
           <HelpMenu live={live} />
           <Tip name="Settings" keys={goKeys("/settings")}>

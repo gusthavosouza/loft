@@ -686,15 +686,6 @@ export default function SettingsPage() {
                 />
               </div>
             )}
-            <div className="py-3">
-              <Toggle
-                on={!!draft.show_live_view}
-                onChange={(v) => set("show_live_view", v)}
-                label="Show Live view"
-                help="Adds a tab that shows one team at a glance: its Lead and what each agent is doing now."
-                end
-              />
-            </div>
           </div>
         </SettingsCard>
 

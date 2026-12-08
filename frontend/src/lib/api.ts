@@ -676,8 +676,6 @@ export type Settings = {
   /** The branch of origin auto-update follows; "" follows the checkout's own, as before. Saving another switches to it. */
   update_from?: string;
   show_simulator: boolean;
-  /** Show the Live view tab and route (Settings → Navigation). Off by default; missing from older servers. */
-  show_live_view?: boolean;
   /** Session, week, RAM and temperature as meters in the top bar; off (Menu, the default) puts them in its status menu. Missing from older servers. */
   readings_in_bar?: boolean;
   messaging_rules: boolean;

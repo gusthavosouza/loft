@@ -21,7 +21,6 @@ import { VoiceSetup } from "./components/VoiceSetup";
 import { TopBar } from "./components/TopBar";
 import { interviewPath } from "./lib/interview";
 import { useSimulatorPage } from "./hooks/useOffered";
-import { useNavSetting } from "./hooks/useNavSetting";
 import { PageHeader } from "./components/PageHeader";
 
 /** `/issues/:project/:number` from the old Issues tab: the list, searched for `#number` in that project. */
@@ -54,7 +53,6 @@ function SimulatorRoute() {
 
 export default function App() {
   const live = useLiveConnection();
-  const showLiveView = useNavSetting("show_live_view");
   return (
     <div className="flex h-full flex-col">
       <TopBar live={live} />
@@ -86,8 +84,7 @@ export default function App() {
           <Route path="/saved" element={<SavedPage />} />
           <Route path="/saved/:id" element={<SavedPage />} />
           <Route path="/simulator" element={<SimulatorRoute />} />
-          {/* Offered only while Settings → Navigation's "Show Live view" is on; otherwise it goes Home. */}
-          {showLiveView !== null && <Route path="/live" element={showLiveView ? <LiveViewPage /> : <Navigate to="/" replace />} />}
+          <Route path="/live" element={<LiveViewPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/settings/clean" element={<CleanPage />} />
         </Routes>
