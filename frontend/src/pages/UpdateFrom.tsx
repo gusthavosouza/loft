@@ -4,8 +4,9 @@ import { api, type UpdateStatus } from "../lib/api";
 import { useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
 import { Callout } from "../components/Callout";
+import { UpdateToButton } from "../components/UpdateStatus";
 import { SettingsField } from "../components/SettingsField";
-import { SWITCH_WARNING, UPDATE_BRANCHES, runningOn, switches, updateView } from "../lib/updateFrom";
+import { SWITCH_WARNING, UPDATE_BRANCHES, runningOn, staysOn, switches, updateView } from "../lib/updateFrom";
 
 /** Settings → Preferences, in auto-update's row: the branch of origin Loft follows, the Update status (the branch and
  * commit it runs, or why it can't update), and the warning before a switch. `value` is the draft, `saved` the
@@ -26,6 +27,7 @@ export function UpdateFrom(p: { value: string; saved: string; onChange: (v: stri
 export function UpdateFromView({ value, saved, status, onChange }: { value: string; saved: string; status: UpdateStatus | null; onChange: (v: string) => void }) {
   const following = saved || status?.branch || "";
   const view = status && updateView(status);
+  const stays = staysOn(value, status);
   return (
     <div className="space-y-2">
       <SettingsField label="Update from" hint="The branch of origin Loft follows. Pick one or type its name." help="Switching fetches the branch, checks it out, rebuilds Loft and restarts once no agent runs. Refused while Loft's checkout has changes or commits that aren't on origin.">
@@ -56,6 +58,14 @@ export function UpdateFromView({ value, saved, status, onChange }: { value: stri
           {(status.phase === "blocked" || status.phase === "error") && <span data-why className={cx("basis-full whitespace-pre-wrap", status.phase === "blocked" && "font-sans")}>{view.title}</span>}
         </div>
       )}
+      {status?.phase === "available" && (
+        // The subject, then the button, which goes under it when the row wraps.
+        <div data-update-to className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px]">
+          {status.subject && <span className="min-w-0 text-fg-2 [overflow-wrap:anywhere]">{status.subject}</span>}
+          <UpdateToButton s={status} />
+        </div>
+      )}
+      {stays && <p data-stays className="text-[12px] text-fg-3">{stays}</p>}
       {switches(value, following) && (
         <Callout tone="warn" icon={<TriangleAlert />}>
           {SWITCH_WARNING}

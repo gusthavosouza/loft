@@ -12,8 +12,9 @@
 //! - **acknowledge silently** (`heartbeat_ok`, or a final reply of exactly `HEARTBEAT_OK`): the run leaves no
 //!   Unread reply and no push, and its note goes to the heartbeat log only;
 //! - **set its own wakes** (`schedule_wake`), kept between `MIN_WAKE` and `MAX_WAKE` from now, optionally watching a
-//!   command: it wakes early when that command's output changes ("wake me when PR #412's CI finishes"). The user can
-//!   turn a wake off rather than delete it, so nothing the agent set up is lost by mistake.
+//!   command: it wakes early when that command's output changes ("wake me when PR #412's CI finishes"); the same
+//!   command watched again replaces the wake that watched it. The user can turn a wake off rather than delete it, so
+//!   nothing the agent set up is lost by mistake.
 //!
 //! Probes and watches are shell commands an agent writes, so each new one runs only once the user allows that exact
 //! command (`PROBE_TOOL`), always in the agent's workspace, never in the user's checkout. What they print reaches
@@ -619,7 +620,7 @@ pub fn mcp_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "schedule_wake",
-            "description": "Set when you next wake up on your own, instead of waiting for the next heartbeat check. Give in_minutes, in_hours or at (RFC 3339), and the reason (it's shown to you when you wake, and to the user in the Autonomy tab). Add watch, a read-only shell command (like `gh pr checks 412`), to be woken early when its output changes: the user approves the command first, and Loft runs it in your workspace. While you have a wake set and no heartbeat probes, the regular heartbeat waits for it.",
+            "description": "Set when you next wake up on your own, instead of waiting for the next heartbeat check. Give in_minutes, in_hours or at (RFC 3339), and the reason (it's shown to you when you wake, and to the user in the Autonomy tab). Add watch, a read-only shell command (like `gh pr checks 412`), to be woken early when its output changes: the user approves the command first, and Loft runs it in your workspace. A wake watching the same command replaces the one you had. While you have a wake set and no heartbeat probes, the regular heartbeat waits for it.",
             "inputSchema": { "type": "object", "properties": {
                 "in_minutes": { "type": "integer", "description": "Minutes from now." },
                 "in_hours": { "type": "number", "description": "Or hours from now." },
@@ -775,10 +776,12 @@ async fn schedule_wake(state: &AppState, me: &Agent, args: &Value) -> Result<Str
     } else {
         (at, String::new())
     };
-    if me.wakes.iter().filter(|w| w.enabled).count() >= MAX_WAKES {
+    let watch = args["watch"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+    // A wake watching the same command is replaced, so one wake polls it: it doesn't count toward the limit.
+    let replaced = |w: &Wake| w.enabled && watch.is_some() && w.watch == watch;
+    if me.wakes.iter().filter(|w| w.enabled && !replaced(w)).count() >= MAX_WAKES {
         return Err(format!("You already have {MAX_WAKES} wakes set. Cancel one first (list_wakes)."));
     }
-    let watch = args["watch"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(String::from);
     // What the user turned off stays off: the same command watched, or the same plain wake set, again.
     if let Some(off) = me.wakes.iter().find(|w| !w.enabled && w.watch == watch && (watch.is_some() || w.reason == reason)) {
         let what = if watch.is_some() { "a wake watching this command" } else { "a wake for this reason" };
@@ -806,10 +809,12 @@ async fn schedule_wake(state: &AppState, me: &Agent, args: &Value) -> Result<Str
         );
     }
     // Checked again as it's saved: other calls may have set wakes while this one asked or ran its watch.
-    let mut full = false;
+    let (mut full, mut gone) = (false, vec![]);
     let a = state.db.update_agent(&me.id, |a| {
-        full = a.wakes.iter().filter(|w| w.enabled).count() >= MAX_WAKES;
+        full = a.wakes.iter().filter(|w| w.enabled && !replaced(w)).count() >= MAX_WAKES;
         if !full {
+            gone = a.wakes.iter().filter(|w| replaced(w)).map(|w| w.id.clone()).collect();
+            a.wakes.retain(|w| !replaced(w));
             a.wakes.push(w.clone());
             a.wakes.sort_by(|x, y| x.at.cmp(&y.at));
         }
@@ -820,7 +825,8 @@ async fn schedule_wake(state: &AppState, me: &Agent, args: &Value) -> Result<Str
     match a {
         Ok(Some(a)) => {
             emit_agent(state, &a);
-            Ok(format!("Wake {} set for {}.{note}{extra}", w.id, local_hm(at)))
+            let instead = if gone.is_empty() { String::new() } else { format!(" It replaces {}, which watched the same command.", gone.join(", ")) };
+            Ok(format!("Wake {} set for {}.{instead}{note}{extra}", w.id, local_hm(at)))
         }
         _ => Err("couldn't save".into()),
     }
@@ -1435,6 +1441,41 @@ mod tests {
         assert!(r.unwrap_err().contains("a wake for this reason was turned off by the user"));
         assert_eq!(st.db.get_agent(&a.id).unwrap().unwrap().wakes.len(), 2);
         call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 60, "reason": "something else" }), allow()).await.0.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_same_watch_set_again_replaces_the_first_so_one_wake_polls_it() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        let allow = || answering(&st, Some("allow_once"));
+        call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "CI", "watch": "echo w" }), allow()).await.0.unwrap();
+        call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 60, "reason": "plain" }), allow()).await.0.unwrap();
+        let first = st.db.get_agent(&a.id).unwrap().unwrap().wakes.into_iter().find(|w| w.watch.is_some()).unwrap();
+        let r = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 90, "reason": "CI again", "watch": "echo w" }), allow()).await.0.unwrap();
+        assert!(r.contains(&format!("It replaces {}", first.id)), "{r}");
+        let wakes = st.db.get_agent(&a.id).unwrap().unwrap().wakes;
+        let watching: Vec<_> = wakes.iter().filter(|w| w.watch.as_deref() == Some("echo w")).collect();
+        assert_eq!(watching.len(), 1, "{wakes:?}");
+        assert_eq!(watching[0].reason, "CI again", "the newest one is kept");
+        assert_eq!(wakes.len(), 2, "the plain wake stays");
+        // Another command is a wake of its own.
+        call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "other", "watch": "echo v" }), allow()).await.0.unwrap();
+        assert_eq!(st.db.get_agent(&a.id).unwrap().unwrap().wakes.len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watch_replacing_one_at_the_wake_limit_is_set() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "CI", "watch": "echo w" }), answering(&st, Some("allow_once"))).await.0.unwrap();
+        for i in 1..MAX_WAKES {
+            call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30 + i, "reason": format!("w{i}") }), answering(&st, None)).await.0.unwrap();
+        }
+        let (r, _) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "CI again", "watch": "echo w" }), answering(&st, Some("allow_once"))).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(st.db.get_agent(&a.id).unwrap().unwrap().wakes.len(), MAX_WAKES);
     }
 
     #[cfg(unix)]

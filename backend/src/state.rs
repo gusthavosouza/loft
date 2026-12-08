@@ -127,6 +127,8 @@ pub struct Subagent {
 
 #[derive(Default)]
 pub struct Runtime {
+    /// The commit an update from another branch offers, and the one the user clicked or picked in Update from (updater.rs).
+    pub update_click: crate::updater::Click,
     /// Agents whose memory is being consolidated now (a dream, memory.rs).
     pub dreaming: std::collections::HashSet<String>,
     /// agent id -> the memories automatic recall attached to the run about to start, shown in its chat once it starts.

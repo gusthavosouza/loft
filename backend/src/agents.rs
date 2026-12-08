@@ -429,8 +429,7 @@ pub async fn ask_permission_for(
         let ask = rt.asks.entry(agent_id.to_string()).or_insert_with(|| (0, state.db.get_agent(agent_id).ok().flatten().map(|a| a.status_text).unwrap_or_default()));
         ask.0 += 1;
     }
-    let waiting = if source == QUESTIONS { "Waiting for your answers".into() } else { format!("Waiting for permission: {tool_name}") };
-    set_status(state, agent_id, "waiting", &waiting);
+    set_status(state, agent_id, "waiting", &waiting_text(source, tool_name));
 
     let mut pending = Unanswered { state, agent_id: agent_id.to_string(), id: req.id.clone(), answered: false };
     let decision = match tokio::time::timeout(timeout, rx).await {
@@ -444,25 +443,39 @@ pub async fn ask_permission_for(
     decision
 }
 
-/// One of the agent's permission asks ended. Once none is left, it goes back to its run with the text from
-/// before them, or to idle when no run is live. The run check and the save happen under the run lock, and only
-/// over a status still "waiting", so a run that ends meanwhile can't leave it saved as running.
+/// The status line of an agent waiting on the user for a request from `source` about `tool_name`.
+fn waiting_text(source: &str, tool_name: &str) -> String {
+    if source == QUESTIONS { "Waiting for your answers".into() } else { format!("Waiting for permission: {tool_name}") }
+}
+
+/// One of the agent's permission asks ended. While others are left, its status line names the oldest still
+/// pending; once none is, it goes back to its run with the text from before them, or to idle when no run is live.
+/// The run check and the save happen under the run lock, and only over a status still "waiting", so a run that
+/// ends meanwhile can't leave it saved as running.
 fn asked(state: &AppState, agent_id: &str) {
     let saved = {
         let mut rt = state.rt.lock().unwrap();
         let Some(ask) = rt.asks.get_mut(agent_id) else { return };
         ask.0 = ask.0.saturating_sub(1);
         if ask.0 > 0 {
-            return;
+            // Newest first: the last pending one is the oldest.
+            let Some(oldest) = state.db.list_permissions(Some(agent_id)).ok().and_then(|ps| ps.into_iter().rfind(|p| p.status == "pending")) else { return };
+            let text = waiting_text(&oldest.source, &oldest.tool_name);
+            state.db.update_agent(agent_id, |a| {
+                if a.status == "waiting" {
+                    a.status_text = text.chars().take(160).collect();
+                }
+            })
+        } else {
+            let (_, prev) = rt.asks.remove(agent_id).unwrap_or_default();
+            let (status, text) = if rt.running.contains_key(agent_id) { ("running", prev) } else { ("idle", String::new()) };
+            state.db.update_agent(agent_id, |a| {
+                if a.status == "waiting" {
+                    a.status = status.into();
+                    a.status_text = text.chars().take(160).collect();
+                }
+            })
         }
-        let (_, prev) = rt.asks.remove(agent_id).unwrap_or_default();
-        let (status, text) = if rt.running.contains_key(agent_id) { ("running", prev) } else { ("idle", String::new()) };
-        state.db.update_agent(agent_id, |a| {
-            if a.status == "waiting" {
-                a.status = status.into();
-                a.status_text = text.chars().take(160).collect();
-            }
-        })
     };
     if let Ok(Some(a)) = saved {
         emit_agent(state, &a);
@@ -6074,6 +6087,48 @@ esac
         second.await.unwrap();
         assert_eq!(saved(&st, &a.id), ("running".into(), "Building the app".into()));
         assert!(!st.rt.lock().unwrap().asks.contains_key(&a.id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn after_a_decision_the_status_names_the_oldest_ask_still_pending() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Worker");
+        st.rt.lock().unwrap().running.insert(a.id.clone(), Arc::new(Notify::new()));
+        save_status(&st, &a.id, "running", "Building the app");
+        let asks = [ask(&st, &a.id, "Bash").await, ask(&st, &a.id, "Write").await, ask(&st, &a.id, "Probe").await, ask(&st, &a.id, "Probe").await];
+        assert_eq!(saved(&st, &a.id).1, "Waiting for permission: Probe");
+        // Newest first: the probe and the watch are allowed, Bash and Write are left.
+        let ids = pending(&st, &a.id);
+        decide(&st, &ids[0], "allow", None, None, None).unwrap();
+        decide(&st, &ids[1], "allow", None, None, None).unwrap();
+        until("the Probe asks to end", 60, || st.rt.lock().unwrap().asks.get(&a.id).map(|a| a.0) == Some(2)).await;
+        assert_eq!(saved(&st, &a.id), ("waiting".into(), "Waiting for permission: Bash".into()), "the oldest left");
+        decide(&st, &ids[3], "deny", None, None, None).unwrap();
+        until("the Bash ask to end", 60, || st.rt.lock().unwrap().asks.get(&a.id).map(|a| a.0) == Some(1)).await;
+        assert_eq!(saved(&st, &a.id), ("waiting".into(), "Waiting for permission: Write".into()));
+        decide(&st, &ids[2], "allow", None, None, None).unwrap();
+        for h in asks {
+            h.await.unwrap();
+        }
+        assert_eq!(saved(&st, &a.id), ("running".into(), "Building the app".into()), "none left: back to its line");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_oldest_ask_s_name_is_capped_on_the_status_line_like_any_other() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Worker");
+        save_status(&st, &a.id, "idle", "");
+        // request_permission only trims the name: the agent can make it any length.
+        let long = "x".repeat(5000);
+        let asks = [ask(&st, &a.id, &long).await, ask(&st, &a.id, "Bash").await];
+        decide(&st, &pending(&st, &a.id)[0], "allow", None, None, None).unwrap();
+        until("the Bash ask to end", 60, || st.rt.lock().unwrap().asks.get(&a.id).map(|a| a.0) == Some(1)).await;
+        let text = saved(&st, &a.id).1;
+        assert!(text.starts_with("Waiting for permission: xxx") && text.chars().count() == 160, "{}", text.len());
+        decide(&st, &pending(&st, &a.id)[0], "deny", None, None, None).unwrap();
+        for h in asks {
+            h.await.unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
