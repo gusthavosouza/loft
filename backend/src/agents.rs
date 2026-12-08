@@ -463,7 +463,7 @@ fn asked(state: &AppState, agent_id: &str) {
             let text = waiting_text(&oldest.source, &oldest.tool_name);
             state.db.update_agent(agent_id, |a| {
                 if a.status == "waiting" {
-                    a.status_text = text.clone();
+                    a.status_text = text.chars().take(160).collect();
                 }
             })
         } else {
@@ -6111,6 +6111,24 @@ esac
             h.await.unwrap();
         }
         assert_eq!(saved(&st, &a.id), ("running".into(), "Building the app".into()), "none left: back to its line");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_oldest_ask_s_name_is_capped_on_the_status_line_like_any_other() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Worker");
+        save_status(&st, &a.id, "idle", "");
+        // request_permission only trims the name: the agent can make it any length.
+        let long = "x".repeat(5000);
+        let asks = [ask(&st, &a.id, &long).await, ask(&st, &a.id, "Bash").await];
+        decide(&st, &pending(&st, &a.id)[0], "allow", None, None, None).unwrap();
+        until("the Bash ask to end", 60, || st.rt.lock().unwrap().asks.get(&a.id).map(|a| a.0) == Some(1)).await;
+        let text = saved(&st, &a.id).1;
+        assert!(text.starts_with("Waiting for permission: xxx") && text.chars().count() == 160, "{}", text.len());
+        decide(&st, &pending(&st, &a.id)[0], "deny", None, None, None).unwrap();
+        for h in asks {
+            h.await.unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
