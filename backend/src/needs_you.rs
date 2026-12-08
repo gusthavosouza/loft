@@ -234,6 +234,14 @@ fn permission_reason(p: &PermissionRequest) -> String {
     if p.said.trim().is_empty() { reason.to_string() } else { format!("{reason}\n“{}”", p.said.trim()) }
 }
 
+/// The reason as a permission's Needs you card shows it, at most `max` characters: a quote it cuts still closes, "…”".
+fn permission_reason_shown(p: &PermissionRequest, max: usize) -> String {
+    let full = permission_reason(p);
+    let shown = text(&full, max);
+    let cut_quote = shown.ends_with('…') && shown.rsplit('\n').next().is_some_and(|l| l.starts_with('“'));
+    if cut_quote { format!("{}”", text(&full, max - 1)) } else { shown }
+}
+
 /// A Bash, Probe or Kill request's command, on its own, and the line under it: the agent's description of a Bash one,
 /// Loft's reading of the processes a Kill stops. A Probe's description is Loft's own label, which its reason already says.
 pub(crate) fn permission_command(p: &PermissionRequest) -> Option<(String, Option<String>)> {
@@ -355,7 +363,7 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
         }
         actions.push(action("deny", "Deny", "POST", base, json!({ "decision": "deny" })));
         actions.push(open_chat(&p.agent_id));
-        let mut reason = text(&permission_reason(&p), MAX_PERMISSION_REASON);
+        let mut reason = permission_reason_shown(&p, MAX_PERMISSION_REASON);
         // Not allowed here, the box only points to the chat: a few lines, not screens of it.
         let (command, shown) = if exact { (command, shown) } else { (command.map(|(c, d)| (clip(&c, MAX_INEXACT), d)), clip(&shown, MAX_INEXACT)) };
         if !exact {
@@ -1835,6 +1843,31 @@ mod tests {
         st.db.save_permission(&PermissionRequest { reason: sentence.into(), said: "Look at CI on #1003 and fix it if it fails".into(), ..st.db.get_permission("p").unwrap().unwrap() }).unwrap();
         let item = collect(&st).unwrap().into_iter().find(|i| i.id == "permission:p").unwrap();
         assert_eq!(item.reason, format!("{sentence}\n“Look at CI on #1003 and fix it if it fails”"));
+    }
+
+    #[tokio::test]
+    async fn an_agents_words_cut_on_needs_you_still_close_their_quote() {
+        let st = state();
+        let dev = agent(&st, "Dev");
+        let sentence = "Allow remembers this exact command for Dev; remove it in its Autonomy tab. Dev wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.";
+        let said = format!("Look at CI on #1003 {}", "and fix what fails ".repeat(25));
+        for (id, source, reason, said) in [("long", "prompt", sentence.to_string(), said.clone()), ("asked", "request", format!("I need it: {}", "really ".repeat(80)), String::new()), ("short", "prompt", sentence.to_string(), "Look at CI".to_string())] {
+            st.db.save_permission(&PermissionRequest {
+                id: id.into(), agent_id: dev.id.clone(), source: source.into(), tool_name: crate::heartbeat::PROBE_TOOL.into(), input: json!({ "command": "gh pr checks 1003" }),
+                reason, said, rule: String::new(), status: "pending".into(), created_at: now(),
+            }).unwrap();
+        }
+        let items = collect(&st).unwrap();
+        let reason = |id: &str| items.iter().find(|i| i.id == format!("permission:{id}")).unwrap().reason.clone();
+        // Cut, the agent's words end "…”", within the card's limit; Loft's sentence stays whole above them.
+        let long = reason("long");
+        assert!(long.starts_with(&format!("{sentence}\n“Look at CI on #1003 and fix")) && long.ends_with("…”"), "{long}");
+        assert_eq!(long.chars().count(), MAX_PERMISSION_REASON);
+        // A request is all the agent's words, quoted: the same.
+        let asked = reason("asked");
+        assert!(asked.starts_with("“I need it:") && asked.ends_with("…”") && asked.chars().count() == MAX_PERMISSION_REASON, "{asked}");
+        // Not cut: as it was.
+        assert_eq!(reason("short"), format!("{sentence}\n“Look at CI”"));
     }
 
     #[tokio::test]
