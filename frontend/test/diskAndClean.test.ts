@@ -91,7 +91,7 @@ test("Clean shows a skeleton table and one status line, then each clone's git re
   const { default: CleanPage } = await vite.ssrLoadModule("/src/pages/Clean.tsx");
   const { div, unmount } = await render(h(CleanPage));
   await flush();
-  const status = () => div.querySelector("h1 + [role=status]")!.textContent;
+  const status = () => div.querySelector("header [role=status]")!.textContent;
   assert.equal(status(), "Measuring 8 workspaces…");
   assert.equal(div.querySelectorAll("tbody tr").length, 5);
   assert.equal(div.querySelectorAll("tbody .skeleton").length, 20);
@@ -129,7 +129,7 @@ test("Clean shows old sizes at once with their age, then the new ones in the sam
   const { div, unmount } = await render(h(CleanPage));
   await flush();
   await flush();
-  const status = () => div.querySelector("h1 + [role=status]")!.textContent;
+  const status = () => div.querySelector("header [role=status]")!.textContent;
   assert.equal(status(), "Sizes measured 2h ago · measuring again…");
   assert.match(div.textContent!, /5.0 GB/);
   assert.equal(checked, 1);

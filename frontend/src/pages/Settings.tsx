@@ -35,6 +35,7 @@ import { useWhisper } from "../hooks/voice";
 import { sectionTitle } from "../lib/voiceSetup";
 import { useOrg, type RiskLimit } from "../lib/org";
 import { RiskSlider } from "../components/RiskSlider";
+import { PageHeader } from "../components/PageHeader";
 
 const LABELS: Record<string, string> = { projects_dir: "Projects folder" };
 
@@ -560,8 +561,8 @@ export default function SettingsPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-settings-scroll>
-      <div className="mx-auto max-w-3xl px-5 py-8 pb-28 lg:grid lg:max-w-5xl lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
-        <nav aria-label="On this page" className="hidden lg:block">
+      <div className="mx-auto max-w-3xl px-5 pb-28 lg:grid lg:max-w-5xl lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
+        <nav aria-label="On this page" className="hidden pt-7 lg:block">
           <div className="sticky top-6 space-y-0.5">
             <span className="eyebrow block px-2.5 pb-2">On this page</span>
             {titled.map(([id, title]) => (
@@ -578,18 +579,21 @@ export default function SettingsPage() {
           </div>
         </nav>
         <div className="min-w-0 space-y-5">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-[22px] font-medium tracking-tight">Settings</h1>
-          <select
-            aria-label="Jump to"
-            className="input ml-auto w-auto max-w-[60%] py-1.5 text-[13px] lg:hidden"
-            value=""
-            onChange={(e) => e.target.value && (goTo(e.target.value), pin(e.target.value))}
-          >
-            <option value="">Jump to…</option>
-            {titled.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select>
-        </div>
+        <PageHeader
+          title="Settings"
+          subtitle="How Loft runs on this Mac. Each project and each agent keeps its own settings."
+          actions={
+            <select
+              aria-label="Jump to"
+              className="input w-auto max-w-full py-1.5 text-[13px] lg:hidden"
+              value=""
+              onChange={(e) => e.target.value && (goTo(e.target.value), pin(e.target.value))}
+            >
+              <option value="">Jump to…</option>
+              {titled.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </select>
+          }
+        />
 
         {(view.pending_restart.length > 0 || restarting) && (
           <Callout

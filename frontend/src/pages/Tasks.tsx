@@ -20,6 +20,7 @@ import { isSpec } from "../lib/issueOrder";
 import { SpecPanel } from "./SpecViews";
 import { BoardPage, boardSpecs } from "./SpecBoard";
 import { Dialog } from "../components/Dialog";
+import { Count, PageHeader } from "../components/PageHeader";
 import { ActionButton } from "../components/ActionButton";
 import { ErrorLine } from "../components/Callout";
 import { errorText, useAction } from "../lib/useAction";
@@ -143,34 +144,33 @@ export default function TasksPage() {
 
   // The header with the filters the Issues and the specs share.
   const header = (
-    <div className="border-b border-line px-4 pb-3 pt-5">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <div className="eyebrow">Loft issues</div>
-          {/* No count until the issues load: a skeleton bar while they do, nothing when they failed. */}
-          {tasks ? (
-            <div className="mt-1 font-mono text-[11px] text-fg-3">
-              {unread > 0 && <span className="text-warn">{unread} need you · </span>}
-              {tasks.filter((t) => !["done", "cancelled"].includes(t.status)).length} open
-            </div>
-          ) : (
-            !tasksFailed && <div className="skeleton mt-1.5 h-3 w-16 rounded-md" aria-label="Loading the count" />
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button className="btn-ghost size-8 justify-center p-0" onClick={sync} aria-label="Refresh from GitHub" title="Refresh from GitHub">
-            <RefreshCw className={cx("size-4", syncing && "animate-spin")} />
+    <div className="border-b border-line px-4 pb-3">
+      <PageHeader
+        title="Issues"
+        counts={tasks ? (
+          <>
+            {unread > 0 && <Count tone="warn">{unread} need you</Count>}
+            <Count>{tasks.filter((t) => !["done", "cancelled"].includes(t.status)).length} open</Count>
+          </>
+        ) : (
+          // No count until the issues load: a skeleton bar while they do, nothing when they failed.
+          !tasksFailed && <span className="skeleton h-3 w-16 rounded-md" aria-label="Loading the count" />
+        )}
+        subtitle="Specs, tickets and GitHub issues from every project, by stage. Open a spec to follow its Delivery."
+        actions={<>
+          <label className="flex w-60 min-w-0 items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-1.5 max-md:w-full max-md:basis-full">
+            <Search className="size-3.5 text-fg-3" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search issues, or #42" aria-label="Search issues" className="w-full bg-transparent text-[13px] outline-none placeholder:text-fg-3" />
+          </label>
+          <button className="btn" onClick={sync} title="Refresh from GitHub">
+            <RefreshCw className={cx("size-3.5", syncing && "animate-spin")} /> Refresh
           </button>
-          <button className="btn-primary size-8 justify-center p-0" onClick={() => setCreating(true)} aria-label="New Loft issue" title="New Loft issue">
-            <Plus className="size-4" />
+          <button className="btn-primary" onClick={() => setCreating(true)} title="New Loft issue">
+            <Plus className="size-3.5" /> New issue
           </button>
-        </div>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <label className="flex min-w-[160px] flex-1 items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-1.5 sm:max-w-xs">
-          <Search className="size-3.5 text-fg-3" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search issues, or #42" aria-label="Search issues" className="w-full bg-transparent text-[13px] outline-none placeholder:text-fg-3" />
-        </label>
+        </>}
+      />
+      <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-0.5 rounded-full border border-line bg-ink-900 p-0.5" role="group" aria-label="Source">
           {SOURCES.map((s) => (
             <button key={s.key} onClick={() => setFilter({ source: s.key })} aria-pressed={source === s.key} className={cx("flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px]", source === s.key ? "bg-white/[0.08] text-fg" : "text-fg-3 hover:text-fg")}>
