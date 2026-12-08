@@ -179,6 +179,7 @@ fn api_routes() -> Router<AppState> {
         .route("/agents/{id}/heartbeat/check", post(heartbeat::check_now))
         .route("/agents/{id}/wakes/{wid}", post(heartbeat::toggle_wake))
         .route("/agents/{id}/probes/{pid}", post(heartbeat::toggle_probe))
+        .route("/agents/{id}/approved-commands", delete(heartbeat::forget_command))
         .route("/agents/{id}/sessions", get(api::list_sessions))
         .route("/agents/{id}/resume-session", post(api::resume_session))
         .route("/agents/{id}/avatar/redraw", post(api::redraw_avatar))

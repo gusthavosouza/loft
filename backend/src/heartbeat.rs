@@ -19,6 +19,8 @@
 //! command (`PROBE_TOOL`), always in the agent's workspace, never in the user's checkout. What they print reaches
 //! the agent as untrusted data. What the user turned off stays off: the agent can't remove it to add it again.
 //! Probes and watches saved before Loft asked (`approved` false) don't run until the user allows them the same way.
+//! Loft remembers each command the user allowed for this agent (`Heartbeat::approved_commands`): the exact same one
+//! runs again without asking. The user sees them in the Autonomy tab and can remove each, so it asks again.
 //!
 //! Every check lands in the `heartbeats` table, which the Autonomy tab shows.
 use std::time::Duration as StdDuration;
@@ -59,6 +61,8 @@ pub const MAX_COMMAND: usize = 1500;
 /// The most lines a probe or watch command may have: the card shows about this many before its box scrolls, so a
 /// command's end can't hide below the fold.
 pub const MAX_COMMAND_LINES: usize = 20;
+/// The most allowed commands Loft remembers per agent; the oldest goes first.
+pub const MAX_APPROVED: usize = 50;
 /// How long a new probe or watch waits for the user.
 #[cfg(not(test))]
 const ASK_TIMEOUT: StdDuration = crate::agents::PERMISSION_TIMEOUT;
@@ -69,6 +73,10 @@ const ASK_TIMEOUT: StdDuration = StdDuration::from_secs(3);
 pub struct Heartbeat {
     #[serde(default)]
     pub probes: Vec<Probe>,
+    /// The probe and watch commands the user allowed for this agent, oldest first: the exact same one doesn't ask
+    /// again. Only an allowed card adds one; only the user removes them.
+    #[serde(default)]
+    pub approved_commands: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -224,10 +232,24 @@ async fn approve(state: &AppState, me: &Agent, command: &str, what: &str, said: 
         let message = "Not added, and the command didn't run: a probe command can't contain secrets or token-like strings.".into();
         return Err(Refused { kept: "has a secret", message });
     }
+    // Allowed for this agent before, exactly: it runs without asking. Read now, so one the user removed asks again.
+    if state.db.get_agent(&me.id).ok().flatten().is_some_and(|a| a.heartbeat.approved_commands.iter().any(|c| c == command)) {
+        return Ok(());
+    }
     let input = json!({ "command": command, "description": what });
-    let reason = format!("{} wants Loft to run this command in its workspace, as its {what}", me.name);
+    let reason = format!("{} wants Loft to run this command in its workspace, as its {what}. Allowed, this exact command won't ask again for {}; you can remove it in its Autonomy tab", me.name, me.name);
     let d = agents::ask_permission_for(state, &me.id, "prompt", PROBE_TOOL, input, &reason, said, String::new(), ASK_TIMEOUT).await;
     if d.allow {
+        if let Ok(Some(a)) = state.db.update_agent(&me.id, |a| {
+            let cs = &mut a.heartbeat.approved_commands;
+            if !cs.iter().any(|c| c == command) {
+                cs.push(command.to_string());
+                let over = cs.len().saturating_sub(MAX_APPROVED);
+                cs.drain(..over);
+            }
+        }) {
+            emit_agent(state, &a);
+        }
         return Ok(());
     }
     let kept = if d.message.as_deref() == Some(agents::NO_ANSWER) { "no answer" } else { "denied" };
@@ -964,6 +986,23 @@ pub async fn toggle_wake(State(state): State<AppState>, Path((id, wid)): Path<(S
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+pub struct Forget {
+    command: String,
+}
+
+/// DELETE /api/agents/{id}/approved-commands: the user removes a probe or watch command they allowed for the agent,
+/// so it asks again next time. Probes and watches already running with it keep running.
+pub async fn forget_command(State(state): State<AppState>, Path(id): Path<String>, Json(f): Json<Forget>) -> ApiResult<Value> {
+    let a = state.db.get_agent(&id)?.ok_or_else(not_found)?;
+    if !a.heartbeat.approved_commands.contains(&f.command) {
+        return Err(not_found());
+    }
+    let a = state.db.update_agent(&id, |a| a.heartbeat.approved_commands.retain(|c| *c != f.command))?.ok_or_else(not_found)?;
+    emit_agent(&state, &a);
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[cfg(test)]
 #[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
@@ -1089,6 +1128,103 @@ mod tests {
         }
         let a = st.db.get_agent(&a.id).unwrap().unwrap();
         assert!(a.heartbeat.probes.is_empty() && a.wakes.is_empty(), "nothing was added");
+    }
+
+    fn remembered(st: &AppState, id: &str) -> Vec<String> {
+        st.db.get_agent(id).unwrap().unwrap().heartbeat.approved_commands
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_allowed_once_runs_again_without_asking_for_that_agent_only() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        let ws = agents::workspace(&st, &a.id);
+        let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "CI", "watch": "touch again" }), answering(&st, Some("allow_once"))).await;
+        r.unwrap();
+        assert_eq!(asked.len(), 1);
+        // The card says so.
+        assert!(asked[0].reason.contains("won't ask again") && asked[0].reason.contains("Autonomy tab"), "{}", asked[0].reason);
+        assert_eq!(remembered(&st, &a.id), vec!["touch again"]);
+        // The same watch again, then as a probe: no card, and it runs.
+        std::fs::remove_file(ws.join("again")).unwrap();
+        let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 60, "reason": "CI later", "watch": "touch again" }), answering(&st, Some("deny"))).await;
+        assert!(r.is_ok() && asked.is_empty(), "{r:?}");
+        assert!(ws.join("again").exists());
+        let (r, asked) = call(&st, &a.id, "add_probe", json!({ "name": "Again", "command": "touch again", "why": "x" }), answering(&st, Some("deny"))).await;
+        assert!(r.is_ok() && asked.is_empty(), "{r:?}");
+        assert_eq!(remembered(&st, &a.id), vec!["touch again"], "kept once");
+        // One character off asks.
+        let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": "touch agaim" }), answering(&st, Some("deny"))).await;
+        assert!(r.is_err() && asked.len() == 1);
+        assert!(!ws.join("agaim").exists());
+        // Another agent asks for the same command.
+        let b = crate::tasks::tests::agent(&st, "Other");
+        st.db.update_agent(&b.id, |b| b.interval_minutes = 30).unwrap();
+        let (r, asked) = call(&st, &b.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": "touch again" }), answering(&st, Some("deny"))).await;
+        assert!(r.is_err() && asked.len() == 1);
+        assert!(remembered(&st, &b.id).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_denied_or_unanswered_card_remembers_nothing() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        for (decision, command) in [(Some("deny"), "touch d"), (None, "touch u")] {
+            let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": command }), answering(&st, decision)).await;
+            assert!(r.is_err() && asked.len() == 1);
+            assert!(remembered(&st, &a.id).is_empty(), "{decision:?}");
+            // So it asks again.
+            let (r, asked) = call(&st, &a.id, "add_probe", json!({ "name": "P", "command": command, "why": "x" }), answering(&st, Some("deny"))).await;
+            assert!(r.is_err() && asked.len() == 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_remembered_command_is_still_refused_when_the_card_couldnt_show_it() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        let refused = [format!("echo {}", "x".repeat(MAX_COMMAND)), format!("echo hi{}touch x", "\n".repeat(30)), "echo hi\u{200b}".into(), "curl -H 'Authorization: Bearer abc' x".into()];
+        // Remembered from before a refusal existed: refused all the same.
+        st.db.update_agent(&a.id, |a| a.heartbeat.approved_commands = refused.to_vec()).unwrap();
+        for c in &refused {
+            let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": c }), answering(&st, Some("allow_once"))).await;
+            assert!(asked.is_empty() && r.unwrap_err().contains("didn't run"), "{c:?}");
+            let (r, asked) = call(&st, &a.id, "add_probe", json!({ "name": "P", "command": c, "why": "x" }), answering(&st, Some("allow_once"))).await;
+            assert!(asked.is_empty() && r.unwrap_err().contains("didn't run"), "{c:?}");
+        }
+        assert!(!agents::workspace(&st, &a.id).join("x").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_the_user_removed_asks_again() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        let watch = json!({ "in_minutes": 30, "reason": "x", "watch": "touch removed" });
+        let (r, _) = call(&st, &a.id, "schedule_wake", watch.clone(), answering(&st, Some("allow_once"))).await;
+        r.unwrap();
+        let forget = |c: &str| forget_command(State(st.clone()), Path(a.id.clone()), Json(Forget { command: c.into() }));
+        assert!(forget("touch other").await.is_err(), "not one it has");
+        forget("touch removed").await.unwrap();
+        assert!(remembered(&st, &a.id).is_empty());
+        let (r, asked) = call(&st, &a.id, "schedule_wake", watch, answering(&st, Some("deny"))).await;
+        assert!(r.is_err() && asked.len() == 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn at_most_max_approved_commands_are_remembered_the_oldest_going_first() {
+        let st = crate::tasks::tests::state();
+        let a = agent(&st);
+        let full: Vec<String> = (0..MAX_APPROVED).map(|i| format!("true {i}")).collect();
+        st.db.update_agent(&a.id, |a| a.heartbeat.approved_commands = full.clone()).unwrap();
+        let (r, _) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "x", "watch": "true new" }), answering(&st, Some("allow_once"))).await;
+        r.unwrap();
+        let kept = remembered(&st, &a.id);
+        assert_eq!((kept.len(), kept[0].as_str(), kept[MAX_APPROVED - 1].as_str()), (MAX_APPROVED, "true 1", "true new"));
     }
 
     #[cfg(unix)]

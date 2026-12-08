@@ -91,7 +91,8 @@ export type ProbeRun = { fingerprint: string; output: string; exit_code: number 
 /** A probe the agent added (only it adds or removes them); the user can turn it off. `approved`: the user allowed its
  * command; `refused`: why Loft turned it off when it asked ("denied", "no answer"). */
 export type Probe = { id: string; name: string; command: string; why?: string; enabled: boolean; approved?: boolean; refused?: string | null; created_at?: string; last?: ProbeRun | null };
-export type Heartbeat = { probes: Probe[] };
+/** `approved_commands`: the probe and watch commands the user allowed for this agent; the same one doesn't ask again. */
+export type Heartbeat = { probes: Probe[]; approved_commands?: string[] };
 export type AgentWake = { id: string; at: string; reason: string; created_at: string; enabled?: boolean; watch?: string | null; approved?: boolean; refused?: string | null; watch_output?: string | null; watch_checked_at?: string | null };
 /** One line of the heartbeat log. `skipped` cost no model call. */
 export type Beat = { id: number; at: string; outcome: "skipped" | "woke" | "ack" | "acted" | "error" | string; reason: string; detail: string };
@@ -1190,6 +1191,7 @@ export const api = {
   heartbeatCheck: (id: string) => req<{ changed: string[]; failed: string[] }>("POST", `/agents/${id}/heartbeat/check`),
   wakeToggle: (id: string, wid: string, enabled: boolean) => req<{ ok: boolean }>("POST", `/agents/${id}/wakes/${wid}`, { enabled }),
   probeToggle: (id: string, pid: string, enabled: boolean) => req<{ ok: boolean }>("POST", `/agents/${id}/probes/${pid}`, { enabled }),
+  forgetCommand: (id: string, command: string) => req<{ ok: boolean }>("DELETE", `/agents/${id}/approved-commands`, { command }),
   scheduleCancel: (id: string, sid: string) => req<{ ok: boolean }>("DELETE", `/agents/${id}/schedules/${sid}`),
   agentCommand: (id: string, name: string, arg: string) => req<{ text: string }>("POST", `/agents/${id}/command`, { name, arg }),
   loopStop: (id: string) => req<{ ok: boolean }>("DELETE", `/agents/${id}/loop`),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlarmClock, AlertTriangle, Bot, Check, ChevronRight, Clock, Eye, Loader2, Moon, RefreshCw, Save, ScanSearch, X, Zap } from "lucide-react";
+import { AlarmClock, AlertTriangle, Bot, Check, ChevronRight, Clock, Eye, Loader2, Moon, RefreshCw, Save, ScanSearch, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { api, type Agent, type Beat, type Probe } from "../../lib/api";
 import { useServerEvents, type ServerEvent } from "../../lib/events";
 import { cx, fmtInterval } from "../../lib/format";
@@ -46,6 +46,7 @@ export function AutonomyTab({ agent }: { agent: Agent }) {
       <Overview agent={agent} beats={beats} />
       <Upcoming agent={agent} />
       <Probes agent={agent} />
+      <AllowedCommands agent={agent} />
       <Cadence agent={agent} draft={draft} set={(k, v) => setDraft((d) => ({ ...d, [k]: v }))} />
       {(dirty || saving.error) && (
         <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center gap-2 border-t border-line bg-ink-900/95 px-5 py-3 backdrop-blur">
@@ -282,6 +283,43 @@ function Probes({ agent }: { agent: Agent }) {
           );
         })}
       </ul>
+    </Section>
+  );
+}
+
+/** The probe and watch commands the user allowed for the agent: the same one runs again without asking. Each can be
+ * removed, so it asks again; probes and watches already set keep running. */
+export function AllowedCommands({ agent }: { agent: Agent }) {
+  const commands = agent.heartbeat?.approved_commands ?? [];
+  const removing = useAction();
+  const [which, setWhich] = useState<string | null>(null);
+  return (
+    <Section title="Allowed commands" icon={<ShieldCheck className="size-3.5" />} hint={`Probe and watch commands you allowed for ${agent.name}. The exact same command runs again without asking; remove one and it asks next time.`}>
+      <ErrorLine error={removing.error} />
+      {commands.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-[12px] leading-snug text-fg-3">
+          None yet. A command you allow for a probe or watch is listed here.
+        </div>
+      ) : (
+        <ul className="space-y-1.5">
+          {commands.map((c) => (
+            // 38px tall with a 6px gap: the remove buttons' 44px hit areas don't reach into each other.
+            <li key={c} className="flex min-h-[38px] items-center gap-2 rounded-xl border border-line bg-ink-850/60 py-1.5 pl-3 pr-2">
+              <code className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-[11px] leading-[18px] text-fg-2">$ {c}</code>
+              <ActionButton
+                variant="bare"
+                className="hit-44 shrink-0 text-fg-3 hover:text-bad"
+                icon={<Trash2 className="size-3.5" />}
+                pending={removing.busy && which === c}
+                disabled={removing.busy}
+                aria-label={`Remove allowed command: ${c}`}
+                title="Remove: it asks again next time"
+                onClick={() => { setWhich(c); removing.run(() => api.forgetCommand(agent.id, c)); }}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }
