@@ -172,6 +172,9 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   assert.equal(div.querySelector("[role=status]")!.textContent, "Sweeping workspaces before the restart");
   assert.ok(div.querySelector(".motion-safe\\:animate-star"), "the run indicator's star turns");
   assert.equal(div.querySelector("a")!.getAttribute("href"), "/settings?log=sweep#workspaces");
+  // The text and its log link are one wrapping sentence, not a narrow column with "log" beside it.
+  const sentence = div.querySelector("[role=status]")!.parentElement!;
+  assert.ok(sentence.contains(div.querySelector("a")) && sentence.classList.contains("whitespace-normal"), "the log link runs on after the text");
   assert.equal([...div.querySelectorAll("button")].find((b) => b.textContent === "Restart"), undefined);
   unmount();
 });
@@ -196,7 +199,7 @@ test("in the status menu the Update row's state shows in full, wrapping, with th
     const label = div.querySelector("[data-update-label], [role=status]")!;
     assert.equal(label.textContent, text);
     assert.ok(!label.classList.contains("truncate"), `${text}: not cut`);
-    assert.ok(label.classList.contains("whitespace-normal"), `${text}: wraps; only the state, so the timer and Restart stay whole`);
+    assert.ok(label.closest(".whitespace-normal")!.closest("[data-update]"), `${text}: wraps; only the state, so the timer and Restart stay whole`);
     assert.ok(label.parentElement!.classList.contains("min-w-0"), `${text}: its line wraps in its column`);
     const row = div.querySelector("[data-update]")!;
     assert.ok(row.classList.contains("grid-cols-[74px_1fr]"), `${text}: no third column for the branch`);

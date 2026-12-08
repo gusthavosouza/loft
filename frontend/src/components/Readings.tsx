@@ -28,9 +28,9 @@ export function useSystem(live: boolean): SystemReading | null {
 const fill = (r: Reading) => (r.tone === "bad" ? "bg-bad" : r.tone === "warn" ? "bg-warn" : "bg-accent");
 const text = (r: Reading) => (r.tone === "bad" ? "text-bad" : r.tone === "warn" ? "text-warn" : "text-fg-2");
 
-/** The readings as compact meters in the top bar, each with its tooltip. Below 1536 px the bars give way to the values,
- *  so the readings fit beside the Simulator tab. */
-export function BarReadings({ readings, className }: { readings: Reading[]; className?: string }) {
+/** The readings as compact meters in the top bar, each with its tooltip. `bars` hides the bars where they don't fit
+ *  (below 1536 px beside a Simulator or Live view tab), leaving the values. */
+export function BarReadings({ readings, className, bars }: { readings: Reading[]; className?: string; bars?: string }) {
   if (!readings.length) return null;
   return (
     <div className={cx("flex items-center gap-3.5 font-mono text-[11px] tabular-nums", className)} aria-label="Usage and this Mac" role="group">
@@ -44,7 +44,7 @@ export function BarReadings({ readings, className }: { readings: Reading[]; clas
         >
           <span className="text-fg-3">{r.label}</span>
           {r.pct != null && (
-            <span className="w-[34px] max-2xl:hidden">
+            <span className={cx("w-[34px]", bars)}>
               <Meter pct={r.pct} tone={fill(r)} />
             </span>
           )}
