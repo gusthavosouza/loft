@@ -48,14 +48,15 @@ let showLiveView = false;
 let showSimulator = false;
 let settingsFail = false;
 let settingsReads = 0;
-// GET /api/system: null is a Mac with no reading yet.
+// GET /api/system: null is a Mac with no reading yet. `systemReads` counts the readings the page has read.
 let system: object | null = null;
+let systemReads = 0;
 globalThis.fetch = (async (url: string) => {
   if (url.includes("/api/agents")) return new Response(JSON.stringify(AGENTS));
   if (url.includes("/api/permissions")) return new Response(JSON.stringify([{ id: "p1", agent_id: "Asker", source: "prompt", tool_name: "Bash", input: {}, reason: "", rule: "", status: "pending", created_at: asked }]));
   if (url.includes("/api/settings") && settingsFail) throw new Error("offline");
   if (url.includes("/api/settings") && ++settingsReads) return new Response(JSON.stringify({ settings: { show_live_view: showLiveView, show_simulator: showSimulator } }));
-  if (url.includes("/api/system") && system) return new Response(JSON.stringify(system));
+  if (url.includes("/api/system") && system) return { ok: true, json: async () => (systemReads++, system) } as unknown as Response;
   if (url.includes("/api/info")) return new Response(JSON.stringify({ platform: "macos", features: ["simulator"] }));
   if (url.includes("/api/deliveries/live") && liveWork) return new Response(JSON.stringify(liveWork));
   if (url.includes("/api/needs-you/seen")) return new Response("{}");
@@ -290,10 +291,14 @@ test("with five or six tabs the clock makes way below 1440 px, and with six RAM 
     showSimulator = sim;
     system = reading;
     const { default: App } = await mod("/src/App.tsx");
+    systemReads = 0;
     const { div, done } = await render((R) => h(R, { initialEntries: ["/live"] }, h(App)));
     try {
-      await new Promise((r) => setTimeout(r, 20));
-      const time = [...div.querySelectorAll("header span.tabular-nums")].find((e) => /\d:\d\d:\d\d/.test(e.textContent!))!;
+      const findTime = () => [...div.querySelectorAll("header span.tabular-nums")].find((e) => /\d:\d\d:\d\d/.test(e.textContent!));
+      // Until the bar shows its clock and has read the reading, if there is one; then one more turn for it to render.
+      for (let i = 0; i < 400 && !(findTime() && (!reading || systemReads)); i++) await act(() => new Promise((r) => setTimeout(r, 5)));
+      await act(() => new Promise((r) => setTimeout(r, 0)));
+      const time = findTime()!;
       const group = time.closest("header")!.querySelector(".max-xl\\:hidden")!;
       const temp = [...group.children].find((e) => /RAM/.test(e.textContent!));
       return [div.querySelectorAll("header nav a[data-tab]").length, time.parentElement!.className, temp?.classList.contains("max-[90rem]:hidden") ?? null, [...group.children].filter((e) => !e.textContent).length];

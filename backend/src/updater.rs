@@ -322,11 +322,11 @@ fn followed(s: &UpdateStatus) -> UpdateStatus {
     UpdateStatus { branch: s.branch.clone(), asks: s.asks, default_branch: s.default_branch.clone(), ..Default::default() }
 }
 
-/// The update an Update click is about: the commit the status offers, and the one the user clicked or chose in
-/// Update from (full shas). Only the approved commit of a branch other than the default is installed.
 /// How many offered commits [`Click`] keeps.
 const SEEN: usize = 20;
 
+/// The update an Update click is about: the commit the status offers, and the one the user clicked or chose in
+/// Update from (full shas). Only the approved commit of a branch other than the default is installed.
 #[derive(Debug, Default)]
 pub struct Click {
     offered: Option<String>,
