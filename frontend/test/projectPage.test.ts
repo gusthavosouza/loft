@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeProjects, byContributor, initial, monthOnly, projectDeliveries, projectHref, projectSettingsHref, resetDay, codeParts, shortPath } from "../src/lib/projectPage.ts";
+import { readFileSync } from "node:fs";
+import { activeProjects, byContributor, initial, monthOnly, projectDeliveries, projectHref, projectSettingsHref, PROJECT_SETTINGS_PAGES, resetDay, codeParts, shortPath } from "../src/lib/projectPage.ts";
 import type { DeliverySummary } from "../src/lib/specViews.ts";
 import type { GithubInfo, Repo, Task } from "../src/lib/api.ts";
 
@@ -9,9 +10,21 @@ const delivery = (d: Partial<DeliverySummary>): DeliverySummary =>
 const ticket = (number: number, state: string) => ({ number, title: `T${number}`, state, skipped: "" });
 const task = (t: Partial<Task>) => ({ id: "t1", title: "Voice notes in chat", github: null, ...t }) as Task;
 
-test("a project's links: Overview and Settings, its name encoded", () => {
+test("a project's links: its Project page and its Project settings' pages (Delivery first), its name encoded", () => {
   assert.equal(projectHref("harbor"), "/projects/harbor");
-  assert.equal(projectSettingsHref("work/isa"), "/projects/work%2Fisa/settings");
+  assert.equal(projectSettingsHref("work/isa"), "/projects/work%2Fisa/settings/delivery");
+  assert.equal(projectSettingsHref("harbor", "github"), "/projects/harbor/settings/github");
+});
+
+test("every project setting the server has sits on exactly one Project settings page", () => {
+  const rust = readFileSync(new URL("../../backend/src/project_settings.rs", import.meta.url), "utf8");
+  // Each Def's key, by the const it names.
+  const consts = new Map([...rust.matchAll(/const (\w+): &str = "(\w+)";/g)].map((m) => [m[1], m[2]]));
+  const keys = [...rust.matchAll(/Def \{\s*key: (\w+),/g)].map((m) => consts.get(m[1]));
+  assert.equal(keys.length, 13, "the 13 settings of today");
+  const placed = PROJECT_SETTINGS_PAGES.flatMap((p) => p.keys as readonly string[]);
+  assert.deepEqual([...placed].sort(), [...keys].sort(), "each on one page, none twice, none missing");
+  assert.deepEqual(PROJECT_SETTINGS_PAGES.map((p) => p.label), ["Delivery", "Reviewers & team", "GitHub", "Build & design"]);
 });
 
 test("a project's Deliveries are those the server says are under way (a ready one only while Loft follows its CI), by GitHub repo in any case or its plan kept in Loft, titled from their issue", () => {

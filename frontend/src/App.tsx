@@ -4,6 +4,7 @@ import { oldTasksTarget } from "./lib/oldTasks";
 import HomePage from "./pages/Home";
 import ProjectsPage from "./pages/Projects";
 import ProjectPage from "./pages/ProjectPage";
+import ProjectSettingsPage, { OldProjectSettings } from "./pages/ProjectSettings";
 import AgentsPage from "./pages/agents/AgentsPage";
 import SettingsPage from "./pages/Settings";
 import LiveViewPage from "./pages/LiveView";
@@ -68,7 +69,8 @@ export default function App() {
           <Route path="/stats" element={<HomePage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/:name" element={<ProjectPage />} />
-          <Route path="/projects/:name/settings" element={<ProjectPage />} />
+          <Route path="/projects/:name/settings" element={<OldProjectSettings />} />
+          <Route path="/projects/:name/settings/:page" element={<ProjectSettingsPage />} />
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/agents/:id" element={<AgentsPage />} />
           {/* The interview's old page, and the apps' deep links: now a modal over the chat. */}
