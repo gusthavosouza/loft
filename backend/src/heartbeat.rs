@@ -1208,7 +1208,7 @@ mod tests {
         r.unwrap();
         let forget = |c: &str| forget_command(State(st.clone()), Path(a.id.clone()), Json(Forget { command: c.into() }));
         assert!(forget("touch other").await.is_err(), "not one it has");
-        forget("touch removed").await.unwrap();
+        assert!(forget("touch removed").await.is_ok());
         assert!(remembered(&st, &a.id).is_empty());
         let (r, asked) = call(&st, &a.id, "schedule_wake", watch, answering(&st, Some("deny"))).await;
         assert!(r.is_err() && asked.len() == 1);

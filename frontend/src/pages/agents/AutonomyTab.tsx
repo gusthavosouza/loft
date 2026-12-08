@@ -305,7 +305,7 @@ export function AllowedCommands({ agent }: { agent: Agent }) {
           {commands.map((c) => (
             // 38px tall with a 6px gap: the remove buttons' 44px hit areas don't reach into each other.
             <li key={c} className="flex min-h-[38px] items-center gap-2 rounded-xl border border-line bg-ink-850/60 py-1.5 pl-3 pr-2">
-              <code className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-[11px] leading-[18px] text-fg-2">$ {c}</code>
+              <code className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-[18px] text-fg-2">$ {c}</code>
               <ActionButton
                 variant="bare"
                 className="hit-44 shrink-0 text-fg-3 hover:text-bad"
