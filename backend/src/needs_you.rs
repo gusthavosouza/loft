@@ -25,6 +25,9 @@ const REVIEW_HOURS: i64 = 24;
 const QUESTION_DAYS: i64 = 7;
 const MAX_TITLE: usize = 120;
 const MAX_REASON: usize = 160;
+/// A permission's reason is Loft's whole sentence (a probe's says it won't ask again) and the agent's words under it,
+/// each kept short where it's made: cut here, the card would lose the agent's words.
+const MAX_PERMISSION_REASON: usize = 400;
 const MAX_TEXT: usize = 2000;
 /// A command or tool input Needs you can't show exactly: allowed from the chat, so the card keeps a few lines.
 const MAX_INEXACT: usize = 300;
@@ -352,7 +355,7 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
         }
         actions.push(action("deny", "Deny", "POST", base, json!({ "decision": "deny" })));
         actions.push(open_chat(&p.agent_id));
-        let mut reason = text(&permission_reason(&p), MAX_REASON);
+        let mut reason = text(&permission_reason(&p), MAX_PERMISSION_REASON);
         // Not allowed here, the box only points to the chat: a few lines, not screens of it.
         let (command, shown) = if exact { (command, shown) } else { (command.map(|(c, d)| (clip(&c, MAX_INEXACT), d)), clip(&shown, MAX_INEXACT)) };
         if !exact {
@@ -1827,6 +1830,11 @@ mod tests {
         // Allowed, a probe or watch command is remembered for the agent: not once, and no saved rule either.
         assert_eq!(labels("p"), ["Allow", "Deny", "Open chat"]);
         assert_eq!(labels("b")[0], "Allow once");
+        // Its whole sentence and the agent's words fit on the card, not cut after "Loft won't ask again…".
+        let sentence = "Loft Lead wants Loft to run this command in its workspace, as its watch, every 5 min until its wake. If you allow it, Loft won't ask again when Loft Lead uses this exact command; you can remove it in its Autonomy tab.";
+        st.db.save_permission(&PermissionRequest { reason: sentence.into(), said: "Look at CI on #1003 and fix it if it fails".into(), ..st.db.get_permission("p").unwrap().unwrap() }).unwrap();
+        let item = collect(&st).unwrap().into_iter().find(|i| i.id == "permission:p").unwrap();
+        assert_eq!(item.reason, format!("{sentence}\n“Look at CI on #1003 and fix it if it fails”"));
     }
 
     #[tokio::test]
