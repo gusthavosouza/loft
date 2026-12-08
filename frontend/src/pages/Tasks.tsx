@@ -2,16 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useLocation, useNavigate, type To, useParams, useSearchParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, ChevronRight, CircleCheck, CircleDot, ExternalLink, MessageSquare, NotebookPen, Plus, RefreshCw, Search, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, CircleCheck, CircleDot, ExternalLink, ListFilter, MessageSquare, NotebookPen, Plus, RefreshCw, Search, X } from "lucide-react";
 import { api, type MirrorSync, type Agent, type Task, type TaskComment } from "../lib/api";
-import { parseFilters, resolveFrom, withFilters, type IssueFilters } from "../lib/issueFilters";
+import { parseFilters, resolveFrom, withFilters, type IssueFilters, type Source } from "../lib/issueFilters";
 import { useServerEvents, type ServerEvent } from "../lib/events";
 import { tasksList, useAgents, useRepos, useTasks } from "../hooks/lists";
 import { linkMentions, MENTION_TITLE } from "../lib/mentionPicker";
 import { cx } from "../lib/format";
 import { fmtDate, fmtDateTime, relTime } from "../lib/time";
 import { Sticker } from "../components/Sticker";
-import { Origin } from "../components/Origin";
 import { GithubUser } from "../components/GithubUser";
 import { createdByMe, filterIssues, SOURCES } from "../lib/issueFilter";
 import { isStandaloneTicket } from "../lib/standaloneTicket";
@@ -21,6 +20,8 @@ import { SpecPanel } from "./SpecViews";
 import { BoardPage, boardSpecs } from "./SpecBoard";
 import { Dialog } from "../components/Dialog";
 import { Count, PageHeader } from "../components/PageHeader";
+import { MenuButton, MenuRow } from "../components/MenuButton";
+import { Toggle } from "../components/Toggle";
 import { ActionButton } from "../components/ActionButton";
 import { ErrorLine } from "../components/Callout";
 import { errorText, useAction } from "../lib/useAction";
@@ -142,9 +143,40 @@ export default function TasksPage() {
   const issues = useMemo(() => boardIssues(filtered, deliveries, deliveriesLoaded, parseBoard(params), showClosed), [filtered, deliveries, deliveriesLoaded, params, showClosed]);
   const count = `${issues.length} issues · ${kept.length === specs.length ? specs.length : `${kept.length} of ${specs.length}`} ${specs.some((t) => !isSpec(t)) ? "specs and tickets" : "specs"}`;
 
-  // The header with the filters the Issues and the specs share.
+  // The filters the Issues and the specs share, in the toolbar's Filter menu (the board's own options are in its View menu).
+  const filterMenu = (
+    <MenuButton label="Filter" icon={<ListFilter className="size-3.5" />} set={[source !== "all", group, project, agentId, mine].filter(Boolean).length}>
+      <MenuRow label="Source">
+        <select value={source} onChange={(e) => setFilter({ source: e.target.value as Source })} className="chip bg-ink-850 text-[12px]" aria-label="Source">
+          {SOURCES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select>
+      </MenuRow>
+      <MenuRow label="Group">
+        <select value={group} onChange={(e) => setFilter({ group: e.target.value, project: "", agent: agentInGroup(agentId, e.target.value, agents) })} className="chip max-w-36 bg-ink-850 text-[12px]" aria-label="Group">
+          <option value="">All groups</option>
+          {teams.map((g) => <option key={g} value={g}>{g}</option>)}
+        </select>
+      </MenuRow>
+      <MenuRow label="Project">
+        <select value={project} onChange={(e) => setFilter({ project: e.target.value })} className="chip max-w-36 bg-ink-850 text-[12px]" aria-label="Project">
+          <option value="">All projects</option>
+          {groupProjectList.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </MenuRow>
+      <MenuRow label="Agent">
+        <select value={agentId} onChange={(e) => setFilter({ agent: e.target.value })} className="chip max-w-36 bg-ink-850 text-[12px]" aria-label="Agent">
+          <option value="">All agents</option>
+          {groupAgentList.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </MenuRow>
+      <div className="px-2.5 py-1.5"><Toggle end label="Created by me" on={mine} onChange={(v) => setFilter({ mine: v })} /></div>
+      {tasks && <p className="border-t border-line px-2.5 pb-0.5 pt-2 font-mono text-[11px] text-fg-3">{count}</p>}
+    </MenuButton>
+  );
+
+  // The page's header.
   const header = (
-    <div className="border-b border-line px-5 pb-3 max-md:px-4">
+    <div className="px-5 max-md:px-4">
       <PageHeader
         title="Issues"
         counts={tasks ? (
@@ -170,31 +202,6 @@ export default function TasksPage() {
           </button>
         </>}
       />
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-0.5 rounded-full border border-line bg-ink-900 p-0.5" role="group" aria-label="Source">
-          {SOURCES.map((s) => (
-            <button key={s.key} onClick={() => setFilter({ source: s.key })} aria-pressed={source === s.key} className={cx("flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px]", source === s.key ? "bg-white/[0.08] text-fg" : "text-fg-3 hover:text-fg")}>
-              {s.key !== "all" && <Origin github={s.key === "github"} />} {s.label}
-            </button>
-          ))}
-        </div>
-        <select value={group} onChange={(e) => setFilter({ group: e.target.value, project: "", agent: agentInGroup(agentId, e.target.value, agents) })} className="chip bg-ink-850 text-[12px]" aria-label="Group">
-          <option value="">All groups</option>
-          {teams.map((g) => <option key={g} value={g}>{g}</option>)}
-        </select>
-        <select value={project} onChange={(e) => setFilter({ project: e.target.value })} className="chip bg-ink-850 text-[12px]" aria-label="Project">
-          <option value="">All projects</option>
-          {groupProjectList.map((p) => <option key={p} value={p}>{p}</option>)}
-        </select>
-        <select value={agentId} onChange={(e) => setFilter({ agent: e.target.value })} className="chip bg-ink-850 text-[12px]" aria-label="Agent">
-          <option value="">All agents</option>
-          {groupAgentList.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
-        <button className={cx("chip text-[12px]", mine && "border-accent/40 text-accent")} onClick={() => setFilter({ mine: !mine })} aria-pressed={mine}>
-          Created by me
-        </button>
-        {tasks && <span className="font-mono text-[11px] text-fg-3">{count}</span>}
-      </div>
       {agentsFailed && <p className="mt-2 text-[12.5px] text-bad">Couldn't load agents: {agentsFailed}</p>}
     </div>
   );
@@ -204,7 +211,7 @@ export default function TasksPage() {
       {header}
       <div className="min-h-0 flex-1 overflow-hidden">
         {tasks === null ? <BoardWaiting failed={tasksFailed} /> : (
-          <BoardPage kept={kept} issues={issues} tasks={tasks} deliveries={deliveries} loaded={deliveriesLoaded} agentById={agentById} params={params} setParams={(n) => setParams(n)} openSpec={(id) => openOnBoard(id)} openTicket={(id) => openOnBoard(id)} />
+          <BoardPage filter={filterMenu} kept={kept} issues={issues} tasks={tasks} deliveries={deliveries} loaded={deliveriesLoaded} agentById={agentById} params={params} setParams={(n) => setParams(n)} openSpec={(id) => openOnBoard(id)} openTicket={(id) => openOnBoard(id)} />
         )}
       </div>
       {openId && <Dialog title="Issue" size="page" onClose={() => openOnBoard(null)}>{detail}</Dialog>}
