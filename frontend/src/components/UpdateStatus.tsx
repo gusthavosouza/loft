@@ -67,6 +67,7 @@ export function UpdateStatus({ live }: { live: boolean }) {
         <span data-update-label className="min-w-0 truncate">{label}</span>
         {s.branch && <span data-branch className="max-w-[22ch] truncate text-fg-2">· {s.branch}</span>}
       </span>
+      {s.phase === "available" && <UpdateToButton s={s} />}
       {s.phase === "restart" && (
         <ActionButton type="button" variant="link" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
           Restart
@@ -74,5 +75,25 @@ export function UpdateStatus({ live }: { live: boolean }) {
       )}
       <ErrorLine error={ask.error && `Couldn't restart: ${ask.error}`} className="text-[11px]" />
     </span>
+  );
+}
+
+/** "Update to <sha>": an update from a branch other than the default one waits for this click, and installs the commit it
+ * names. Busy until the status moves on; if the branch moved since, it says so and the status offers the new commit. */
+export function UpdateToButton({ s }: { s: Status }) {
+  const ask = useAction();
+  const [sent, setSent] = useState<string | null>(null);
+  const sha = s.latest ?? "";
+  const update = () => ask.run(async () => {
+    await api.installUpdate(sha);
+    setSent(sha);
+  });
+  return (
+    <>
+      <ActionButton type="button" variant="link" pending={ask.busy || sent === sha} pendingLabel="Updating…" onClick={update}>
+        Update to {sha}
+      </ActionButton>
+      <ErrorLine error={ask.error && `Couldn't update: ${ask.error}`} className="text-[11px]" />
+    </>
   );
 }

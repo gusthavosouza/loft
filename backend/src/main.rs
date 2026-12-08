@@ -112,6 +112,7 @@ fn api_routes() -> Router<AppState> {
         .route("/hosted/handoffs/{id}", post(org::decide))
         .route("/agents/{id}/share", post(org::set_shared))
         .route("/update", get(api::update_status))
+        .route("/update/install", post(api::install_update))
         .route("/usage", get(api::usage))
         .route("/claude/login", get(login::get))
         .route("/claude/login/terminal", post(login::open_terminal))
