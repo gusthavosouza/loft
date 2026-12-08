@@ -27,14 +27,14 @@ test("an either/or question offers a choice, in English or Portuguese", () => {
   assert.ok(!offersAChoice("Should I order the tickets?"), "'or' inside a word");
 });
 
-test("a question picks one when it's either/or, starts with which, or says prefer", () => {
-  for (const q of ["Which do you prefer?", "Merge now or wait for QA?", "Qual porta?", "Both work. Which one?", "Do you prefer the first?"]) assert.ok(picksOne(q), q);
-  for (const q of ["What do you think?", "How should I proceed?", "Which is fine. What now?"]) assert.ok(!picksOne(q), q);
+test("a question picks one when it starts with which or says prefer, not when it's an either/or", () => {
+  for (const q of ["Which do you prefer?", "Qual porta?", "Both work. Which one?", "Do you prefer the first?", "Qual preferes?", "So, which one?"]) assert.ok(picksOne(q), q);
+  for (const q of ["What do you think?", "How should I proceed?", "Which is fine. What now?", "Merge now or wait for QA?", "Should I merge it, preferably today?"]) assert.ok(!picksOne(q), q);
 });
 
 test("Yes/No only for a question answered by yes or no", () => {
   for (const q of ["Publish these 2 tickets?", "Should I retry the failed run?", "Faço o merge agora?", "Tests are green. Want me to open a PR?"]) assert.ok(yesNo(q), q);
-  for (const q of ["Which port should it use?", "What do you want to call it?", "Qual porta?", "O que faço agora?", "Merge now or wait for QA?"]) assert.ok(!yesNo(q), q);
+  for (const q of ["Which port should it use?", "What do you want to call it?", "Qual porta?", "O que faço agora?", "Merge now or wait for QA?", "So, which one?", "OK, what now?"]) assert.ok(!yesNo(q), q);
 });
 
 test("the card quotes the last paragraph, without a list it starts with", () => {
@@ -59,9 +59,12 @@ test("the Lead's ticket list ending 'Publish these 2 tickets?' gets Yes and No, 
   assert.deepEqual(c && { id: c.message.id, question: c.question, answers: c.answers }, { id: 2, question: "Publish these 2 tickets?", answers: ["Yes", "No"] });
 });
 
-test("an either/or question gets no Yes/No: its listed options, or only Reply…", () => {
+test("an either/or question gets only Reply…, with or without a list before it", () => {
   assert.deepEqual(answerCard([m(1, "assistant", "Merge now or wait for QA?")], false)?.answers, []);
-  assert.deepEqual(answerCard([m(1, "assistant", "1. Merge now\n2. Wait for QA\n\nMerge now or wait for QA?")], false)?.answers, ["Merge now", "Wait for QA"]);
+  assert.deepEqual(answerCard([m(1, "assistant", "1. Merge now\n2. Wait for QA\n\nMerge now or wait for QA?")], false)?.answers, []);
+  assert.deepEqual(answerCard([m(1, "assistant", "Status:\n- Tests pass\n- CI green\n\nMerge now or wait for QA?")], false)?.answers, []);
+  assert.deepEqual(answerCard([m(1, "assistant", "I changed:\n- store.rs\n- db.rs\n\nShould I open a PR or keep going?")], false)?.answers, []);
+  assert.deepEqual(answerCard([m(1, "assistant", "- Rebase\n- Merge\n\nSo, which one?")], false)?.answers, ["Rebase", "Merge"]);
   const many = Array.from({ length: 7 }, (_, i) => `- Option ${i}`).join("\n");
   assert.deepEqual(answerCard([m(1, "assistant", `${many}\n\nOption 0 or another?`)], false)?.answers, [], "too many for buttons");
   assert.deepEqual(answerCard([m(1, "assistant", "Which port should it use?")], false)?.answers, [], "an open question: Reply… only");

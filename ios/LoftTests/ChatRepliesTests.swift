@@ -36,7 +36,15 @@ final class ChatRepliesTests: XCTestCase {
     func testAnOpenQuestionAfterAListOffersItsOptions() {
         let twoWays = "You can either:\n- allow serving the admin app against a mocked API …; or\n- take the two screenshots yourself: …\n\nWhich do you prefer?"
         XCTAssertEqual(ChatReplies.listedReplies(twoWays), ["allow serving the admin app against a mocked API …", "take the two screenshots yourself: …"])
-        XCTAssertEqual(ChatReplies.listedReplies("1. **Merge now**\n2. Wait for `QA`\n\nMerge now or wait for QA?"), ["Merge now", "Wait for QA"])
+        XCTAssertEqual(ChatReplies.listedReplies("1. **Merge now**\n2. Wait for `QA`\n\nMerge now or wait for QA?"), [], "an either/or gets Reply… only")
+        XCTAssertEqual(ChatReplies.listedReplies("Status:\n- Tests pass\n- CI green\n\nMerge now or wait for QA?"), [])
+        XCTAssertEqual(ChatReplies.listedReplies("I changed:\n- store.rs\n- db.rs\n\nShould I open a PR or keep going?"), [])
+        XCTAssertEqual(ChatReplies.listedReplies("- Rebase\n- Merge\n\nSo, which one?"), ["Rebase", "Merge"], "a leading So, is skipped")
+        XCTAssertFalse(ChatReplies.asksYesOrNo("So, which one?"))
+        XCTAssertFalse(ChatReplies.asksYesOrNo("OK, what now?"))
+        XCTAssertTrue(ChatReplies.asksYesOrNo("And should I merge it?"))
+        XCTAssertFalse(ChatReplies.picksOne("Should I merge it, preferably today?"), "prefer is a word, not a prefix")
+        XCTAssertTrue(ChatReplies.picksOne("Qual preferes?"))
         XCTAssertEqual(ChatReplies.listedReplies("Tickets:\n\n- #1 API\n- #2 Web\n\nPublish these 2 tickets?"), [], "yes/no is about the whole list")
         XCTAssertEqual(ChatReplies.listedReplies("Which do you prefer?"), [], "no list")
         let many = (0..<7).map { "- Option \($0)" }.joined(separator: "\n")

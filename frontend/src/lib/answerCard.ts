@@ -55,20 +55,24 @@ export function listedOptions(text: string): string[] {
 /** Words a question asking for something other than yes or no starts with ("Which port?", "Qual porta?"). */
 const OPEN_WORDS = new Set(["what", "which", "where", "when", "why", "how", "who", "whom", "whose", "qual", "quais", "quando", "onde", "porque", "como", "quem", "quanto", "quantos", "quantas", "que"]);
 
+/** The question's last sentence, normalized, without a leading "So,", "And", "OK," or "Then" ("So, which one?"). */
+function lastSentence(q: string): string {
+  return normalize(q.split(/(?<=[.!?])\s+/).filter(Boolean).at(-1) ?? "").replace(/^(so|and|ok|okay|then) /, "");
+}
+
 /** The question's last sentence starts like a yes/no question: not "what…", "which…", nor an either/or. */
 export function yesNo(q: string): boolean {
   if (offersAChoice(q)) return false;
-  const sentence = q.split(/(?<=[.!?])\s+/).filter(Boolean).at(-1) ?? "";
-  const first = normalize(sentence).split(" ")[0] ?? "";
-  return !!first && !OPEN_WORDS.has(first) && !normalize(sentence).startsWith("o que") && !normalize(sentence).startsWith("por que");
+  const n = lastSentence(q);
+  const first = n.split(" ")[0] ?? "";
+  return !!first && !OPEN_WORDS.has(first) && !n.startsWith("o que") && !n.startsWith("por que");
 }
 
-/** The question asks you to pick one: an either/or, or its last sentence starts with "which" ("qual") or says
- * "prefer" ("Which do you prefer?", "Qual preferes?"). */
+/** The question asks you to pick one of the listed options: its last sentence starts with "which" ("qual") or says
+ * "prefer" ("Which do you prefer?", "Qual preferes?"). An either/or names its own options, so it doesn't. */
 export function picksOne(q: string): boolean {
-  if (offersAChoice(q)) return true;
-  const n = normalize(q.split(/(?<=[.!?])\s+/).filter(Boolean).at(-1) ?? "");
-  return /^(which|qual|quais) /.test(`${n} `) || /(^| )prefer/.test(n);
+  const n = lastSentence(q);
+  return /^(which|qual|quais) /.test(`${n} `) || /(^| )prefer(s|es|e)?( |$)/.test(n);
 }
 
 type Msg = { id: number; role: string; kind: string; content: string; meta?: Record<string, any> | null };

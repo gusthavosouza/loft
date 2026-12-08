@@ -76,22 +76,23 @@ public enum ChatReplies {
     /// The question's last sentence starts like a yes/no question: not "what…", "which…", nor an either/or.
     public static func asksYesOrNo(_ q: String) -> Bool {
         if offersAChoice(q) { return false }
-        let n = VoiceText.normalize(lastSentence(q))
+        let n = lastSentence(q)
         guard let first = n.split(separator: " ").first.map(String.init) else { return false }
         return !openWords.contains(first) && !n.hasPrefix("o que") && !n.hasPrefix("por que")
     }
 
-    /// The question asks you to pick one: an either/or, or its last sentence starts with "which" ("qual") or says
-    /// "prefer" ("Which do you prefer?", "Qual preferes?").
+    /// The question asks you to pick one of the listed options: its last sentence starts with "which" ("qual") or says
+    /// "prefer" ("Which do you prefer?", "Qual preferes?"). An either/or names its own options, so it doesn't.
     public static func picksOne(_ q: String) -> Bool {
-        if offersAChoice(q) { return true }
-        let n = VoiceText.normalize(lastSentence(q))
+        let n = lastSentence(q)
         let first = n.split(separator: " ").first.map(String.init) ?? ""
-        return ["which", "qual", "quais"].contains(first) || n.range(of: #"(^| )prefer"#, options: .regularExpression) != nil
+        return ["which", "qual", "quais"].contains(first) || n.range(of: #"(^| )prefer(s|es|e)?( |$)"#, options: .regularExpression) != nil
     }
 
+    /// The question's last sentence, normalized, without a leading "So,", "And", "OK," or "Then" ("So, which one?").
     private static func lastSentence(_ q: String) -> String {
-        q.replacingOccurrences(of: #"([.!?])\s+"#, with: "$1\n", options: .regularExpression).split(separator: "\n").last.map(String.init) ?? ""
+        let s = q.replacingOccurrences(of: #"([.!?])\s+"#, with: "$1\n", options: .regularExpression).split(separator: "\n").last.map(String.init) ?? ""
+        return VoiceText.normalize(s).replacingOccurrences(of: #"^(so|and|ok|okay|then) "#, with: "", options: .regularExpression)
     }
 
     /// The options the agent listed right before a question that picks one ("Which do you prefer?", "Merge now or
