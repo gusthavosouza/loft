@@ -199,6 +199,7 @@ export function kindTag(type: string): KindTag {
     case "mac_access":
       return { label: "Permission", tone: "warn" };
     case "pr_workflows":
+    case "push_workflows":
     case "actions_quota":
       return { label: "CI warning", tone: "warn" };
     case "pr_review":

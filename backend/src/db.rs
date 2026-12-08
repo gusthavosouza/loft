@@ -1187,6 +1187,15 @@ CREATE TABLE IF NOT EXISTS actions_months (
     data TEXT NOT NULL,
     PRIMARY KEY(repo, month)
 );
+-- Pushes agents made from their clones, read from the clones' reflogs, and whether each changed GitHub Actions
+-- workflows (workflow_pushes.rs), as JSON. Kept so a warning survives a restart until the user dismisses it.
+CREATE TABLE IF NOT EXISTS workflow_pushes (
+    repo TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY(repo, sha)
+);
 -- Each GitHub owner's Actions quota and warnings (actions.rs), as JSON.
 CREATE TABLE IF NOT EXISTS actions_owners (
     owner TEXT PRIMARY KEY,
@@ -2504,6 +2513,35 @@ impl Db {
             "INSERT OR REPLACE INTO project_settings (project, key, value, changed_by, changed_by_name, changed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![project.trim(), key, serde_json::to_string(&s.value)?, s.changed_by, s.changed_by_name, s.changed_at],
         )?;
+        Ok(())
+    }
+
+    // ---- Pushes that change workflows ------------------------------
+
+    /// Whether push `sha` to `repo` was checked already.
+    pub fn has_workflow_push(&self, repo: &str, sha: &str) -> Result<bool> {
+        let c = self.0.lock().unwrap();
+        Ok(c.query_row("SELECT 1 FROM workflow_pushes WHERE repo = ?1 AND sha = ?2", params![repo, sha], |_| Ok(())).optional()?.is_some())
+    }
+
+    /// Every checked push: (repo, sha, data as JSON), oldest first.
+    pub fn workflow_pushes(&self) -> Result<Vec<(String, String, String)>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT repo, sha, data FROM workflow_pushes ORDER BY at, repo, sha")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn save_workflow_push(&self, repo: &str, sha: &str, at: &str, data: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("INSERT OR REPLACE INTO workflow_pushes (repo, sha, at, data) VALUES (?1, ?2, ?3, ?4)", params![repo, sha, at, data])?;
+        Ok(())
+    }
+
+    /// Forgets the pushes made before `at` that changed no workflow.
+    pub fn forget_plain_pushes(&self, at: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("DELETE FROM workflow_pushes WHERE at < ?1 AND json_extract(data, '$.key') = ''", [at])?;
         Ok(())
     }
 

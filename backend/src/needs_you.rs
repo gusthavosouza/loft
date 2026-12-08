@@ -960,8 +960,24 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
     // Open PRs that changed a GitHub Actions workflow or action: pushed to a branch of the repo, it runs with the repo's
     // secrets, so the user checks it (#701). One item per PR and change: a later revert doesn't hide it, and a dismissed
     // one comes back when the workflows change again.
-    for p in prs.iter().filter(|p| p.state == "open" && !p.gone && p.changes_workflows == Some(true)) {
+    let pushed = crate::workflow_pushes::flagged(state);
+    // A push's commit and Actions run (#708): read from the pushes Loft checked, since the PR's files only show its
+    // current head.
+    let commit_and_run = |repo: &str, f: &crate::workflow_pushes::Flagged| {
+        let run = if f.checked.run_url.is_empty() {
+            json!({ "label": "Actions runs", "url": format!("https://github.com/{repo}/actions?query={}", urlencode(&format!("branch:{}", f.checked.branch))) })
+        } else {
+            json!({ "label": "Actions run", "url": f.checked.run_url })
+        };
+        [json!({ "label": "Commit", "url": format!("https://github.com/{repo}/commit/{}", f.sha) }), run]
+    };
+    let open_prs: Vec<_> = prs.iter().filter(|p| p.state == "open" && !p.gone && p.changes_workflows == Some(true)).collect();
+    for p in &open_prs {
         let id = format!("pr_workflows:{}:{}", p.id, p.workflows_key);
+        let mut links = vec![json!({ "label": "Pull request", "url": p.url })];
+        if let Some(f) = pushed.iter().find(|f| f.repo.eq_ignore_ascii_case(&p.slug) && f.checked.key == p.workflows_key) {
+            links.extend(commit_and_run(&p.slug, f));
+        }
         items.push(Item {
             kind: "pr_workflows",
             urgency: 2,
@@ -971,10 +987,36 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
             agent: name(&p.agent_id),
             task_id: None,
             created_at: p.created_at.clone(),
-            links: vec![json!({ "label": "Pull request", "url": p.url })],
+            links,
             actions: vec![json!({ "kind": "open", "label": "See changed files", "target": { "url": format!("{}/files", p.url) } }), dismiss(&id)],
             push: ("A PR changes workflows".to_string(), format!("{}#{}: {}", p.slug, p.number, p.title)),
             project: Some(p.slug.rsplit('/').next().unwrap_or(&p.slug).to_string()),
+            pr: None,
+            loftflow: None,
+            command: None,
+            tool: None,
+            id,
+        });
+    }
+    // Pushes by agents that changed a workflow or action, on a branch with no PR or on a head since replaced (#708):
+    // one item per repo and change, unless an open PR's item already shows that change.
+    for f in pushed.iter().filter(|f| !open_prs.iter().any(|p| p.slug.eq_ignore_ascii_case(&f.repo) && p.workflows_key == f.checked.key)) {
+        let id = format!("push_workflows:{}:{}", f.repo, f.checked.key);
+        let changed = f.checked.files.join(", ");
+        let commit = format!("https://github.com/{}/commit/{}", f.repo, f.sha);
+        items.push(Item {
+            kind: "push_workflows",
+            urgency: 2,
+            title: text(&format!("{}: {}", f.repo, f.checked.branch), MAX_TITLE),
+            reason: text(&format!("A push changed {changed}: it may already have run with the repo's secrets."), MAX_REASON),
+            text: text("A workflow or action changed on a branch of the repo runs with the repo's secrets as soon as it's pushed, with or without a PR. Read the commit and its Actions run on GitHub; if it shouldn't run, cancel the runs and fix the branch.", MAX_TEXT),
+            agent: None,
+            task_id: None,
+            created_at: f.checked.at.clone(),
+            links: commit_and_run(&f.repo, f).to_vec(),
+            actions: vec![json!({ "kind": "open", "label": "See the commit", "target": { "url": commit } }), dismiss(&id)],
+            push: ("A push changes workflows".to_string(), format!("{}: {}", f.repo, f.checked.branch)),
+            project: Some(f.repo.rsplit('/').next().unwrap_or(&f.repo).to_string()),
             pr: None,
             loftflow: None,
             command: None,
@@ -1371,7 +1413,7 @@ pub(crate) fn to_push(i: &Item) -> PushItem {
         // Actions quota running out stops its Deliveries' CI, so it goes with "delivery_stalled", like a PR changing workflows.
         kind: match i.kind {
             "mac_access" => "stuck",
-            "actions_quota" | "pr_workflows" => "delivery_stalled",
+            "actions_quota" | "pr_workflows" | "push_workflows" => "delivery_stalled",
             k => k,
         },
         urgency: i.urgency,

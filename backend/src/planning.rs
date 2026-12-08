@@ -6262,6 +6262,17 @@ pub(crate) mod tests {
         assert!(!posts(&fake, slug, "issues/500/comments").iter().any(|c| c["body"].as_str().unwrap().contains("Code reviewer")), "nothing is posted");
         assert_eq!(st.db.get_delivery(slug, 40).unwrap().unwrap().state, "final_review");
 
+        // #1058: a Code reviewer of another project folder with the same GitHub origin finds the Delivery too, but
+        // isn't on its team: refused, with nothing posted.
+        planner_on(&st, "cr-flow-copy", Some(&format!("git@github.com:{slug}.git")));
+        let outside = busy(&st, "Outside reviewer", "cr-flow-copy", "code_reviewer");
+        for verdict in ["pass", "changes"] {
+            let err = tool(&st, &outside, "review_ticket", json!({ "number": 500, "verdict": verdict, "notes": "x" })).await.unwrap_err();
+            assert_eq!(err, "#500 is reviewed by the Code reviewer agents of the project cr-flow, and you aren't one: nothing was posted.");
+        }
+        assert!(!posts(&fake, slug, "issues/500/comments").iter().any(|c| c["body"].as_str().unwrap().contains("Code reviewer")), "nothing is posted");
+        assert_eq!(st.db.get_delivery(slug, 40).unwrap().unwrap().state, "final_review");
+
         // Any finding is changes: back to the Dev, round 1 of 3, and the PR stays a draft.
         let before = woken(&st, &dev).len();
         let out = tool(&st, cr, "review_ticket", json!({ "number": 500, "verdict": "changes", "notes": "store.rs:12 drops the error. split.rs:1 is long." })).await.unwrap();
@@ -6964,6 +6975,36 @@ pub(crate) mod tests {
         assert!(fake.seen("/").is_empty(), "no GitHub at all");
     }
 
+    /// #1041: in a plan kept in Loft, the ticket handed to a Dev is in progress with that Dev on its Loft issue (as
+    /// a GitHub ticket is labelled `in-progress`), moves with a reassign, and is done once it closes.
+    #[tokio::test]
+    async fn a_plan_kept_in_loft_puts_the_ticket_being_built_in_progress_with_its_dev() {
+        let st = state();
+        let _fake = own_fake(&st);
+        let project = "local-in-progress";
+        let (a, m, team, _dir) = local_plan(&st, project, &["lead", "dev", "dev", "qa"]).await;
+        let (lead, first, second, qa) = (&team[0], &team[1], &team[2], &team[3]);
+        press(&st, &a, &m).await.unwrap();
+        let (store, api) = (loft_ticket(&st, project, "Store"), loft_ticket(&st, project, "API"));
+        let of = |id: &str| st.db.get_task(id).unwrap().unwrap();
+        let shown = |id: &str| (of(id).status, of(id).agent_id);
+        let before = shown(&api.id);
+        assert_ne!(before.0, "in_progress");
+
+        tool(&st, lead, "assign_ticket", json!({ "ticket": store.id, "dev": first.id })).await.unwrap();
+        assert_eq!(shown(&store.id), ("in_progress".to_string(), Some(first.id.clone())));
+        assert!(of(&store.id).started_at.is_some());
+        assert_eq!(shown(&api.id), before, "the next ticket isn't touched");
+
+        tool(&st, lead, "assign_ticket", json!({ "ticket": store.id, "dev": second.id, "reassign": true })).await.unwrap();
+        assert_eq!(shown(&store.id), ("in_progress".to_string(), Some(second.id.clone())), "it moves with the reassign");
+
+        tool(&st, second, "submit_ticket", json!({ "number": store.id, "commits": ["abc1234def"] })).await.unwrap();
+        assert_eq!(of(&store.id).status, "in_progress", "in review, it's still being worked on");
+        tool(&st, qa, "review_ticket", json!({ "number": store.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert_eq!(of(&store.id).status, "done");
+    }
+
     /// #430 review: in a plan kept in Loft, a message naming the waiting ticket by its Loft issue id ends the
     /// wait; one naming another ticket doesn't.
     #[tokio::test]
@@ -7229,7 +7270,7 @@ pub(crate) mod tests {
         tool(&st, qa, "review_ticket", json!({ "number": t.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
         let out = tool(&st, sec, "review_ticket", json!({ "number": t.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
         assert!(out.ends_with("\n\"Dark mode\" passed its reviews. The ticket branch `ticket/1-dark-mode` is ready to merge into `main`: the user is offered Merge."), "{out}");
-        assert_eq!(st.db.get_task(&t.id).unwrap().unwrap().status, "ready", "not done before it's merged");
+        assert_eq!(st.db.get_task(&t.id).unwrap().unwrap().status, "in_progress", "not done before it's merged");
 
         let d = crate::delivery::local_of(&st, project, &t.id).unwrap();
         let clone = dev_builds(&st, &d, &dir, "dark.css", "body { background: black }\n");

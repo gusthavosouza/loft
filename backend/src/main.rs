@@ -75,6 +75,7 @@ mod uploads;
 mod voice;
 mod whisper;
 mod workflows;
+mod workflow_pushes;
 mod usage;
 
 use std::path::PathBuf;
