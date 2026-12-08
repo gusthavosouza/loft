@@ -78,6 +78,13 @@ public struct NeedsYouItem: Codable, Hashable, Identifiable {
         permissions.contains { "permission:\($0.id)" == id && $0.isQuestions }
     }
 
+    /// A permission's reason, shown above its command where a row shows the command in its place (the Mac list): what
+    /// Loft says it asks, and for a probe or watch that Allow remembers it. Nil when there's no command, or none to say.
+    public func reasonAboveText(_ permissions: [PermissionRequest]) -> String? {
+        guard type == "permission", !text.isEmpty, !reason.isEmpty, !asksQuestions(permissions) else { return nil }
+        return reason
+    }
+
     /// The command a permission asks to run, as `$ command`, shown whole so you see what Allow once runs: the item's
     /// own field, or for a probe on an older server, the pending request's input.
     public func shownCommand(_ permissions: [PermissionRequest]) -> String? {

@@ -237,7 +237,8 @@ async fn approve(state: &AppState, me: &Agent, command: &str, what: &str, said: 
         return Ok(());
     }
     let input = json!({ "command": command, "description": what });
-    let reason = format!("{0} wants Loft to run this command in its workspace, as its {what}. If you allow it, Loft won't ask again when {0} uses this exact command; you can remove it in its Autonomy tab.", me.name);
+    // What Allow remembers goes first: it's what the button does, and the start of a long reason is what shows.
+    let reason = format!("Allow remembers this exact command for {0}; remove it in its Autonomy tab. {0} wants Loft to run this command in its workspace, as its {what}.", me.name);
     let d = agents::ask_permission_for(state, &me.id, "prompt", PROBE_TOOL, input, &reason, said, String::new(), ASK_TIMEOUT).await;
     if d.allow {
         if let Ok(Some(a)) = state.db.update_agent(&me.id, |a| {
@@ -1153,8 +1154,8 @@ mod tests {
         let (r, asked) = call(&st, &a.id, "schedule_wake", json!({ "in_minutes": 30, "reason": "CI", "watch": "touch again" }), answering(&st, Some("allow_once"))).await;
         r.unwrap();
         assert_eq!(asked.len(), 1);
-        // The card says so, in words true before the user answers and after a denial or expiry.
-        assert!(asked[0].reason.ends_with(". If you allow it, Loft won't ask again when Beater uses this exact command; you can remove it in its Autonomy tab."), "{}", asked[0].reason);
+        // The card says so first, in words true before the user answers and after a denial or expiry.
+        assert!(asked[0].reason.starts_with("Allow remembers this exact command for Beater; remove it in its Autonomy tab. Beater wants Loft to run"), "{}", asked[0].reason);
         assert_eq!(remembered(&st, &a.id), vec!["touch again"]);
         // The same watch again, then as a probe: no card, and it runs.
         std::fs::remove_file(ws.join("again")).unwrap();
@@ -1244,7 +1245,8 @@ mod tests {
         assert_eq!(name.chars().count(), 30);
         let a = crate::tasks::tests::agent(&st, name);
         st.db.update_agent(&a.id, |a| a.interval_minutes = 30).unwrap();
-        // What Needs you shows of each card while it asks: the whole sentence (it once kept 160 characters).
+        // What Needs you shows of each card while it asks: the whole reason, and within its first 160 characters (all
+        // it once kept), what Allow remembers.
         let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let (st2, seen) = (st.clone(), shown.clone());
         let look = move |p: &crate::db::PermissionRequest| {
@@ -1258,7 +1260,9 @@ mod tests {
         let shown = shown.lock().unwrap();
         assert_eq!(shown.len(), 2);
         for r in shown.iter() {
-            assert!(r.contains(&format!("If you allow it, Loft won't ask again when {name} uses this exact command; you can remove it in its Autonomy tab.\n“")), "{r}");
+            let start = format!("Allow remembers this exact command for {name}; remove it in its Autonomy tab.");
+            assert!(start.chars().count() < 160 && r.starts_with(&start), "{r}");
+            assert!(r.ends_with(".\n“x”") || r.ends_with(".\n“P: x”"), "the agent's words, whole: {r}");
         }
     }
 

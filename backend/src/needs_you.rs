@@ -1831,7 +1831,7 @@ mod tests {
         assert_eq!(labels("p"), ["Allow", "Deny", "Open chat"]);
         assert_eq!(labels("b")[0], "Allow once");
         // Its whole sentence and the agent's words fit on the card.
-        let sentence = "Loft Lead wants Loft to run this command in its workspace, as its watch, every 5 min until its wake. If you allow it, Loft won't ask again when Loft Lead uses this exact command; you can remove it in its Autonomy tab.";
+        let sentence = "Allow remembers this exact command for Loft Lead; remove it in its Autonomy tab. Loft Lead wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.";
         st.db.save_permission(&PermissionRequest { reason: sentence.into(), said: "Look at CI on #1003 and fix it if it fails".into(), ..st.db.get_permission("p").unwrap().unwrap() }).unwrap();
         let item = collect(&st).unwrap().into_iter().find(|i| i.id == "permission:p").unwrap();
         assert_eq!(item.reason, format!("{sentence}\n“Look at CI on #1003 and fix it if it fails”"));
