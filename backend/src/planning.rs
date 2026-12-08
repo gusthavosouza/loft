@@ -7083,6 +7083,11 @@ pub(crate) mod tests {
         let err = tool(&st, cr, "review_ticket", json!({ "number": spec.id, "verdict": "pass", "notes": "Clean.", "tech_debt": debt })).await.unwrap_err();
         assert!(err.starts_with("tech_debt is gone"), "{err}");
         assert!(!st.db.list_tasks().unwrap().iter().any(|t| t.labels == ["tech-debt"]), "no tech-debt issue is filed");
+        // #1063: a Code reviewer of another project is refused; the plan's own one passes it.
+        let outside = busy(&st, "Outside reviewer", "elsewhere", "code_reviewer");
+        let err = tool(&st, &outside, "review_ticket", json!({ "number": spec.id, "verdict": "pass", "notes": "x" })).await.unwrap_err();
+        assert!(err.starts_with(&format!("Loft issue {} isn't a ticket of a Delivery in project elsewhere", spec.id)), "{err}");
+        assert!(!notes_on(&st, &spec.id).iter().any(|n| n.contains("Outside reviewer")), "nothing is noted");
         let out = tool(&st, cr, "review_ticket", json!({ "number": spec.id, "verdict": "pass", "notes": "Clean." })).await.unwrap();
         assert!(out.ends_with("The spec branch `spec/1-offline-mode` is ready to merge into `main`: the user is offered Merge."), "{out}");
         assert!(notes_on(&st, &spec.id).iter().any(|n| n.starts_with("**Code reviewer** (code_reviewer agent) passed the spec branch.")));
