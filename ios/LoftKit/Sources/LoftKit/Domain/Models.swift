@@ -267,6 +267,10 @@ public struct PermissionRequest: Codable, Identifiable, Hashable {
         toolName != "Checkout" && toolName != "Probe" && (toolName != "Kill" || !(rule ?? "").isEmpty)
     }
 
+    /// A new heartbeat probe or watch command: allowing it is remembered for the agent, so its button says Allow, not
+    /// Allow once (and it's no saved rule, so not Always allow either).
+    public var remembersAllow: Bool { toolName == "Probe" && source == "prompt" }
+
     /// A new heartbeat probe or watch command, shown in full as `$ command` so you see exactly what will run; nil for
     /// anything else.
     public var probeCommand: String? {

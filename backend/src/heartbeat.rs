@@ -237,7 +237,7 @@ async fn approve(state: &AppState, me: &Agent, command: &str, what: &str, said: 
         return Ok(());
     }
     let input = json!({ "command": command, "description": what });
-    let reason = format!("{} wants Loft to run this command in its workspace, as its {what}. If you allow it, this exact command won't ask again for {}; you can remove it in its Autonomy tab.", me.name, me.name);
+    let reason = format!("{} wants Loft to run this command in its workspace, as its {what}. If you allow it, Loft won't ask again when {} uses this exact command; you can remove it in its Autonomy tab.", me.name, me.name);
     let d = agents::ask_permission_for(state, &me.id, "prompt", PROBE_TOOL, input, &reason, said, String::new(), ASK_TIMEOUT).await;
     if d.allow {
         if let Ok(Some(a)) = state.db.update_agent(&me.id, |a| {
@@ -1144,7 +1144,7 @@ mod tests {
         r.unwrap();
         assert_eq!(asked.len(), 1);
         // The card says so, in words true before the user answers and after a denial or expiry.
-        assert!(asked[0].reason.ends_with(". If you allow it, this exact command won't ask again for Beater; you can remove it in its Autonomy tab."), "{}", asked[0].reason);
+        assert!(asked[0].reason.ends_with(". If you allow it, Loft won't ask again when Beater uses this exact command; you can remove it in its Autonomy tab."), "{}", asked[0].reason);
         assert_eq!(remembered(&st, &a.id), vec!["touch again"]);
         // The same watch again, then as a probe: no card, and it runs.
         std::fs::remove_file(ws.join("again")).unwrap();

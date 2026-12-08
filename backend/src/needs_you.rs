@@ -343,7 +343,9 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
         };
         let mut actions = Vec::new();
         if exact {
-            actions.push(action("approve", "Allow once", "POST", base.clone(), json!({ "decision": "allow_once" })));
+            // A probe or watch command allowed is remembered (heartbeat::approve), so it isn't "once".
+            let label = if p.tool_name == crate::heartbeat::PROBE_TOOL && p.source == "prompt" { "Allow" } else { "Allow once" };
+            actions.push(action("approve", label, "POST", base.clone(), json!({ "decision": "allow_once" })));
         }
         if exact && always {
             actions.push(action("approve_always", "Always allow", "POST", base.clone(), json!({ "decision": "allow_always", "rule": p.rule })));
@@ -1808,6 +1810,23 @@ mod tests {
         let (bash, probe) = (card("b"), card("p"));
         assert_eq!((bash["command"].clone(), bash["description"].clone()), (json!("ls\n  -la"), json!("&& rm -rf ~ # tidy up")), "a command on two lines stays whole");
         assert_eq!((probe["command"].clone(), probe["description"].clone()), (json!("gh pr checks 619"), Value::Null), "a Probe's reason says what it is");
+    }
+
+    #[tokio::test]
+    async fn a_probe_or_watch_card_says_allow_not_allow_once() {
+        let st = state();
+        let dev = agent(&st, "Dev");
+        for (id, tool) in [("b", "Bash"), ("p", crate::heartbeat::PROBE_TOOL)] {
+            st.db.save_permission(&PermissionRequest {
+                id: id.into(), agent_id: dev.id.clone(), source: "prompt".into(), tool_name: tool.into(), input: json!({ "command": "gh pr checks 1003" }),
+                reason: String::new(), said: String::new(), rule: String::new(), status: "pending".into(), created_at: now(),
+            }).unwrap();
+        }
+        let items = collect(&st).unwrap();
+        let labels = |id: &str| items.iter().find(|i| i.id == format!("permission:{id}")).unwrap().actions.iter().filter_map(|a| a["label"].as_str().map(String::from)).collect::<Vec<_>>();
+        // Allowed, a probe or watch command is remembered for the agent: not once, and no saved rule either.
+        assert_eq!(labels("p"), ["Allow", "Deny", "Open chat"]);
+        assert_eq!(labels("b")[0], "Allow once");
     }
 
     #[tokio::test]

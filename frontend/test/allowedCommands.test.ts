@@ -27,10 +27,12 @@ function render(commands?: string[]) {
   return { div, unmount: () => act(() => root.unmount()) };
 }
 
-test("with none allowed, it says where they'll show", () => {
-  const { div, unmount } = render();
-  assert.match(div.textContent!, /None yet/);
-  unmount();
+test("with none allowed, the section isn't there", () => {
+  for (const commands of [undefined, []]) {
+    const { div, unmount } = render(commands);
+    assert.equal(div.innerHTML, "");
+    unmount();
+  }
 });
 
 test("each allowed command is listed, and removing one sends that exact command", async () => {

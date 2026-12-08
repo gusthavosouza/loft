@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approvalNote, canAlwaysAllow } from "../src/lib/permission.ts";
+import { approvalNote, canAlwaysAllow, remembersAllow } from "../src/lib/permission.ts";
 
 test("a Kill offers Always allow only when Loft made a rule", () => {
   assert.equal(canAlwaysAllow({ tool_name: "Kill", rule: "Kill(/d/*/App)" }), true);
@@ -29,4 +29,10 @@ test("a probe or watch says when it waits for the user or wasn't approved", () =
   assert.equal(approvalNote({ enabled: false, approved: true }), null, "turned off by the user: just off");
   assert.equal(approvalNote({ enabled: true, approved: true }), null);
   assert.equal(approvalNote({ enabled: true }), null, "a backend without approvals");
+});
+
+test("only a probe or watch the agent asked for is remembered once allowed", () => {
+  assert.equal(remembersAllow({ tool_name: "Probe", source: "prompt" }), true);
+  assert.equal(remembersAllow({ tool_name: "Probe", source: "request" }), false);
+  assert.equal(remembersAllow({ tool_name: "Bash", source: "prompt" }), false);
 });

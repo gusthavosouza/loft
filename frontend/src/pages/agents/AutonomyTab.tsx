@@ -293,33 +293,29 @@ export function AllowedCommands({ agent }: { agent: Agent }) {
   const commands = agent.heartbeat?.approved_commands ?? [];
   const removing = useAction();
   const [which, setWhich] = useState<string | null>(null);
+  // Only once there's one: the card that asks points here.
+  if (commands.length === 0) return null;
   return (
     <Section title="Allowed commands" icon={<ShieldCheck className="size-3.5" />} hint={`Probe and watch commands you allowed for ${agent.name}. The exact same command runs again without asking; remove one and it asks next time.`}>
       <ErrorLine error={removing.error} />
-      {commands.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-[12px] leading-snug text-fg-3">
-          None yet. A command you allow for a probe or watch is listed here.
-        </div>
-      ) : (
-        <ul className="space-y-1.5">
-          {commands.map((c) => (
-            // 38px tall with a 6px gap: the remove buttons' 44px hit areas don't reach into each other.
-            <li key={c} className="flex min-h-[38px] items-center gap-2 rounded-xl border border-line bg-ink-850/60 py-1.5 pl-3 pr-2">
-              <code className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-[18px] text-fg-2">$ {c}</code>
-              <ActionButton
-                variant="bare"
-                className="hit-44 shrink-0 text-fg-3 hover:text-bad"
-                icon={<Trash2 className="size-3.5" />}
-                pending={removing.busy && which === c}
-                disabled={removing.busy}
-                aria-label={`Remove allowed command: ${c}`}
-                title="Remove: it asks again next time"
-                onClick={() => { setWhich(c); removing.run(() => api.forgetCommand(agent.id, c)); }}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
+      <ul className="space-y-1.5">
+        {commands.map((c) => (
+          // 38px tall with a 6px gap: the remove buttons' 44px hit areas don't reach into each other.
+          <li key={c} className="flex min-h-[38px] items-center gap-2 rounded-xl border border-line bg-ink-850/60 py-1.5 pl-3 pr-2">
+            <code className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-[18px] text-fg-2">$ {c}</code>
+            <ActionButton
+              variant="bare"
+              className="hit-44 shrink-0 text-fg-3 hover:text-bad"
+              icon={<Trash2 className="size-3.5" />}
+              pending={removing.busy && which === c}
+              disabled={removing.busy}
+              aria-label={`Remove allowed command: ${c}`}
+              title="Remove: it asks again next time"
+              onClick={() => { setWhich(c); removing.run(() => api.forgetCommand(agent.id, c)); }}
+            />
+          </li>
+        ))}
+      </ul>
     </Section>
   );
 }

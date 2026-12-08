@@ -13,6 +13,15 @@ final class PermissionRequestTests: XCTestCase {
         XCTAssertTrue(request("Bash", ["command": "gh pr checks 619"], rule: "Bash(gh *)").canAlwaysAllow)
     }
 
+    /// An allowed probe or watch command is remembered for the agent (#1003), so its button says Allow, not Allow once.
+    func testOnlyAProbeTheAgentAskedForRemembersItsAllow() {
+        XCTAssertTrue(request("Probe", ["command": "gh pr checks 1003"]).remembersAllow)
+        XCTAssertFalse(request("Bash", ["command": "gh pr checks 1003"]).remembersAllow)
+        var asked = request("Probe", ["command": "gh pr checks 1003"])
+        asked.source = "request"
+        XCTAssertFalse(asked.remembersAllow)
+    }
+
     /// `said` holds the agent's own words under Loft's sentence (#629); an older server sends none.
     func testSaidDecodesWhenPresentAndIsNilWhenMissing() throws {
         let base = #""id":"p","agent_id":"a","source":"prompt","tool_name":"mcp__loft__set_group","reason":"Dev wants to put Dev in the group ios.","rule":"","status":"pending","created_at":"2026-12-07T20:00:00Z""#

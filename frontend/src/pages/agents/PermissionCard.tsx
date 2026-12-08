@@ -1,4 +1,4 @@
-import { canAlwaysAllow } from "../../lib/permission";
+import { canAlwaysAllow, remembersAllow } from "../../lib/permission";
 import { useState } from "react";
 import { Check, CheckCheck, MessageCircleQuestion, ShieldAlert, ShieldCheck, ShieldX, X } from "lucide-react";
 import { api, type PermissionRequest } from "../../lib/api";
@@ -160,7 +160,8 @@ function ToolCard({ req, compact }: { req: PermissionRequest; compact: boolean }
   };
   const pendingOn = (d: Decision) => decide.busy && choice === d;
 
-  const res = RESOLVED[req.status];
+  // An allowed probe or watch command is remembered: "Allowed", not "Allowed once".
+  const res = req.status === "allowed_once" && remembersAllow(req) ? { ...RESOLVED.allowed_once, label: "Allowed" } : RESOLVED[req.status];
   return (
     <div
       id={`perm-${req.id}`}
@@ -198,7 +199,7 @@ function ToolCard({ req, compact }: { req: PermissionRequest; compact: boolean }
           <div className="flex flex-wrap gap-2">
             {req.source === "prompt" && (
               <ActionButton variant="secondary" icon={<Check className="size-3.5" />} pending={pendingOn("allow_once")} pendingLabel="Allowing…" disabled={decide.busy} onClick={() => act("allow_once")}>
-                Allow once
+                {remembersAllow(req) ? "Allow" : "Allow once"}
               </ActionButton>
             )}
             {!noRule && (
