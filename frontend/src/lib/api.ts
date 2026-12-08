@@ -656,6 +656,8 @@ export type UpdateStatus = {
   /** The branch Loft follows: Update from in Settings, else the checkout's; null when detached (older servers omit it). */
   branch?: string | null;
   latest: string | null;
+  /** For "available": the full sha of `latest`, which the Update click sends (older servers omit it). */
+  latest_sha?: string | null;
   /** For "available": the subject line of the commit it offers (older servers omit it). */
   subject?: string | null;
   running_agents: number;

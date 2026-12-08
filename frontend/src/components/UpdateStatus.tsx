@@ -84,13 +84,15 @@ export function UpdateToButton({ s }: { s: Status }) {
   const ask = useAction();
   const [sent, setSent] = useState<string | null>(null);
   const sha = s.latest ?? "";
+  // The server installs only the exact commit it offers: the full sha, never a 7-character prefix.
+  const full = s.latest_sha ?? sha;
   const update = () => ask.run(async () => {
-    await api.installUpdate(sha);
-    setSent(sha);
+    await api.installUpdate(full);
+    setSent(full);
   });
   return (
     <>
-      <ActionButton type="button" variant="link" pending={ask.busy || sent === sha} pendingLabel="Updating…" onClick={update}>
+      <ActionButton type="button" variant="link" title={full} pending={ask.busy || sent === full} pendingLabel="Updating…" onClick={update}>
         Update to {sha}
       </ActionButton>
       <ErrorLine error={ask.error && `Couldn't update: ${ask.error}`} className="text-[11px]" />

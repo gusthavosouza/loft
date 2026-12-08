@@ -161,17 +161,22 @@ pub async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>
     // A new branch to update from is refused before it's saved when the checkout can't switch to it (the updater
     // checks again before switching).
     s.update_from = s.update_from.trim().to_string();
-    if !s.update_from.is_empty() && s.update_from != state.settings.get().update_from {
-        // Choosing the branch is the click for the commit it's at now: that one installs, a newer one asks.
-        let tip = crate::updater::can_switch(&state.cfg.root, &s.update_from).await.map_err(bad)?;
-        crate::updater::approve(&state, &tip);
-    }
+    // Choosing the branch is the click for the commit it's at now: that one installs, a newer one asks. Approved
+    // only once the setting is saved.
+    let tip = if !s.update_from.is_empty() && s.update_from != state.settings.get().update_from {
+        Some(crate::updater::can_switch(&state.cfg.root, &s.update_from).await.map_err(bad)?)
+    } else {
+        None
+    };
     let wake_updater = s.update_from != state.settings.get().update_from;
     s.github_token = match token {
         Some(Value::String(t)) => t.trim().to_string(),
         _ => state.settings.get().github_token,
     };
     state.settings.save(s).map_err(|e| bad(e.to_string()))?;
+    if let Some(tip) = tip {
+        crate::updater::approve(&state, &tip);
+    }
     if wake_updater {
         crate::updater::wake();
     }

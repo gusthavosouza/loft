@@ -60,6 +60,8 @@ pub struct UpdateStatus {
     pub branch: Option<String>,
     /// Short sha of the upstream commit, when it is ahead.
     pub latest: Option<String>,
+    /// For "available": its full sha, which the Update click sends back.
+    pub latest_sha: Option<String>,
     /// For "available": the subject line of the commit it offers.
     pub subject: Option<String>,
     pub running_agents: usize,
@@ -293,12 +295,13 @@ async fn default_branch(root: &Path) -> String {
     main.ok().and_then(|m| m.strip_prefix("origin/").map(String::from)).unwrap_or_else(|| "main".into())
 }
 
-/// Whether the commit a check found waits for the user's click: it does on a branch other than origin's default (Update
-/// from set to one), whose code wasn't reviewed for it. Returns the commit's subject line, for Settings; `None` when
-/// the update installs by itself (on the default branch, or with Update from empty).
-async fn asks(root: &Path, from: &str, result: &Result<Option<String>, String>) -> Option<String> {
+/// Whether the commit a check found on `branch` (the one Loft follows) waits for the user's click: it does on a branch
+/// other than origin's default, whose code wasn't reviewed for it, also when Update from is empty and the checkout
+/// stays on such a branch. Returns the commit's subject line, for Settings; `None` when the update installs by itself
+/// (on the default branch, or detached, which can't update).
+async fn asks(root: &Path, branch: &str, result: &Result<Option<String>, String>) -> Option<String> {
     let Ok(Some(up)) = result else { return None };
-    if from.is_empty() || from == default_branch(root).await {
+    if branch.is_empty() || branch == default_branch(root).await {
         return None;
     }
     Some(run(root, "git", &["log", "-1", "--format=%s", up]).await.unwrap_or_default())
@@ -317,13 +320,13 @@ pub fn approve(state: &AppState, sha: &str) {
     state.rt.lock().unwrap().update_click.approved = Some(sha.to_string());
 }
 
-/// The user's click on "Update to <sha>": installs the commit the status offers if `sha` (short or full) is still
+/// The user's click on "Update to <sha>": installs the commit the status offers if `sha` (its full sha) is still
 /// that one, and wakes the loop to install it. `Err` says why not, for a 409: the branch moved on, or nothing waits.
 pub fn click(state: &AppState, sha: &str) -> Result<(), String> {
     let status = state.update.lock().unwrap().clone();
     let offered = state.rt.lock().unwrap().update_click.offered.clone();
     match offered {
-        Some(full) if status.phase == Phase::Available && sha.len() >= 7 && full.starts_with(sha) => {
+        Some(full) if status.phase == Phase::Available && full == sha => {
             approve(state, &full);
             wake();
             Ok(())
@@ -765,7 +768,7 @@ pub async fn updater(state: AppState, root: PathBuf) {
             nap(CHECK_EVERY).await;
             continue;
         }
-        let ask = asks(&root, &from, &result).await;
+        let ask = asks(&root, branch.as_deref().unwrap_or_default(), &result).await;
         if let Some(up) = checked(&state, &head, branch, result, failed.as_ref(), ask) {
             if !wait_for_idle(&state, &from).await {
                 continue;
@@ -828,7 +831,7 @@ fn checked(state: &AppState, head: &str, branch: Option<String>, result: Result<
                 let subject = ask.filter(|_| state.rt.lock().unwrap().update_click.approved.as_ref() != Some(&up));
                 if let Some(subject) = subject {
                     state.rt.lock().unwrap().update_click.offered = Some(up.clone());
-                    set(state, |s| *s = UpdateStatus { phase: Phase::Available, current: short(head), branch, latest: Some(short(&up)), subject: Some(subject), ..Default::default() });
+                    set(state, |s| *s = UpdateStatus { phase: Phase::Available, current: short(head), branch, latest: Some(short(&up)), latest_sha: Some(up.clone()), subject: Some(subject), ..Default::default() });
                     return None;
                 }
                 set(state, |s| *s = UpdateStatus { phase: Phase::Waiting, current: short(head), branch, latest: Some(short(&up)), ..Default::default() });
@@ -1718,7 +1721,7 @@ mod tests {
     async fn from_in(st: &crate::state::AppState, clone: &std::path::Path, head: &str, from: &str, failed: Option<&(String, String)>) -> serde_json::Value {
         let branch = if from.is_empty() { super::on_branch(clone).await } else { Some(from.to_string()) };
         let result = super::check(clone, head, from).await;
-        let ask = super::asks(clone, from, &result).await;
+        let ask = super::asks(clone, branch.as_deref().unwrap_or_default(), &result).await;
         super::checked(st, head, branch, result, failed, ask);
         crate::api::update_status(axum::extract::State(st.clone())).await.0
     }
@@ -1827,13 +1830,18 @@ mod tests {
         let next = git(&other, &["rev-parse", "HEAD"]);
         // A push to develop waits for the user's click.
         let s = from_in(&st, &clone, &dev, "develop", None).await;
-        assert_eq!((&s["phase"], &s["latest"], &s["subject"]), (&"available".into(), &next[..7].into(), &"dev 2".into()), "{s}");
+        assert_eq!((&s["phase"], &s["latest"], &s["latest_sha"], &s["subject"]), (&"available".into(), &next[..7].into(), &next.clone().into(), &"dev 2".into()), "{s}");
         assert_eq!(git(&clone, &["rev-parse", "HEAD"]), dev, "nothing pulled");
-        super::click(&st, &next[..7]).unwrap();
+        super::click(&st, &next).unwrap();
         let s = from_in(&st, &clone, &dev, "develop", None).await;
         assert_eq!((&s["phase"], &s["latest"]), (&"waiting".into(), &next[..7].into()), "{s}");
         super::pull(&clone, "develop", &next).await.unwrap();
         assert_eq!(git(&clone, &["rev-parse", "HEAD"]), next);
+        // Update from cleared: Loft stays on develop, and a push to it still waits for the click.
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "dev 3"]);
+        git(&other, &["push", "-q"]);
+        let s = from_in(&st, &clone, &next, "", None).await;
+        assert_eq!((&s["phase"], &s["branch"], &s["subject"]), (&"available".into(), &"develop".into(), &"dev 3".into()), "{s}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1930,6 +1938,20 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_settings_save_that_fails_approves_nothing() {
+        use axum::{Json, extract::State};
+        let (_tmp, clone, _head, _other, _dev) = two_branches();
+        let mut st = crate::tasks::tests::state();
+        let c = &st.cfg;
+        st.cfg = std::sync::Arc::new(crate::state::Config { port: c.port, root: clone.clone(), storage_dir: c.storage_dir.clone(), xcrun: c.xcrun.clone(), xcode: c.xcode.clone(), derived_data: c.derived_data.clone() });
+        // develop can be switched to, but the save fails on another field.
+        let err = crate::api::put_settings(State(st.clone()), Json(serde_json::json!({ "update_from": "develop", "idle_timeout_hours": 0 }))).await.unwrap_err();
+        assert_eq!(err.1, "Idle timeout must be at least 1 hour");
+        assert_eq!(st.settings.get().update_from, "");
+        assert_eq!(st.rt.lock().unwrap().update_click.approved, None, "nothing approved");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_branch_at_the_running_commit_switches_without_a_build() {
         let (_tmp, clone, head, _other, _dev) = two_branches();
         git(&clone, &["push", "-q", "origin", "main:refs/heads/same"]);
@@ -1971,6 +1993,7 @@ mod tests {
         assert_eq!((&s["phase"], &s["why"]), (&"blocked".into(), &why.into()), "{s}");
         assert_eq!(git(&clone, &["rev-parse", "--abbrev-ref", "HEAD"]), "main", "not switched");
     }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_default_branch_installs_by_itself() {
         let (tmp, clone, head) = checkout();
@@ -2001,14 +2024,18 @@ mod tests {
         let a = push("a");
         assert_eq!(from_in(&st, &clone, &dev, "develop", None).await["latest"], a[..7]);
         // The user clicks A, but develop moved on to B before Loft checked again: B asks.
-        super::click(&st, &a[..7]).unwrap();
+        super::click(&st, &a).unwrap();
         let b = push("b");
         let s = from_in(&st, &clone, &dev, "develop", None).await;
         assert_eq!((&s["phase"], &s["latest"], &s["subject"]), (&"available".into(), &b[..7].into(), &"b".into()), "{s}");
         // A click on what the page showed before is refused, so it never installs a commit the user didn't see.
-        assert_eq!(super::click(&st, &a[..7]).unwrap_err(), format!("The branch moved on: Loft now offers {}.", &b[..7]));
-        assert!(super::click(&st, "").is_err() && super::click(&st, &b[..4]).is_err(), "a sha too short to be the one shown");
-        super::click(&st, &b[..7]).unwrap();
+        assert_eq!(super::click(&st, &a).unwrap_err(), format!("The branch moved on: Loft now offers {}.", &b[..7]));
+        // Only the full sha: another commit sharing its first 7 characters (or its short form) is refused.
+        let twin = format!("{}{}", &b[..7], if b.ends_with('0') { "1" } else { "0" }.repeat(b.len() - 7));
+        for sha in ["", &b[..4], &b[..7], &twin] {
+            assert!(super::click(&st, sha).is_err(), "{sha:?}");
+        }
+        super::click(&st, &b).unwrap();
         assert_eq!(from_in(&st, &clone, &dev, "develop", None).await["phase"], "waiting");
         // C lands while the update waits for agents: the install still takes B, and C asks after the restart.
         push("c");

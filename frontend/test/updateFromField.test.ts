@@ -77,8 +77,31 @@ test("an update waiting for a click shows its commit's subject and 'Update to <s
   assert.equal(row.textContent, "Add the Update clickUpdate to def5678");
   assert.match(document.querySelector('[role="status"]')!.textContent!, /^update available/);
   await act(async () => void (row.querySelector("button") as HTMLButtonElement).click());
-  assert.deepEqual(sent, ["def5678"]);
+  assert.deepEqual(sent, ["def5678"], "an older server sends no full sha");
   // Gone once it waits for agents: the click was given.
   render({ value: "", saved: "develop", status: { ...status("develop"), phase: "waiting", latest: "def5678" } });
   assert.equal(document.querySelector("[data-update-to]"), null);
+});
+
+test("'Update to <sha>' sends the full sha and shows it as its tooltip (#1052)", async () => {
+  const { api } = await vite.ssrLoadModule("/src/lib/api.ts");
+  const sent: string[] = [];
+  api.installUpdate = async (sha: string) => (sent.push(sha), { ok: true });
+  const full = "def5678a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e";
+  mount({ value: "develop", saved: "develop", status: { ...status("develop"), phase: "available", latest: "def5678", latest_sha: full, subject: "x" } });
+  const button = document.querySelector("[data-update-to] button") as HTMLButtonElement;
+  assert.equal(button.textContent, "Update to def5678");
+  assert.equal(button.title, full);
+  await act(async () => void button.click());
+  assert.deepEqual(sent, [full]);
+});
+
+test("an empty Update from on a branch other than main says Loft stays there (#1052)", () => {
+  const stays = () => document.querySelector("[data-stays]")?.textContent ?? null;
+  const render = mount({ value: "", saved: "develop", status: status("develop") });
+  assert.equal(stays(), "Loft stays on develop: pick main to go back. Each new commit on develop waits for your click.");
+  render({ value: "main", saved: "develop", status: status("develop") });
+  assert.equal(stays(), null, "not once a branch is typed");
+  render({ value: "", saved: "", status: status("main") });
+  assert.equal(stays(), null, "not on main");
 });
