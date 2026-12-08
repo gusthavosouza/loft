@@ -34,11 +34,18 @@ const item = (id: string, type: string, seen: boolean) => ({ id, type, urgency: 
 let needsYou = [item("question:q1", "question", false), item("permission:p1", "permission", true), item("question:q2", "question", true)];
 const waiting = { phase: "waiting", current: "9d45796", latest: "abc1234", running_agents: 6, error: null, why: null, branch: "main" };
 let update: object = waiting;
-globalThis.fetch = (async (url: string) => {
+// Update to's clicks (the sha each one sends), and the server's refusal to answer them with, if any.
+const installs: string[] = [];
+let refuse: string | null = null;
+globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const json = (v: unknown) => new Response(JSON.stringify(v));
   if (url.includes("/api/settings")) return json({ settings: { readings_in_bar: false, show_simulator: false } });
   if (url.includes("/api/info")) return json({ platform: "macos", features: ["simulator"] });
   if (url.includes("/api/needs-you")) return json({ version: 1, count: needsYou.length, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: needsYou });
+  if (url.includes("/api/update/install")) {
+    installs.push(JSON.parse(String(init?.body)).sha);
+    return refuse ? new Response(JSON.stringify({ error: refuse }), { status: 409 }) : json({ ok: true });
+  }
   if (url.includes("/api/update")) return json(update);
   if (url.includes("/api/usage")) return json({ windows: [{ key: "five_hour", label: "session", percent: 48, resets_at: null }, { key: "seven_day", label: "week", percent: 48.4, resets_at: null }], error: null });
   if (url.includes("/api/system")) return json({ cpu_temp_c: 78.2, level: "nominal", mem_used_bytes: 73 * 2 ** 30, mem_total_bytes: 100 * 2 ** 30, mem_level: "high", sampled_at: null });
@@ -197,6 +204,80 @@ test("a failed or blocked update says why in the menu's foot, in place of the us
       done();
     }
   } finally {
+    update = waiting;
+  }
+});
+
+test("an update that waits for the click: the pill says so (its dot below 1280), and the menu's Update row offers Update to <sha> with the commit's subject", async () => {
+  const sha = "abc1234def5678abc1234def5678abc1234def56";
+  update = { ...waiting, phase: "available", branch: "develop", latest_sha: sha, subject: "Fix the Needs you count" };
+  const { Toaster } = await vite.ssrLoadModule("/src/components/FloatingBar.tsx");
+  const toasts = document.body.appendChild(document.createElement("div"));
+  const toaster = createRoot(toasts);
+  await act(async () => toaster.render(h(Toaster)));
+  const { div, done } = await render();
+  try {
+    const p = pill(div);
+    assert.equal(p.textContent, "live·update available");
+    assert.equal(p.getAttribute("aria-label"), "This Mac: live, update available");
+    assert.deepEqual([...p.querySelectorAll(".max-xl\\:hidden")].map((s) => s.textContent), ["·", "update available"]);
+    assert.ok(!p.querySelector(".bg-accent")!.classList.contains("max-xl:hidden"), "its dot stays at every width");
+
+    await act(async () => p.click());
+    const row = menu(div)!.querySelector("[data-update]")!;
+    assert.equal(row.querySelector("[data-update-label]")!.textContent, "Update available");
+    assert.equal(row.querySelector("[data-subject]")!.textContent, "Fix the Needs you count");
+    assert.equal(row.querySelector("[data-branch]")!.textContent, "develop");
+    const button = [...row.querySelectorAll("button")].find((b) => b.textContent === "Update to abc1234")!;
+    assert.ok(button, "Update to <sha>");
+    assert.equal(button.title, `${sha}\nFix the Needs you count`);
+
+    // Refused (the branch moved on): the server's sentence in a toast, and the button is free again.
+    refuse = "The branch moved on: Loft now offers 0123456.";
+    await act(async () => button.click());
+    await flush();
+    assert.deepEqual(installs, [sha], "the full sha, never the 7-character one");
+    assert.match(toasts.textContent!, /The branch moved on: Loft now offers 0123456\./);
+    assert.equal(button.textContent, "Update to abc1234");
+
+    // Accepted: busy until the status moves on.
+    refuse = null;
+    await act(async () => button.click());
+    await flush();
+    assert.deepEqual(installs, [sha, sha]);
+    assert.equal(button.textContent, "Updating…");
+  } finally {
+    done();
+    act(() => toaster.unmount());
+    update = waiting;
+    installs.length = 0;
+    refuse = null;
+  }
+});
+
+test("below 768 px, where the pill hides, Help carries the update's dot and its menu the Update row", async () => {
+  update = { ...waiting, phase: "available", branch: "develop", latest_sha: "abc1234def5678abc1234def5678abc1234def56", subject: "Fix it" };
+  const { div, done } = await render();
+  try {
+    const help = div.querySelector<HTMLButtonElement>('button[aria-label^="Help"]')!;
+    assert.equal(help.getAttribute("aria-label"), "Help: update available");
+    const dot = help.querySelector("[data-help-notice]")!;
+    assert.ok(dot.classList.contains("md:hidden") && dot.classList.contains("bg-accent"), "the notice's dot, on a phone only");
+    await act(async () => help.click());
+    const row = div.querySelector('[role=menu][aria-label="Help"] [data-update]')!;
+    assert.ok(row.parentElement!.classList.contains("md:hidden"), "from 768 px the pill's menu has it");
+    assert.ok([...row.querySelectorAll("button")].some((b) => b.textContent === "Update to abc1234"));
+  } finally {
+    done();
+    update = waiting;
+  }
+  // Up to date: no dot on Help.
+  update = { ...waiting, phase: "up_to_date" };
+  const up = await render();
+  try {
+    assert.equal(up.div.querySelector('button[aria-label="Help"] [data-help-notice]'), null);
+  } finally {
+    up.done();
     update = waiting;
   }
 });

@@ -29,8 +29,9 @@ export function useUpdateStatus(live: boolean): Status | null {
   return s;
 }
 
-/** The status menu's Update row: its state and the branch it follows, Restart when a build waits, and while a sweep, a
- *  clean or runs hold the restart, the run indicator with a link to the sweep's or clean's log. Nothing when it's off. */
+/** The status menu's Update row: its state, the commit's subject when it waits for Update to, and the branch it follows;
+ *  Restart when a build waits, and while a sweep, a clean or runs hold the restart, the run indicator with a link to the
+ *  sweep's or clean's log. Nothing when it's off. */
 export function UpdateRow({ s }: { s: Status }) {
   const ask = useAction();
   // Asked, until the phase changes: the request returns before the restart happens.
@@ -50,8 +51,9 @@ export function UpdateRow({ s }: { s: Status }) {
   });
   const working = ask.busy || (sent && !s.why?.startsWith("restart failed"));
   return (
-    // The state gets the whole width and wraps rather than being cut (the timer and Restart stay whole), and the branch
-    // goes on its own line under it: the menu is where the state is read in full, and a Delivery's branch is long.
+    // The state gets the whole width and wraps rather than being cut (the timer, Restart and Update to stay whole, on a
+    // line of their own when they don't fit beside it), and the branch goes on its own line under it: the menu is where
+    // the state is read in full, and a Delivery's branch is long.
     <div data-update className="grid grid-cols-[74px_1fr] items-start gap-x-2.5 border-t border-line px-3 py-2 text-[12.5px]" title={view.title}>
       <span className="text-fg-3">Update</span>
       {held ? (
@@ -65,7 +67,7 @@ export function UpdateRow({ s }: { s: Status }) {
           </span>
         </span>
       ) : (
-        <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-fg-2">
           <span className={cx("size-1.5 shrink-0 rounded-full", view.dot)} />
           <span data-update-label className="min-w-0 whitespace-normal">{view.state}</span>
           {s.phase === "available" && <UpdateToButton s={s} bar />}
@@ -76,6 +78,7 @@ export function UpdateRow({ s }: { s: Status }) {
           )}
         </span>
       )}
+      {s.phase === "available" && s.subject && <span data-subject className="col-start-2 truncate text-[11px] text-fg-2">{s.subject}</span>}
       {s.branch && <span data-branch className="col-start-2 truncate font-mono text-[11px] text-fg-2">{s.branch}</span>}
       <ErrorLine error={ask.error && `Couldn't restart: ${ask.error}`} className="col-span-2 text-[11px]" />
     </div>
@@ -107,7 +110,7 @@ export function UpdateToButton({ s, bar = false }: { s: Status; bar?: boolean })
       <ActionButton
         type="button"
         variant={bar ? "link" : "secondary"}
-        className={bar ? undefined : "hit-44 shrink-0 text-[12px]"}
+        className={bar ? "hit-44" : "hit-44 shrink-0 text-[12px]"}
         title={title}
         pending={ask.busy || sent === full}
         pendingLabel="Updating…"

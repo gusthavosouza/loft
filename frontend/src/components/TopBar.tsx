@@ -260,7 +260,7 @@ export function TopBar({ live }: { live: boolean }) {
           <NeedsYouButton live={live} />
           {inBar && <BarReadings readings={readings} className="max-xl:hidden" bars={showSimulator ? "max-2xl:hidden" : "max-[90rem]:hidden"} />}
           <StatusPill live={live} update={update} readings={readings} inBar={inBar} />
-          <HelpMenu live={live} />
+          <HelpMenu live={live} update={update} />
           <Tip name="Settings" keys={goKeys("/settings")}>
             <NavLink to="/settings" aria-label="Settings" className={({ isActive }) => cx("rounded-full p-1.5 transition-colors", isActive ? "bg-white/[0.08] text-fg" : "text-fg-3 hover:text-fg")}>
               <SettingsIcon className="size-4" />
