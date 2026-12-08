@@ -55,13 +55,13 @@ export function UpdateRow({ s }: { s: Status }) {
         <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
           <span className="text-[13px] leading-none text-accent motion-safe:animate-star" aria-hidden="true">✻</span>
           <RunTimer startedAt={held.since} />
-          <span role="status" className="truncate">{held.text}</span>
+          <span role="status" className="min-w-0 truncate">{held.text}</span>
           {held.log && <Link to={held.log} className="text-accent hover:underline">log</Link>}
         </span>
       ) : (
         <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
           <span className={cx("size-1.5 shrink-0 rounded-full", view.dot)} />
-          <span className="truncate">{view.state}</span>
+          <span data-update-label className="min-w-0 truncate">{view.state}</span>
           {restarting && (
             <ActionButton type="button" variant="link" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
               Restart

@@ -176,6 +176,33 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   unmount();
 });
 
+test("in the status menu the Update row's state is cut with an ellipsis instead of running past its branch (#1011)", async () => {
+  const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const since = new Date().toISOString();
+  const cases = [
+    [{ phase: "waiting", running_agents: 1 }, "Waiting for 1 agent"],
+    [{ phase: "restart" }, "Restart to update"],
+    [{ phase: "error", error: "cargo build failed" }, "Failed"],
+    [{ phase: "restart", before_restart: { what: "runs", since }, running_agents: 3 }, "Waiting for 3 runs to finish before restarting"],
+    [{ phase: "restart", before_restart: { what: "sweeping", since } }, "Sweeping workspaces before the restart"],
+  ] as const;
+  for (const [over, text] of cases) {
+    const s = { current: "abc", latest: "def", running_agents: 0, error: null, why: null, branch: "develop", ...over };
+    const { div, unmount } = await render(h(UpdateRow, { s }));
+    await flush();
+    // jsdom has no layout: the classes that do it. The state can shrink and is cut with an ellipsis; the row's tooltip
+    // keeps the full sentence, and the branch has its own column.
+    const label = div.querySelector("[data-update-label], [role=status]")!;
+    assert.equal(label.textContent, text);
+    for (const c of ["min-w-0", "truncate"]) assert.ok(label.classList.contains(c), `${text}: ${c}`);
+    assert.ok(label.parentElement!.classList.contains("min-w-0"), `${text}: its line shrinks`);
+    const row = div.querySelector("[data-update]")!;
+    assert.ok(row.getAttribute("title")!.length > 0, "the tooltip has it in full");
+    assert.equal(row.children[2].textContent, "develop", "the branch in its own column");
+    unmount();
+  }
+});
+
 test("Settings → Disk opens the run's live log from ?log=, on load and from a link while it's already open", async () => {
   const asked: unknown[] = [];
   api.workspaces = async () => sizes();
