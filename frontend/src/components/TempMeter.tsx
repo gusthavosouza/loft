@@ -9,8 +9,9 @@ const tone = (l: SystemReading["level"]) => (l === "hot" ? "text-bad" : l === "w
 const memTone = (l: SystemReading["mem_level"]) => (l === "critical" ? "text-bad" : l === "high" ? "text-warn" : "text-fg-3");
 const gb = (bytes: number) => Math.round(bytes / 2 ** 30);
 
-/** Navbar readout of this Mac's CPU temperature and memory. Each is hidden where it can't be read. */
-export function TempMeter({ live }: { live: boolean }) {
+/** Navbar readout of this Mac's CPU temperature and memory. Each is hidden where it can't be read, and with neither
+ * nothing renders: no empty box to take a gap in the bar. `className` styles their box. */
+export function TempMeter({ live, className }: { live: boolean; className?: string }) {
   const [r, setR] = useState<SystemReading | null>(null);
   useEffect(() => {
     if (live) api.system().then(setR).catch(() => {});
@@ -19,9 +20,11 @@ export function TempMeter({ live }: { live: boolean }) {
   if (!r) return null;
   const used = r.mem_used_bytes;
   const total = r.mem_total_bytes;
+  const mem = used != null && total != null;
+  if (!mem && r.cpu_temp_c == null) return null;
   return (
-    <>
-      {used != null && total != null && (
+    <span className={cx("flex items-center gap-4", className)}>
+      {mem && (
         <HoverTip
           className={cx("font-mono text-[11px] tabular-nums", memTone(r.mem_level))}
           tip={
@@ -51,6 +54,6 @@ export function TempMeter({ live }: { live: boolean }) {
           {Math.round(r.cpu_temp_c)}°
         </HoverTip>
       )}
-    </>
+    </span>
   );
 }

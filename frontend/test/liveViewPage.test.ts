@@ -48,11 +48,14 @@ let showLiveView = false;
 let showSimulator = false;
 let settingsFail = false;
 let settingsReads = 0;
+// GET /api/system: null is a Mac with no reading yet.
+let system: object | null = null;
 globalThis.fetch = (async (url: string) => {
   if (url.includes("/api/agents")) return new Response(JSON.stringify(AGENTS));
   if (url.includes("/api/permissions")) return new Response(JSON.stringify([{ id: "p1", agent_id: "Asker", source: "prompt", tool_name: "Bash", input: {}, reason: "", rule: "", status: "pending", created_at: asked }]));
   if (url.includes("/api/settings") && settingsFail) throw new Error("offline");
   if (url.includes("/api/settings") && ++settingsReads) return new Response(JSON.stringify({ settings: { show_live_view: showLiveView, show_simulator: showSimulator } }));
+  if (url.includes("/api/system") && system) return new Response(JSON.stringify(system));
   if (url.includes("/api/info")) return new Response(JSON.stringify({ platform: "macos", features: ["simulator"] }));
   if (url.includes("/api/deliveries/live") && liveWork) return new Response(JSON.stringify(liveWork));
   if (url.includes("/api/needs-you/seen")) return new Response("{}");
@@ -282,23 +285,31 @@ test("with Live view and Simulator both on, the tab labels hide below lg and the
 });
 
 test("with five or six tabs the clock makes way below 1440 px, and with six RAM and temperature too, so 'Update to <sha>' fits a 1280 bar (#1011, #1052)", async () => {
-  const clock = async (sim: boolean) => {
+  const clock = async (sim: boolean, reading: object | null) => {
     showLiveView = true;
     showSimulator = sim;
+    system = reading;
     const { default: App } = await mod("/src/App.tsx");
     const { div, done } = await render((R) => h(R, { initialEntries: ["/live"] }, h(App)));
     try {
+      await new Promise((r) => setTimeout(r, 20));
       const time = [...div.querySelectorAll("header span.tabular-nums")].find((e) => /\d:\d\d:\d\d/.test(e.textContent!))!;
-      const meters = time.closest("header")!.querySelector(".max-xl\\:hidden")!.lastElementChild!;
-      return [div.querySelectorAll("header nav a[data-tab]").length, time.parentElement!.className, meters.classList.contains("max-[90rem]:hidden")];
+      const group = time.closest("header")!.querySelector(".max-xl\\:hidden")!;
+      const temp = [...group.children].find((e) => /RAM/.test(e.textContent!));
+      return [div.querySelectorAll("header nav a[data-tab]").length, time.parentElement!.className, temp?.classList.contains("max-[90rem]:hidden") ?? null, [...group.children].filter((e) => !e.textContent).length];
     } finally {
       done();
       showSimulator = false;
       showLiveView = false;
+      system = null;
     }
   };
-  assert.deepEqual(await clock(true), [6, "max-[90rem]:hidden", true]);
-  assert.deepEqual(await clock(false), [5, "max-[90rem]:hidden", false], "five tabs keep RAM and temperature");
+  const reading = { cpu_temp_c: 61, level: "nominal", mem_used_bytes: 8 * 2 ** 30, mem_total_bytes: 16 * 2 ** 30, mem_level: "nominal", sampled_at: null };
+  assert.deepEqual(await clock(true, reading), [6, "max-[90rem]:hidden", true, 0]);
+  assert.deepEqual(await clock(false, reading), [5, "max-[90rem]:hidden", false, 0], "five tabs keep RAM and temperature");
+  // No reading: no empty box beside the meters to take a 16 px gap (#1067).
+  assert.deepEqual(await clock(true, null), [6, "max-[90rem]:hidden", null, 0]);
+  assert.deepEqual(await clock(true, { ...reading, cpu_temp_c: null, mem_used_bytes: null, level: null, mem_level: null }), [6, "max-[90rem]:hidden", null, 0], "a reading with neither");
 });
 
 test("the Settings switch shows and hides Home's Open live view link as it saves", async () => {

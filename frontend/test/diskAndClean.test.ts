@@ -160,6 +160,25 @@ test("The inspector's Clean workspace button opens Clean filtered to that agent"
   unmount();
 });
 
+test("a refused Restart says why in a toast, not in the navbar (#1052, #1067)", async () => {
+  api.update = async () => ({ phase: "restart", current: "abc", latest: null, running_agents: 0, error: null, why: null, branch: "develop" });
+  api.restart = async () => {
+    throw new Error("2 agents are running");
+  };
+  const { UpdateStatus } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const { Toaster } = await vite.ssrLoadModule("/src/components/FloatingBar.tsx");
+  const { div, unmount } = await render(h("div", {}, h(UpdateStatus, { live: true }), h(Toaster)));
+  await flush();
+  const bar = div.firstElementChild!.firstElementChild!;
+  const restart = [...bar.querySelectorAll("button")].find((b) => b.textContent === "Restart")!;
+  await act(async () => void restart.click());
+  assert.equal(div.querySelector("[role=status]")!.textContent, "Couldn't restart: 2 agents are running");
+  assert.ok(!bar.contains(div.querySelector("[role=status]")), "the toast isn't in the bar");
+  assert.doesNotMatch(bar.textContent!, /Couldn't restart/);
+  assert.equal(bar.querySelector("[role=alert]"), null);
+  unmount();
+});
+
 const sweepLog = { at: new Date().toISOString(), what: "Sweep before update", title: "Sweep before update…", running: true, ended_at: null, sweep: true, lines: [], skipped: [], freed_bytes: 0, removed: 0, failed: 0 };
 
 test("while a restart sweeps, the navbar says so with the run indicator and links to the sweep's log; no Restart button", async () => {
