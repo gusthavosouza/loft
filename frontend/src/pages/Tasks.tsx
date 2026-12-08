@@ -20,7 +20,7 @@ import { SpecPanel } from "./SpecViews";
 import { BoardPage, boardSpecs } from "./SpecBoard";
 import { Dialog } from "../components/Dialog";
 import { Count, PageHeader } from "../components/PageHeader";
-import { MenuButton, MenuRow } from "../components/MenuButton";
+import { MENU_ROW, MENU_SELECT, MenuButton, MenuRow } from "../components/MenuButton";
 import { Toggle } from "../components/Toggle";
 import { ActionButton } from "../components/ActionButton";
 import { ErrorLine } from "../components/Callout";
@@ -147,29 +147,29 @@ export default function TasksPage() {
   const filterMenu = (
     <MenuButton label="Filter" icon={<ListFilter className="size-3.5" />} set={[source !== "all", group, project, agentId, mine].filter(Boolean).length}>
       <MenuRow label="Source">
-        <select value={source} onChange={(e) => setFilter({ source: e.target.value as Source })} className="chip bg-ink-850 text-[12px]" aria-label="Source">
+        <select value={source} onChange={(e) => setFilter({ source: e.target.value as Source })} className={MENU_SELECT} aria-label="Source">
           {SOURCES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
         </select>
       </MenuRow>
       <MenuRow label="Group">
-        <select value={group} onChange={(e) => setFilter({ group: e.target.value, project: "", agent: agentInGroup(agentId, e.target.value, agents) })} className="chip max-w-36 bg-ink-850 text-[12px]" aria-label="Group">
+        <select value={group} onChange={(e) => setFilter({ group: e.target.value, project: "", agent: agentInGroup(agentId, e.target.value, agents) })} className={MENU_SELECT} aria-label="Group">
           <option value="">All groups</option>
           {teams.map((g) => <option key={g} value={g}>{g}</option>)}
         </select>
       </MenuRow>
       <MenuRow label="Project">
-        <select value={project} onChange={(e) => setFilter({ project: e.target.value })} className="chip max-w-36 bg-ink-850 text-[12px]" aria-label="Project">
+        <select value={project} onChange={(e) => setFilter({ project: e.target.value })} className={MENU_SELECT} aria-label="Project">
           <option value="">All projects</option>
           {groupProjectList.map((p) => <option key={p} value={p}>{p}</option>)}
         </select>
       </MenuRow>
       <MenuRow label="Agent">
-        <select value={agentId} onChange={(e) => setFilter({ agent: e.target.value })} className="chip max-w-36 bg-ink-850 text-[12px]" aria-label="Agent">
+        <select value={agentId} onChange={(e) => setFilter({ agent: e.target.value })} className={MENU_SELECT} aria-label="Agent">
           <option value="">All agents</option>
           {groupAgentList.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </MenuRow>
-      <div className="px-2.5 py-1.5"><Toggle end label="Created by me" on={mine} onChange={(v) => setFilter({ mine: v })} /></div>
+      <div className={MENU_ROW}><Toggle end label="Created by me" on={mine} onChange={(v) => setFilter({ mine: v })} /></div>
       {tasks && <p className="border-t border-line px-2.5 pb-0.5 pt-2 font-mono text-[11px] text-fg-3">{count}</p>}
     </MenuButton>
   );

@@ -109,3 +109,44 @@ test("a click outside closes a menu", async () => {
     assert.equal(div.querySelector("[role=dialog]"), null);
   } finally { done(); }
 });
+
+test("on a short screen the panel stops at the bottom and scrolls", async () => {
+  const { div, done } = await page("/issues");
+  const rect = window.HTMLElement.prototype.getBoundingClientRect;
+  const height = window.innerHeight;
+  try {
+    // An iPhone SE: 568 tall, the View button's bottom at 388.
+    window.HTMLElement.prototype.getBoundingClientRect = () => ({ top: 360, bottom: 388, left: 0, right: 0, width: 0, height: 28, x: 0, y: 360, toJSON() {} });
+    Object.defineProperty(window, "innerHeight", { value: 568, configurable: true });
+    await click(button(div, /^View/));
+    const menu = div.querySelector<HTMLElement>("[role=dialog][aria-label=View]")!;
+    assert.equal(menu.style.maxHeight, "156px");
+    assert.match(menu.className, /overflow-y-auto/);
+  } finally {
+    window.HTMLElement.prototype.getBoundingClientRect = rect;
+    Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
+    done();
+  }
+});
+
+test("Escape inside a menu hands focus back to its button", async () => {
+  const { div, done } = await page("/issues");
+  try {
+    await click(button(div, /^Filter/));
+    const sel = div.querySelector<HTMLSelectElement>("[role=dialog] select[aria-label=Source]")!;
+    sel.focus();
+    await act(async () => sel.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    assert.equal(div.querySelector("[role=dialog]"), null);
+    assert.equal(document.activeElement, button(div, /^Filter/));
+  } finally { done(); }
+});
+
+test("Show closed and Show dropped keep their explanations", async () => {
+  const { div, done } = await page("/issues");
+  try {
+    await click(button(div, /^View/));
+    const menu = div.querySelector("[role=dialog][aria-label=View]")!;
+    assert.equal(sw(menu, "Show closed").closest("[title]")?.getAttribute("title"), "Closed issues in the Issues column");
+    assert.equal(sw(menu, "Show dropped").closest("[title]")?.getAttribute("title"), "Specs closed as not planned");
+  } finally { done(); }
+});

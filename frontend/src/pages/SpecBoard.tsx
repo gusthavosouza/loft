@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { MenuButton, MenuRow } from "../components/MenuButton";
+import { MENU_ROW, MENU_SELECT, MenuButton, MenuRow } from "../components/MenuButton";
 import { Toggle } from "../components/Toggle";
 import { ChevronRight, CircleCheck, CircleDot, GitPullRequest, SlidersHorizontal } from "lucide-react";
 import type { Agent, Task } from "../lib/api";
@@ -172,7 +172,7 @@ function Options({ params, setParams, filter }: { params: URLSearchParams; setPa
   const o = parseBoard(params);
   const set = (c: Partial<BoardOptions>) => setParams(withBoard(params, c));
   const closed = parseFilters(params).closed;
-  const toggle = (label: string, on: boolean, flip: () => void) => <div className="px-2.5 py-1.5"><Toggle end label={label} on={on} onChange={flip} /></div>;
+  const toggle = (label: string, on: boolean, flip: () => void, title?: string) => <div className={MENU_ROW} title={title}><Toggle end label={label} on={on} onChange={flip} /></div>;
   return (
     <div className="flex flex-wrap items-center gap-2 px-5 pb-2 max-md:px-4">
       <div className="flex items-center gap-0.5 rounded-full border border-line bg-ink-900 p-0.5" role="group" aria-label="Show">
@@ -192,13 +192,13 @@ function Options({ params, setParams, filter }: { params: URLSearchParams; setPa
       <div className="relative ml-auto flex items-center gap-2">
         {filter}
         <MenuButton label="View" icon={<SlidersHorizontal className="size-3.5" />} set={[closed, o.showDropped, o.hideShipped, o.byProject, o.dense, o.sort !== "activity"].filter(Boolean).length}>
-          {toggle("Show closed", closed, () => setParams(withFilters(params, { closed: !closed })))}
-          {toggle("Show dropped", o.showDropped, () => set({ showDropped: !o.showDropped }))}
+          {toggle("Show closed", closed, () => setParams(withFilters(params, { closed: !closed })), "Closed issues in the Issues column")}
+          {toggle("Show dropped", o.showDropped, () => set({ showDropped: !o.showDropped }), "Specs closed as not planned")}
           {toggle("Hide shipped", o.hideShipped, () => set({ hideShipped: !o.hideShipped }))}
           {toggle("Group by project", o.byProject, () => set({ byProject: !o.byProject }))}
           {toggle("Compact", o.dense, () => set({ dense: !o.dense }))}
           <MenuRow label="Sort">
-            <select value={o.sort} onChange={(e) => set({ sort: e.target.value as SortKey })} className="chip bg-ink-850 text-[12px]" aria-label="Sort">
+            <select value={o.sort} onChange={(e) => set({ sort: e.target.value as SortKey })} className={MENU_SELECT} aria-label="Sort">
               <option value="activity">Recent activity</option><option value="progress">Progress</option>
             </select>
           </MenuRow>
