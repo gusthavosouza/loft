@@ -32,12 +32,14 @@ Object.assign(globalThis, {
 
 const item = (id: string, type: string, seen: boolean) => ({ id, type, urgency: 3, agent: null, task_id: null, title: id, reason: "", text: "", created_at: "2026-12-08T10:00:00Z", age_seconds: 0, links: [], actions: [], project: null, seen });
 let needsYou = [item("question:q1", "question", false), item("permission:p1", "permission", true), item("question:q2", "question", true)];
+const waiting = { phase: "waiting", current: "9d45796", latest: "abc1234", running_agents: 6, error: null, why: null, branch: "main" };
+let update: object = waiting;
 globalThis.fetch = (async (url: string) => {
   const json = (v: unknown) => new Response(JSON.stringify(v));
   if (url.includes("/api/settings")) return json({ settings: { readings_in_bar: false, show_simulator: false } });
   if (url.includes("/api/info")) return json({ platform: "macos", features: [] });
   if (url.includes("/api/needs-you")) return json({ version: 1, count: needsYou.length, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: needsYou });
-  if (url.includes("/api/update")) return json({ phase: "waiting", current: "9d45796", latest: "abc1234", running_agents: 6, error: null, why: null, branch: "main" });
+  if (url.includes("/api/update")) return json(update);
   if (url.includes("/api/usage")) return json({ windows: [{ key: "five_hour", label: "session", percent: 48, resets_at: null }, { key: "seven_day", label: "week", percent: 48.4, resets_at: null }], error: null });
   if (url.includes("/api/system")) return json({ cpu_temp_c: 78.2, level: "nominal", mem_used_bytes: 73 * 2 ** 30, mem_total_bytes: 100 * 2 ** 30, mem_level: "high", sampled_at: null });
   if (url.includes("/api/agents")) return json([]);
@@ -145,6 +147,11 @@ test("Bar puts the readings in the bar from 1280 px, and the menu then keeps onl
     assert.ok(meters, "Saved as Bar: the meters show without a reload");
     assert.equal(meters.textContent, "Session48%Week48%RAM73%Temp78°");
     assert.ok(meters.classList.contains("max-xl:hidden"), "below 1280 they always go in the menu");
+    // With the five tabs the bars fit wherever the meters are in the bar; beside a sixth tab only from 1536.
+    const barsHide = () => [...meters.querySelectorAll(".w-\\[34px\\]")].map((b) => b.classList.contains("max-2xl:hidden"));
+    assert.deepEqual(barsHide(), [false, false, false], "five tabs: bars at every width");
+    await act(async () => window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: { readings_in_bar: true, show_live_view: true } })));
+    assert.deepEqual(barsHide(), [true, true, true], "a sixth tab: bars from 1536");
     // With the meters in the bar the notice gives way below 1440 already.
     assert.equal(pill(div).querySelectorAll(".max-\\[90rem\\]\\:hidden").length, 2);
 
@@ -161,6 +168,37 @@ test("Bar puts the readings in the bar from 1280 px, and the menu then keeps onl
   }
 });
 
+test("a failed or blocked update says why in the menu's foot, in place of the usual line, and keeps the Settings link", async () => {
+  try {
+    for (const [over, why] of [[{ phase: "error", error: "cargo build failed" }, "cargo build failed"], [{ phase: "blocked", why: "Loft's checkout has local changes." }, "Loft's checkout has local changes."]] as const) {
+      update = { ...waiting, ...over };
+      const { div, done } = await render();
+      try {
+        await act(async () => pill(div).click());
+        const m = menu(div)!;
+        const reason = m.querySelector("[data-update-reason]")!;
+        assert.equal(reason.textContent, why);
+        for (const c of ["text-fg-2", "whitespace-normal", "line-clamp-2"]) assert.ok(reason.classList.contains(c), `${why}: ${c}`);
+        assert.doesNotMatch(m.textContent!, /Updates install when the agents are idle/);
+        assert.equal(m.querySelector('a[href="/settings#preferences"]')!.textContent, "Settings");
+      } finally {
+        done();
+      }
+    }
+    update = waiting;
+    const { div, done } = await render();
+    try {
+      await act(async () => pill(div).click());
+      assert.match(menu(div)!.textContent!, /Updates install when the agents are idle\.Settings$/);
+      assert.equal(menu(div)!.querySelector("[data-update-reason]"), null);
+    } finally {
+      done();
+    }
+  } finally {
+    update = waiting;
+  }
+});
+
 test("Home is a tab, lit on the Home's Overview and Stats, and hidden below 768 px where the logo is Home", async () => {
   const { div, done } = await render();
   try {
@@ -169,6 +207,8 @@ test("Home is a tab, lit on the Home's Overview and Stats, and hidden below 768 
     assert.ok(home.parentElement!.classList.contains("max-md:hidden"));
     assert.equal(div.querySelector('a[aria-label="Loft home"]')!.getAttribute("href"), "/");
     assert.ok(pill(div).parentElement!.classList.contains("max-md:hidden"), "the pill hides below 768 too");
+    // On a phone Needs you (30 px), Help and Settings (28 px) are 44 px apart centre to centre (hit-44).
+    assert.ok(needsYouButton(div).closest(".ml-auto")!.classList.contains("max-md:gap-4"));
   } finally {
     done();
   }

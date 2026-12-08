@@ -172,7 +172,12 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
           {/* In the bar they show from 1280 px: below it, here. */}
           <ReadingRows readings={readings} className={inBar ? "xl:hidden" : undefined} />
           <div className="flex items-baseline justify-between gap-3 px-3 pb-1.5 pt-2 text-[12px] text-fg-3">
-            <span>{view && "Updates install when the agents are idle."}</span>
+            {/* A failed or blocked update says why here, in place of the usual line (which isn't true then). */}
+            {update && view && (update.phase === "error" || update.phase === "blocked") ? (
+              <span data-update-reason className="line-clamp-2 min-w-0 whitespace-normal text-fg-2">{view.title}</span>
+            ) : (
+              <span>{view && "Updates install when the agents are idle."}</span>
+            )}
             <Link to="/settings#preferences" onClick={() => setOpen(false)} className="text-accent hover:underline">
               Settings
             </Link>
@@ -262,9 +267,9 @@ export function TopBar({ live }: { live: boolean }) {
             </Tip>
           )}
         </nav>
-        <div className="ml-auto flex min-w-0 items-center gap-2.5 whitespace-nowrap max-md:gap-1">
+        <div className="ml-auto flex min-w-0 items-center gap-2.5 whitespace-nowrap max-md:gap-4">
           <NeedsYouButton live={live} />
-          {inBar && <BarReadings readings={readings} className="max-xl:hidden" />}
+          {inBar && <BarReadings readings={readings} className="max-xl:hidden" bars={showSimulator || showLiveView ? "max-2xl:hidden" : undefined} />}
           <StatusPill live={live} update={update} readings={readings} inBar={inBar} />
           <HelpMenu live={live} />
           <Tip name="Settings" keys={goKeys("/settings")}>

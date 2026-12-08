@@ -57,8 +57,11 @@ export function UpdateRow({ s }: { s: Status }) {
         <span className="flex min-w-0 items-baseline gap-1.5 text-fg-2">
           <span className="text-[13px] leading-none text-accent motion-safe:animate-star" aria-hidden="true">✻</span>
           <RunTimer startedAt={held.since} />
-          <span role="status" className="min-w-0 whitespace-normal">{held.text}</span>
-          {held.log && <Link to={held.log} className="text-accent hover:underline">log</Link>}
+          {/* The text and its log link run on as one sentence, wrapping under it rather than in a narrow column. */}
+          <span className="min-w-0 whitespace-normal">
+            <span role="status">{held.text}</span>
+            {held.log && <> <Link to={held.log} className="text-accent hover:underline">log</Link></>}
+          </span>
         </span>
       ) : (
         <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
