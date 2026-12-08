@@ -193,6 +193,38 @@ test("in a tight navbar the branch is left out whole, with its dot, not shrunk t
   unmount();
 });
 
+test("in a tight navbar the Update label is cut with an ellipsis, after the branch, instead of running over the meters (#1011)", async () => {
+  const { UpdateStatus } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const since = new Date().toISOString();
+  const cases = [
+    [{ phase: "waiting", running_agents: 1 }, "update waiting for agents"],
+    [{ phase: "restart" }, "restart to update"],
+    [{ phase: "error", error: "cargo build failed" }, "update failed"],
+    [{ phase: "restart", before_restart: { what: "runs", since }, running_agents: 3 }, "Waiting for 3 runs to finish before restarting"],
+    [{ phase: "restart", before_restart: { what: "sweeping", since } }, "Sweeping workspaces before the restart"],
+  ] as const;
+  for (const [over, text] of cases) {
+    api.update = async () => ({ current: "abc", latest: "def", running_agents: 0, error: null, why: null, branch: "develop", ...over });
+    const { div, unmount } = await render(h(UpdateStatus, { live: true }));
+    await flush();
+    // jsdom has no layout: the classes that do it. The status can shrink, and so can its label, which is cut with an
+    // ellipsis; the tooltip keeps the full sentence.
+    const label = div.querySelector("[data-update-label], [role=status]")!;
+    assert.equal(label.textContent, text);
+    for (const c of ["min-w-0", "truncate"]) assert.ok(label.classList.contains(c), `${text}: ${c}`);
+    const root = div.firstElementChild!;
+    for (const c of ["min-w-0", "whitespace-nowrap"]) assert.ok(root.classList.contains(c), `${text}: the status ${c}`);
+    assert.ok(root.getAttribute("title")!.length > 0, "the tooltip has it in full");
+    // The branch's box shrinks first, and brings its own gap, so once it's hidden the label gets all the room.
+    const branch = div.querySelector("[data-branch]");
+    if (branch) {
+      for (const c of ["shrink-[999]", "-ml-1.5"]) assert.ok(branch.parentElement!.classList.contains(c), `branch box ${c}`);
+      assert.ok(branch.classList.contains("ml-1.5"));
+    }
+    unmount();
+  }
+});
+
 test("Settings → Disk opens the run's live log from ?log=, on load and from a link while it's already open", async () => {
   const asked: unknown[] = [];
   api.workspaces = async () => sizes();

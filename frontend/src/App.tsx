@@ -298,7 +298,8 @@ export default function App() {
               <span className={cx("size-1.5 rounded-full", live ? "bg-good animate-pulse-soft" : "bg-bad")} />
               <span>{live ? "live" : "offline"}</span>
             </span>
-            <span className="max-xl:hidden">
+            {/* Six tabs leave the Update label no room at 1280-1439: the clock makes way. */}
+            <span className={six ? "max-[90rem]:hidden" : "max-xl:hidden"}>
               <Clock />
             </span>
             <HelpMenu live={live} />

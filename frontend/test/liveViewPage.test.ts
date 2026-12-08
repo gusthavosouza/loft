@@ -281,6 +281,25 @@ test("with Live view and Simulator both on, the tab labels hide below lg and the
   assert.deepEqual(await labels(false), [["Projects", "Agents", "Issues", "Saved", "Live view"], ["max-md:hidden"], ["24"], "24"], "five tabs keep main's breakpoints");
 });
 
+test("with six tabs the clock makes way below 1440 px, so the Update label and meters fit a 1280 bar; with five it shows from xl as before (#1011)", async () => {
+  const clock = async (sim: boolean) => {
+    showLiveView = true;
+    showSimulator = sim;
+    const { default: App } = await mod("/src/App.tsx");
+    const { div, done } = await render((R) => h(R, { initialEntries: ["/live"] }, h(App)));
+    try {
+      const time = [...div.querySelectorAll("header span.tabular-nums")].find((e) => /\d:\d\d:\d\d/.test(e.textContent!))!;
+      return [div.querySelectorAll("header nav a[data-tab]").length, time.parentElement!.className];
+    } finally {
+      done();
+      showSimulator = false;
+      showLiveView = false;
+    }
+  };
+  assert.deepEqual(await clock(true), [6, "max-[90rem]:hidden"]);
+  assert.deepEqual(await clock(false), [5, "max-xl:hidden"], "five tabs keep main's breakpoint");
+});
+
 test("the Settings switch shows and hides Home's Open live view link as it saves", async () => {
   const { SETTINGS_SAVED } = await mod("/src/pages/Settings.tsx");
   const { useNavSetting } = await mod("/src/hooks/useNavSetting.ts");

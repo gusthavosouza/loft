@@ -43,10 +43,10 @@ export function UpdateStatus({ live }: { live: boolean }) {
   const held = restartHeld(s);
   if (held) {
     return (
-      <span className="flex items-center gap-1.5 font-mono text-[11px] text-fg-3" title={held.text}>
+      <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-fg-3" title={held.text}>
         <span className="text-[13px] leading-none text-accent motion-safe:animate-star" aria-hidden="true">✻</span>
         <RunTimer startedAt={held.since} />
-        <span role="status">{held.text}</span>
+        <span role="status" className="min-w-0 truncate">{held.text}</span>
         {held.log && <Link to={held.log} className="text-accent hover:underline">log</Link>}
       </span>
     );
@@ -60,14 +60,16 @@ export function UpdateStatus({ live }: { live: boolean }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-fg-3" title={`${title} Loft ${runningOn(s)}.`}>
       <span className={cx("size-1.5 shrink-0 rounded-full", dot)} />
-      {label}
+      {/* The label gives way next, cut with an ellipsis; the tooltip has the full sentence. */}
+      <span data-update-label className="min-w-0 truncate">{label}</span>
       {/* The branch gives way first when the bar is tight, with its dot; the tooltip has it in full. When it doesn't fit,
           it wraps past a zero-width space (which gives the first line its height) onto a line the box hides, rather
-          than shrinking to "·…". */}
+          than shrinking to "·…". Its box shrinks before the label does, and carries its own gap (-ml-1.5, then ml-1.5),
+          so a hidden branch keeps no room. */}
       {s.branch && (
-        <span className="flex h-[1lh] min-w-0 flex-wrap overflow-hidden">
+        <span className="-ml-1.5 flex h-[1lh] min-w-0 shrink-[999] flex-wrap overflow-hidden">
           <span aria-hidden="true">{"\u200b"}</span>
-          <span data-branch className="max-w-[22ch] truncate text-fg-2">· {s.branch}</span>
+          <span data-branch className="ml-1.5 max-w-[22ch] truncate text-fg-2">· {s.branch}</span>
         </span>
       )}
       {s.phase === "restart" && (
