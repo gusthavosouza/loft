@@ -65,11 +65,6 @@ export function onVoiceChanged(fn: () => void): () => void {
   return () => window.removeEventListener(VOICE_CHANGED, fn);
 }
 
-/** Settings' "On this page" title for a card: the voice card says "this machine" where Whisper transcribes. */
-export function sectionTitle(id: string, title: string, onThisMachine: boolean): string {
-  return id === "voice" && onThisMachine ? "Voice on this machine" : title;
-}
-
 /** The title of a failed screen: a model that downloaded but wouldn't load isn't "the download". */
 export function failedTitle(reason: string | undefined): string {
   return reason?.toLowerCase().startsWith("couldn't load") ? "Voice couldn't start" : "The download didn't finish";

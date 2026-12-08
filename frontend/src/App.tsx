@@ -6,7 +6,7 @@ import ProjectsPage from "./pages/Projects";
 import ProjectPage from "./pages/ProjectPage";
 import ProjectSettingsPage, { OldProjectSettings } from "./pages/ProjectSettings";
 import AgentsPage from "./pages/agents/AgentsPage";
-import SettingsPage from "./pages/Settings";
+import SettingsPage, { OldSettings } from "./pages/Settings";
 import LiveViewPage from "./pages/LiveView";
 import CleanPage from "./pages/Clean";
 import SimulatorPage from "./pages/Simulator";
@@ -88,8 +88,10 @@ export default function App() {
           <Route path="/simulator" element={<SimulatorRoute />} />
           {/* Offered only while Settings → Navigation's "Show Live view" is on; otherwise it goes Home. */}
           {showLiveView !== null && <Route path="/live" element={showLiveView ? <LiveViewPage /> : <Navigate to="/" replace />} />}
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/settings" element={<OldSettings />} />
+          <Route path="/settings/:page" element={<SettingsPage />} />
           <Route path="/settings/clean" element={<CleanPage />} />
+          <Route path="/settings/mac/clean" element={<CleanPage />} />
         </Routes>
       </main>
     </div>

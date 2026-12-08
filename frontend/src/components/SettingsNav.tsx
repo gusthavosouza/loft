@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
 import type { LucideIcon } from "lucide-react";
 import { cx } from "../lib/format";
 
-/** The left list of a settings page's pages, the open one lit. Below 768px it becomes a row of pills that scrolls
- *  sideways, with the open one scrolled into view. */
-export function SettingsNav({ label, items }: { label: string; items: { to: string; label: string; icon: LucideIcon }[] }) {
+/** The left list of a settings page's pages, the open one lit, and `footer` under it. Below 768px it becomes a row of
+ *  pills that scrolls sideways, with the open one scrolled into view, and the footer hides. */
+export function SettingsNav({ label, items, footer }: { label: string; items: { to: string; label: string; icon: LucideIcon }[]; footer?: ReactNode }) {
   const nav = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
   useLayoutEffect(() => {
@@ -34,6 +34,7 @@ export function SettingsNav({ label, items }: { label: string; items: { to: stri
           {label}
         </NavLink>
       ))}
+      {footer && <div className="mt-5 max-md:hidden">{footer}</div>}
     </nav>
   );
 }

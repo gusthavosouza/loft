@@ -346,7 +346,7 @@ export function WorkspaceSize({ id }: { id: string }) {
       ) : (
         <span className="text-[12.5px] text-fg-3">Workspace {bytes === null ? "…" : fmtBytes(bytes)}</span>
       )}
-      <Link to={`/settings/clean?agent=${encodeURIComponent(id)}`} className="btn shrink-0 text-[12.5px]">Clean workspace</Link>
+      <Link to={`/settings/mac/clean?agent=${encodeURIComponent(id)}`} className="btn shrink-0 text-[12.5px]">Clean workspace</Link>
     </div>
   );
 }

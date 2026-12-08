@@ -156,7 +156,7 @@ test("The inspector's Clean workspace button opens Clean filtered to that agent"
   await flush();
   assert.match(div.textContent!, /Workspace 21 GB/);
   const link = [...div.querySelectorAll("a")].find((a) => a.textContent === "Clean workspace")!;
-  assert.equal(link.getAttribute("href"), "/settings/clean?agent=agent%201");
+  assert.equal(link.getAttribute("href"), "/settings/mac/clean?agent=agent%201");
   unmount();
 });
 
@@ -171,7 +171,7 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   assert.match(div.textContent!, /1m 5s/);
   assert.equal(div.querySelector("[role=status]")!.textContent, "Sweeping workspaces before the restart");
   assert.ok(div.querySelector(".motion-safe\\:animate-star"), "the run indicator's star turns");
-  assert.equal(div.querySelector("a")!.getAttribute("href"), "/settings?log=sweep#workspaces");
+  assert.equal(div.querySelector("a")!.getAttribute("href"), "/settings/mac?log=sweep#workspaces");
   // The text and its log link are one wrapping sentence, not a narrow column with "log" beside it.
   const sentence = div.querySelector("[role=status]")!.parentElement!;
   assert.ok(sentence.contains(div.querySelector("a")) && sentence.classList.contains("whitespace-normal"), "the log link runs on after the text");

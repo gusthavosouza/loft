@@ -1,4 +1,4 @@
-// Settings: a field's label names its input, the (?) popover is outside the label, and "On this page" follows the scroll.
+// Settings: a field's label names its input, and the (?) popover is outside the label.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -12,13 +12,9 @@ for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "KeyboardEvent", 
 
 let vite: ViteDevServer;
 let SettingsField: any;
-let keepPin: (pin: { id: string; top: number | null } | null, scrollTop: number) => { id: string; top: number | null } | null;
-let settingsSections: (offers: object, inOrg: boolean) => (readonly [string, string])[];
-let cardInView: (ids: string[], tops: Record<string, number | undefined>, line: number, atBottom: boolean, pinned: string | null) => string;
 before(async () => {
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
   ({ SettingsField } = await vite.ssrLoadModule("/src/components/SettingsField.tsx"));
-  ({ cardInView, keepPin, settingsSections } = await vite.ssrLoadModule("/src/lib/settingsSpy.ts"));
 });
 after(() => vite.close());
 
@@ -118,37 +114,6 @@ test("the popover closes once its (?) scrolls off screen, and stays while the (?
   at(window.innerHeight + 5);
   scroll();
   assert.equal(b.getAttribute("aria-expanded"), "false", "below the bottom: closed");
-});
-
-test("On this page highlights the last card passed, the last one at the bottom, or the one just clicked", () => {
-  const ids = ["general", "backups", "push", "claude"];
-  const tops = { general: -900, backups: -300, push: 400, claude: 900 };
-  assert.equal(cardInView(ids, tops, 96, false, null), "backups");
-  assert.equal(cardInView(ids, { ...tops, push: 40 }, 96, false, null), "push");
-  assert.equal(cardInView(ids, tops, 96, true, null), "claude", "at the bottom, the last card");
-  assert.equal(cardInView(ids, tops, 96, true, "push"), "push", "at the bottom, the card clicked");
-  assert.equal(cardInView(ids, { backups: 500 }, 96, false, null), "general", "cards not on the page yet are skipped, and none passed leaves the first");
-});
-
-test("at the bottom: a click stays, scrolling by hand picks the last card, and a #hash card shows", () => {
-  const ids = ["voice", "claude-login", "mac-access"];
-  const tops = { voice: -400, "claude-login": 300, "mac-access": 560 }; // none of the last cards reaches the top
-  // Clicked "Claude login" then "Mac access" with the page already at the bottom: nothing scrolls, the click's pin shows.
-  const clicked = { id: "mac-access", top: 4465 };
-  assert.equal(cardInView(ids, tops, 96, true, keepPin(clicked, 4465)?.id ?? null), "mac-access");
-  // Scrolling by hand moves the scroller: the click's pin goes, and the bottom picks the last card.
-  assert.equal(keepPin({ id: "voice", top: 4000 }, 4465), null);
-  assert.equal(cardInView(ids, tops, 96, true, keepPin({ id: "voice", top: 4000 }, 4465)?.id ?? null), "mac-access");
-  // Loading /settings#claude-login: the pin has no position, so the page growing doesn't drop it.
-  const hash = { id: "claude-login", top: null };
-  assert.deepEqual(keepPin(hash, 4431), hash);
-  assert.equal(cardInView(ids, tops, 96, true, keepPin(hash, 4465)?.id ?? null), "claude-login");
-});
-
-test("the side nav lists every card in page order: Preferences after General in place of the one-toggle cards, Hand-offs in an org", () => {
-  const ids = (offers: object, org: boolean) => settingsSections(offers, org).map(([id]) => id);
-  assert.deepEqual(ids({}, false), ["general", "preferences", "backups", "workspaces", "github", "spend", "shortcuts", "push", "https", "claude-login"]);
-  assert.deepEqual(ids({ herdr: true, voice: true, mac_access: true }, true), ["general", "preferences", "backups", "handoffs", "workspaces", "github", "spend", "shortcuts", "herdr", "push", "https", "voice", "claude-login", "mac-access"]);
 });
 
 test("Toggle: the label and the hint both toggle the switch, and the (?) sits outside the label", async () => {
