@@ -227,9 +227,11 @@ pub fn missing_roles(state: &AppState, team: &str, ui: bool) -> Vec<&'static str
     roles.filter(|r| !team.iter().any(|t| t == r)).collect()
 }
 
-/// The Designer of `team` (a group), who runs the UI grill of a spec with UI tickets.
+/// The Designer of `team` (a group) who runs the UI grill of a spec with UI tickets: the first in list order that
+/// isn't running, else the first.
 pub fn designer(state: &AppState, team: &str) -> Option<Agent> {
-    team_agents(state, team).into_iter().find(|a| a.role == "designer")
+    let all: Vec<Agent> = team_agents(state, team).into_iter().filter(|a| a.role == "designer").collect();
+    all.iter().find(|a| !crate::agents::is_running(state, &a.id)).or(all.first()).cloned()
 }
 
 #[derive(serde::Deserialize)]
@@ -7600,6 +7602,12 @@ pub(crate) mod tests {
         add("Iris", "designer", "team-a");
         assert!(missing_roles(&st, "team-a", true).is_empty());
         assert!(designer(&st, "team-a").is_some_and(|d| d.name == "Iris") && designer(&st, "team-b").is_none());
+        // A second Designer runs the UI grill while the first is busy.
+        let iris = st.db.list_agents().unwrap().into_iter().find(|a| a.name == "Iris").unwrap();
+        add("Ines", "designer", "team-a");
+        assert!(designer(&st, "team-a").is_some_and(|d| d.name == "Iris"), "the first when both are free");
+        st.rt.lock().unwrap().running.insert(iris.id.clone(), std::sync::Arc::new(tokio::sync::Notify::new()));
+        assert!(designer(&st, "team-a").is_some_and(|d| d.name == "Ines"), "a free one while the first runs");
         assert_eq!(missing_roles(&st, " ", false), all, "no project, no team");
         // A group is one team across its projects; its agents leave their projects' teams.
         let mut b = add("Web", "qa", "team-b");
@@ -10332,6 +10340,40 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_value(&d.tickets[1].verdicts).unwrap(), json!({ "ci": "pending", "qa": "pending" }));
         let err = tool(&st, designer, "review_ticket", json!({ "number": 42, "verdict": "pass", "notes": "x" })).await.unwrap_err();
         assert_eq!(err, "#42 isn't waiting for a Designer review: only the project's ticket reviewers review tickets.");
+    }
+
+    #[tokio::test]
+    async fn two_designers_share_the_ui_tickets_and_each_keeps_its_ticket_rounds() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-two-designers", "octo/rv-two-designers");
+        let (mut store, mut api) = (ticket("Store", &[]), ticket("API", &[]));
+        (store["ui"], api["ui"]) = (json!(true), json!(true));
+        let (dev, team) = building_with(&st, &fake, name, &["designer", "designer"], vec![store, api]).await;
+        let pair = |a: &Agent| if a.id == team[0].id { (&team[0], &team[1]) } else { (&team[1], &team[0]) };
+
+        // #41 goes to one Designer, #42 (submitted while #41 waits) to the other.
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        let first = team.iter().find(|a| woken(&st, a).len() == 1).expect("one Designer woken for #41");
+        let (first, second) = pair(first);
+        assert!(woken(&st, second).is_empty());
+        assert_eq!(standing(&st, slug, 42).0, "started");
+        tool(&st, &dev, "submit_ticket", json!({ "number": 42, "commits": ["0123abcd"] })).await.unwrap();
+        assert_eq!(woken(&st, first).len(), 1, "not woken for #42");
+        assert_eq!(woken(&st, second).len(), 1);
+        assert!(woken(&st, second)[0].contains("review ticket #42"), "{}", woken(&st, second)[0]);
+
+        // Only the Designer #42 was sent to reviews it.
+        let err = tool(&st, first, "review_ticket", json!({ "number": 42, "verdict": "pass", "notes": "x" })).await.unwrap_err();
+        assert!(err.contains("only the agent it was sent to reviews it. Nothing was posted."), "{err}");
+        tool(&st, second, "review_ticket", json!({ "number": 42, "verdict": "changes", "notes": "The list overflows." })).await.unwrap();
+
+        // The first one is free again, but #42's second round goes back to the Designer who reviewed its first.
+        tool(&st, first, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "Matches." })).await.unwrap();
+        st.rt.lock().unwrap().running.remove(&first.id);
+        assert_eq!(standing(&st, slug, 42).0, "started");
+        tool(&st, &dev, "submit_ticket", json!({ "number": 42, "commits": ["1234567abc"] })).await.unwrap();
+        assert_eq!(woken(&st, second).len(), 2, "round 2 of #42");
+        assert!(woken(&st, first).len() == 1 && !crate::agents::is_running(&st, &first.id), "the free one isn't woken for #42");
     }
 
     #[tokio::test]

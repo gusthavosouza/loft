@@ -407,6 +407,9 @@ pub struct DeliveryTicket {
     /// A UI ticket (labelled `ui`): the team's Designer reviews it too, when the project has it review tickets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ui: bool,
+    /// The agent each reviewing role sent its reviews to (role → agent id): its later rounds go to the same one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reviewers: std::collections::BTreeMap<String, String>,
 }
 
 impl DeliveryTicket {
@@ -1642,28 +1645,30 @@ impl Db {
         Ok(out)
     }
 
-    /// The first agent (in list order) with `role` in `project`, decoding only that one row. `project` is
-    /// compared trimmed; an empty one matches nobody.
+    /// The first agent (in list order) with `role` in `project`.
     pub fn agent_with_role(&self, project: &str, role: &str) -> Result<Option<Agent>> {
+        Ok(self.agents_with_role(project, role)?.into_iter().next())
+    }
+
+    /// The agents with `role` in `project`, in list order. `project` is compared trimmed; an empty one matches nobody.
+    pub fn agents_with_role(&self, project: &str, role: &str) -> Result<Vec<Agent>> {
         let project = project.trim();
         if project.is_empty() {
-            return Ok(None);
+            return Ok(vec![]);
         }
         let c = self.0.lock().unwrap();
-        let data: Option<String> = c
-            .query_row(
-                // An agent works in `project` when it's its main project or one of its projects.
-                "SELECT data FROM agents a WHERE json_extract(data, '$.role') = ?1
-                   AND (trim(json_extract(data, '$.project')) = ?2 OR EXISTS (SELECT 1 FROM json_each(a.data, '$.projects') WHERE trim(value) = ?2))
-                 ORDER BY position, created_at LIMIT 1",
-                [role, project],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(match data {
-            Some(d) => Some(serde_json::from_str(&d)?),
-            None => None,
-        })
+        let mut st = c.prepare(
+            // An agent works in `project` when it's its main project or one of its projects.
+            "SELECT data FROM agents a WHERE json_extract(data, '$.role') = ?1
+               AND (trim(json_extract(data, '$.project')) = ?2 OR EXISTS (SELECT 1 FROM json_each(a.data, '$.projects') WHERE trim(value) = ?2))
+             ORDER BY position, created_at",
+        )?;
+        let rows = st.query_map([role, project], |r| r.get::<_, String>(0))?;
+        let mut out = vec![];
+        for r in rows {
+            out.push(serde_json::from_str(&r?)?);
+        }
+        Ok(out)
     }
 
     pub fn get_agent(&self, id: &str) -> Result<Option<Agent>> {
