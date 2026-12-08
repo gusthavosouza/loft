@@ -1,0 +1,183 @@
+// The top bar in jsdom (#1025): Needs you's one count, the status pill and its "This Mac" menu, and the readings in the
+// bar or in the menu by the setting, applied as Settings saves it. jsdom has no layout: the width rules are classes.
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { createServer, type ViteDevServer } from "vite";
+import { act, createElement as h, type ReactNode } from "react";
+
+const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/", pretendToBeVisual: true });
+Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "KeyboardEvent", "CustomEvent", "localStorage", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) Object.assign(globalThis, { [k]: (dom.window as any)[k] });
+const matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+Object.assign(dom.window, { matchMedia });
+// The event stream: opens at once, and a test sends events through `send`.
+let stream: { onopen: (() => void) | null; onmessage: ((m: { data: string }) => void) | null } | null = null;
+Object.assign(globalThis, {
+  matchMedia,
+  EventSource: class {
+    onopen: (() => void) | null = null;
+    onmessage: ((m: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() {
+      stream = this;
+      setTimeout(() => this.onopen?.(), 0);
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  },
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+});
+
+const item = (id: string, type: string, seen: boolean) => ({ id, type, urgency: 3, agent: null, task_id: null, title: id, reason: "", text: "", created_at: "2026-12-08T10:00:00Z", age_seconds: 0, links: [], actions: [], project: null, seen });
+let needsYou = [item("question:q1", "question", false), item("permission:p1", "permission", true), item("question:q2", "question", true)];
+globalThis.fetch = (async (url: string) => {
+  const json = (v: unknown) => new Response(JSON.stringify(v));
+  if (url.includes("/api/settings")) return json({ settings: { readings_in_bar: false, show_simulator: false } });
+  if (url.includes("/api/info")) return json({ platform: "macos", features: [] });
+  if (url.includes("/api/needs-you")) return json({ version: 1, count: needsYou.length, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: needsYou });
+  if (url.includes("/api/update")) return json({ phase: "waiting", current: "9d45796", latest: "abc1234", running_agents: 6, error: null, why: null, branch: "main" });
+  if (url.includes("/api/usage")) return json({ windows: [{ key: "five_hour", label: "session", percent: 48, resets_at: null }, { key: "seven_day", label: "week", percent: 48.4, resets_at: null }], error: null });
+  if (url.includes("/api/system")) return json({ cpu_temp_c: 78.2, level: "nominal", mem_used_bytes: 73 * 2 ** 30, mem_total_bytes: 100 * 2 ** 30, mem_level: "high", sampled_at: null });
+  if (url.includes("/api/agents")) return json([]);
+  return new Promise(() => {});
+}) as typeof fetch;
+
+let vite: ViteDevServer;
+let MemoryRouter: (p: object) => ReactNode;
+let createRoot: typeof import("react-dom/client").createRoot;
+before(async () => {
+  ({ createRoot } = await import("react-dom/client"));
+  vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
+  ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
+});
+after(() => vite.close());
+
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const send = (ev: object) => act(async () => stream!.onmessage!({ data: JSON.stringify(ev) }));
+async function render(at = "/") {
+  const { TopBar } = await vite.ssrLoadModule("/src/components/TopBar.tsx");
+  const { useLiveConnection } = await vite.ssrLoadModule("/src/lib/events.ts");
+  function Bar() {
+    return h(TopBar, { live: useLiveConnection() });
+  }
+  const div = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(div);
+  await act(async () => root.render(h(MemoryRouter as any, { initialEntries: [at] }, h(Bar))));
+  for (let i = 0; i < 4; i++) await flush();
+  return { div, done: () => act(() => root.unmount()) };
+}
+const needsYouButton = (div: Element) => div.querySelector<HTMLAnchorElement>('a[href="/needs-you"]')!;
+const pill = (div: Element) => div.querySelector<HTMLButtonElement>('button[aria-label^="This Mac"]')!;
+const menu = (div: Element) => div.querySelector('[role=dialog][aria-label="This Mac"]');
+const bar = (div: Element) => div.querySelector('[role=group][aria-label="Usage and this Mac"]');
+
+test("Needs you shows one count, in the warn tone: what's unseen plus every pending permission, seen or not", async () => {
+  needsYou = [item("question:q1", "question", false), item("permission:p1", "permission", true), item("question:q2", "question", true)];
+  const { div, done } = await render();
+  try {
+    const b = needsYouButton(div);
+    assert.equal(b.textContent, "Needs you2");
+    assert.equal(b.getAttribute("aria-label"), "Needs you: 2 things need you");
+    assert.ok(b.querySelector(".bg-warn"), "the count is in the warn tone");
+    assert.ok(b.classList.contains("btn"));
+    // No shield of its own any more: the permission is in this one count.
+    assert.equal(div.querySelector('[aria-label$="pending"]'), null);
+
+    // The permission is answered: its event counts at once, without waiting for the list's own.
+    needsYou = [item("question:q1", "question", false)];
+    await send({ type: "permission", request: { id: "p1", status: "allowed_once" } });
+    await flush();
+    assert.equal(needsYouButton(div).textContent, "Needs you1");
+
+    // Everything seen: a quiet ghost button with no count.
+    needsYou = [item("question:q1", "question", true)];
+    await send({ type: "needs_you", count: 1, urgent: 0, new: 0, new_urgent: 0, ids: ["question:q1"] });
+    await flush();
+    const quiet = needsYouButton(div);
+    assert.equal(quiet.textContent, "Needs you");
+    assert.equal(quiet.getAttribute("aria-label"), "Needs you: Nothing needs you");
+    assert.ok(quiet.classList.contains("btn-ghost") && !quiet.classList.contains("btn"), "ghost");
+  } finally {
+    done();
+  }
+});
+
+test("the pill says live and the update's notice; its menu has the time, Loft, Update, the readings and the Settings link", async () => {
+  const { div, done } = await render();
+  try {
+    const p = pill(div);
+    assert.equal(p.textContent, "live·update waiting");
+    assert.equal(p.getAttribute("aria-label"), "This Mac: live, update waiting");
+    // Below 1280 the notice gives way to its dot (the readings are in the menu).
+    assert.deepEqual([...p.querySelectorAll(".max-xl\\:hidden")].map((s) => s.textContent), ["·", "update waiting"]);
+    assert.equal(menu(div), null);
+
+    await act(async () => p.click());
+    const m = menu(div)!;
+    assert.equal(p.getAttribute("aria-expanded"), "true");
+    assert.match(m.textContent!, /^This Mac \d{1,2}:\d{2}/, "the time");
+    assert.match(m.textContent!, /LoftLiveruns 9d45796/);
+    assert.match(m.querySelector("[data-update]")!.textContent!, /^UpdateWaiting for 6 agentsmain$/);
+    const rows = [...m.querySelectorAll("[data-reading]")];
+    assert.deepEqual(rows.map((r) => r.textContent), ["Session48%", "Week48%", "RAM73%", "Temp78°"]);
+    assert.ok(rows.every((r) => !r.classList.contains("xl:hidden")), "Menu: the readings stay in the menu at every width");
+    assert.ok(rows[2].querySelector(".bg-warn"), "high memory in the warn tone");
+    assert.equal(m.querySelector("a")!.getAttribute("href"), "/settings#preferences");
+    assert.equal(bar(div), null, "Menu: no meters in the bar");
+
+    // Esc closes it.
+    await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape" })));
+    assert.equal(menu(div), null);
+  } finally {
+    done();
+  }
+});
+
+test("Bar puts the readings in the bar from 1280 px, and the menu then keeps only Loft and Update; the saved setting applies at once", async () => {
+  const { SETTINGS_SAVED } = await vite.ssrLoadModule("/src/pages/Settings.tsx");
+  const { div, done } = await render();
+  try {
+    assert.equal(bar(div), null);
+    await act(async () => window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: { readings_in_bar: true } })));
+    const meters = bar(div)!;
+    assert.ok(meters, "Saved as Bar: the meters show without a reload");
+    assert.equal(meters.textContent, "Session48%Week48%RAM73%Temp78°");
+    assert.ok(meters.classList.contains("max-xl:hidden"), "below 1280 they always go in the menu");
+    // With the meters in the bar the notice gives way below 1440 already.
+    assert.equal(pill(div).querySelectorAll(".max-\\[90rem\\]\\:hidden").length, 2);
+
+    await act(async () => pill(div).click());
+    const rows = [...menu(div)!.querySelectorAll("[data-reading]")];
+    assert.equal(rows.length, 4);
+    assert.ok(rows.every((r) => r.classList.contains("xl:hidden")), "in the menu only below 1280");
+    assert.ok(menu(div)!.querySelector("[data-update]"), "Loft and Update stay");
+
+    await act(async () => window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: { readings_in_bar: false } })));
+    assert.equal(bar(div), null, "back to Menu");
+  } finally {
+    done();
+  }
+});
+
+test("Home is a tab, lit on the Home's Overview and Stats, and hidden below 768 px where the logo is Home", async () => {
+  const { div, done } = await render();
+  try {
+    const home = div.querySelector('header nav a[aria-label="Home"]')!;
+    assert.equal(home.getAttribute("aria-current"), "page");
+    assert.ok(home.parentElement!.classList.contains("max-md:hidden"));
+    assert.equal(div.querySelector('a[aria-label="Loft home"]')!.getAttribute("href"), "/");
+    assert.ok(pill(div).parentElement!.classList.contains("max-md:hidden"), "the pill hides below 768 too");
+  } finally {
+    done();
+  }
+  for (const [at, lit] of [["/stats", "page"], ["/projects", null]] as const) {
+    const { div, done } = await render(at);
+    try {
+      assert.equal(div.querySelector('header nav a[aria-label="Home"]')!.getAttribute("aria-current"), lit, at);
+    } finally {
+      done();
+    }
+  }
+});

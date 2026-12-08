@@ -261,7 +261,7 @@ test("/live with the settings unreadable goes Home instead of a blank page; Home
   }
 });
 
-test("with Live view and Simulator both on, the tab labels hide below lg and the bar tightens below 27rem, so six tabs fit a tablet's and a phone's bar", async () => {
+test("the tab labels hide below lg (xl with Live view and Simulator both on), and seven tabs tighten the bar below 27rem, so six icons fit a phone's bar", async () => {
   const labels = async (sim: boolean) => {
     showLiveView = true;
     showSimulator = sim;
@@ -277,8 +277,8 @@ test("with Live view and Simulator both on, the tab labels hide below lg and the
       showSimulator = false;
     }
   };
-  assert.deepEqual(await labels(true), [["Projects", "Agents", "Issues", "Saved", "Live view", "Simulator"], ["max-lg:hidden"], ["27,24"], "27"]);
-  assert.deepEqual(await labels(false), [["Projects", "Agents", "Issues", "Saved", "Live view"], ["max-md:hidden"], ["24"], "24"], "five tabs keep main's breakpoints");
+  assert.deepEqual(await labels(true), [["Home", "Projects", "Agents", "Issues", "Saved", "Live view", "Simulator"], ["max-xl:hidden"], ["27,24"], "27"]);
+  assert.deepEqual(await labels(false), [["Home", "Projects", "Agents", "Issues", "Saved", "Live view"], ["max-lg:hidden"], ["24"], "24"], "five icons on a phone (Home hides) keep main's breakpoints");
 });
 
 test("the Settings switch shows and hides Home's Open live view link as it saves", async () => {

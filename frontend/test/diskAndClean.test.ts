@@ -162,34 +162,17 @@ test("The inspector's Clean workspace button opens Clean filtered to that agent"
 
 const sweepLog = { at: new Date().toISOString(), what: "Sweep before update", title: "Sweep before update…", running: true, ended_at: null, sweep: true, lines: [], skipped: [], freed_bytes: 0, removed: 0, failed: 0 };
 
-test("while a restart sweeps, the navbar says so with the run indicator and links to the sweep's log; no Restart button", async () => {
+test("while a restart sweeps, the status menu's Update row says so with the run indicator and links to the sweep's log; no Restart button", async () => {
   const since = new Date(Date.now() - 65_000).toISOString();
-  api.update = async () => ({ phase: "restart", current: "abc", latest: null, running_agents: 0, error: null, why: null, before_restart: { what: "sweeping", since } });
-  const { UpdateStatus } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
-  const { div, unmount } = await render(h(UpdateStatus, { live: true }));
+  const s = { phase: "restart", current: "abc", latest: null, running_agents: 0, error: null, why: null, before_restart: { what: "sweeping", since } };
+  const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const { div, unmount } = await render(h(UpdateRow, { s }));
   await flush();
   assert.match(div.textContent!, /1m 5s/);
   assert.equal(div.querySelector("[role=status]")!.textContent, "Sweeping workspaces before the restart");
   assert.ok(div.querySelector(".motion-safe\\:animate-star"), "the run indicator's star turns");
   assert.equal(div.querySelector("a")!.getAttribute("href"), "/settings?log=sweep#workspaces");
   assert.equal([...div.querySelectorAll("button")].find((b) => b.textContent === "Restart"), undefined);
-  unmount();
-});
-
-test("in a tight navbar the branch is left out whole, with its dot, not shrunk to '·…'", async () => {
-  api.update = async () => ({ phase: "waiting", current: "abc", latest: "def", running_agents: 1, error: null, why: null, branch: "develop" });
-  const { UpdateStatus } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
-  const { div, unmount } = await render(h(UpdateStatus, { live: true }));
-  await flush();
-  const branch = div.querySelector("[data-branch]")!;
-  assert.equal(branch.textContent, "· develop");
-  // jsdom has no layout: the classes that do it. A one-line box that wraps and hides its second line, after a zero-width
-  // first item, so a branch that doesn't fit wraps out of sight; the branch itself can't shrink below its width.
-  const box = branch.parentElement!;
-  for (const c of ["flex", "flex-wrap", "h-[1lh]", "overflow-hidden", "min-w-0"]) assert.ok(box.classList.contains(c), c);
-  assert.equal(box.firstElementChild!.textContent, "\u200b", "a zero-width space gives the first line its height");
-  assert.notEqual(box.firstElementChild, branch);
-  assert.ok(!branch.classList.contains("min-w-0"), "the branch wraps rather than shrinks");
   unmount();
 });
 

@@ -19,6 +19,7 @@ import { FloatingBar } from "../components/FloatingBar";
 import { ConfirmDialog } from "../components/Dialog";
 import { Toggle } from "../components/Toggle";
 import { Meter } from "../components/Meter";
+import { ElasticPill } from "../components/ElasticPill";
 import { ClaudeLoginSection } from "./ClaudeLogin";
 import { HerdrSetup } from "./HerdrSetup";
 import { LeadDeliveryOption } from "./LeadDeliveryOption";
@@ -450,6 +451,26 @@ function useCardInView(ready: boolean, ids: string[]) {
   return { current, pin };
 }
 
+/** Where the top bar shows session, week, RAM and temperature: as meters in the bar, or in its status menu (the default). */
+function Readings({ inBar, onChange }: { inBar: boolean; onChange: (inBar: boolean) => void }) {
+  return (
+    <div className="flex items-center gap-3 py-3">
+      <div className="min-w-0 flex-1">
+        <div id="readings-label" className="text-[13.5px] text-fg">Session, week, RAM and temperature</div>
+        <div className="text-[11.5px] text-fg-3">{inBar ? "Always in the bar. In a narrow window they move into the status menu." : "In the status menu, behind the live pill."}</div>
+      </div>
+      <div role="group" aria-labelledby="readings-label" className="relative flex shrink-0 rounded-full border border-line bg-ink-900 p-0.5">
+        <ElasticPill className="inset-y-0.5 bg-white/10" />
+        {([["Bar", true], ["Menu", false]] as const).map(([name, v]) => (
+          <button key={name} type="button" data-tab aria-pressed={inBar === v} onClick={() => onChange(v)} className={cx("hit-44 rounded-full px-3 py-1 text-[12px]", inBar === v ? "text-fg" : "text-fg-3 hover:text-fg")}>
+            {name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const offers = useOffered();
   const mac = useMachine();
@@ -646,6 +667,7 @@ export default function SettingsPage() {
               />
             </div>
             <LeadDeliveryOption />
+            <Readings inBar={!!draft.readings_in_bar} onChange={(v) => set("readings_in_bar", v)} />
             {offers.simulator && (
               <div className="py-3">
                 <Toggle

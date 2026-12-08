@@ -29,6 +29,8 @@ pub struct Settings {
     pub show_simulator: bool,
     /// Show the Live view (one team at a glance) in the web navbar, and offer its route. Off by default.
     pub show_live_view: bool,
+    /// Session, week, RAM and temperature as meters in the web top bar; off (the default) puts them in its status menu.
+    pub readings_in_bar: bool,
     /// Give every agent Loft's messaging rules (see `agents::MESSAGING_RULES`). On by default.
     pub messaging_rules: bool,
     /// GitHub publishing as Settings kept it before it moved to each project's Project settings (#467): read from
@@ -103,6 +105,7 @@ impl Default for Settings {
             update_from: String::new(),
             show_simulator: false,
             show_live_view: false,
+            readings_in_bar: false,
             auto_publish_all: None,
             messaging_rules: true,
             auto_publish: vec![],
@@ -401,6 +404,16 @@ mod tests {
         assert!(!runnable(&dir.join("codex").to_string_lossy()));
         assert!(runnable("cmd"), "cmd.exe, on PATH");
         assert!(!runnable(r"bin\claude"), "relative");
+    }
+
+    #[test]
+    fn the_readings_go_in_the_menu_until_the_user_puts_them_in_the_bar() {
+        let s = store(r#"{ "projects_dir": "PROJECTS" }"#);
+        assert!(!s.get().readings_in_bar, "settings saved before it");
+        let mut bar = s.get();
+        bar.readings_in_bar = true;
+        s.save(bar).unwrap();
+        assert!(s.get().readings_in_bar);
     }
 
     #[test]

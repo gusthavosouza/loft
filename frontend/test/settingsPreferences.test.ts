@@ -66,3 +66,20 @@ test("in an org, On this page lists Hand-offs", async () => {
   assert.ok(onThisPage(div).includes("#handoffs"));
   unmount();
 });
+
+test("the readings' Bar/Menu control starts on Menu, and saving Bar sends it", async () => {
+  const sent: any[] = [];
+  api.saveSettings = async (s: any) => (sent.push(s), { settings: { ...s, github_token: "" }, github_token_set: false, restart_fields: [], pending_restart: [], running_agents: 0 });
+  const { div, unmount } = await render();
+  const group = div.querySelector("#preferences [role=group][aria-labelledby=readings-label]")!;
+  const pressed = () => [...group.querySelectorAll("button[aria-pressed=true]")].map((b) => b.textContent);
+  assert.equal(document.getElementById("readings-label")!.textContent, "Session, week, RAM and temperature");
+  assert.deepEqual(pressed(), ["Menu"], "Menu by default, as the server leaves it out");
+  await act(async () => [...group.querySelectorAll("button")].find((b) => b.textContent === "Bar")!.click());
+  assert.deepEqual(pressed(), ["Bar"]);
+  const save = [...div.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+  await act(async () => save.click());
+  await flush();
+  assert.equal(sent.at(-1).readings_in_bar, true);
+  unmount();
+});

@@ -29,6 +29,8 @@ test("a switch is warned about before it's saved, also going back, without namin
   assert.equal(SWITCH_WARNING, "Saving switches Loft to this branch: it rebuilds and restarts once no agent runs. An older branch may not read data a newer build wrote.");
 });
 
-test("the waiting label is short enough for the navbar", () => {
-  assert.equal(updateView(status({ phase: "waiting", latest: "def5678" }))?.label, "update waiting for agents");
+test("the waiting label is short enough for the top bar's pill, and its menu says what it waits for", () => {
+  assert.equal(updateView(status({ phase: "waiting", latest: "def5678" }))?.label, "update waiting");
+  assert.equal(updateView(status({ phase: "waiting", latest: "def5678", running_agents: 6 }))?.state, "Waiting for 6 agents");
+  assert.equal(updateView(status({ phase: "waiting", latest: "def5678", running_agents: 1 }))?.state, "Waiting for 1 agent");
 });

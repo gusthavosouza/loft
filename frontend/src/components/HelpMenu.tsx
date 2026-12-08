@@ -16,7 +16,7 @@ import { Tip } from "./HoverTip";
 
 const REPO = "https://github.com/get-loft/loft";
 
-/** The top bar's Help (?): Talk (the top bar has no mic), shortcuts, chat commands, search, the glossary and the repo. On a phone, where the live dot
+/** The top bar's Help (?): Talk (the top bar has no mic), shortcuts, chat commands, search, the glossary and the repo. Below 768 px, where the status pill
  *  doesn't fit, it also says whether the event stream is connected. */
 export function HelpMenu({ live }: { live: boolean }) {
   const [open, setOpen] = useState(false);
@@ -58,11 +58,11 @@ export function HelpMenu({ live }: { live: boolean }) {
       </Tip>
       {open && (
         <div role="menu" aria-label="Help" className="absolute right-0 top-full z-50 mt-2 flex w-64 flex-col rounded-lg border border-line-strong bg-ink-800/95 p-1 shadow-xl backdrop-blur">
-          <div className="flex items-center gap-2 px-2.5 py-1.5 text-[12.5px] text-fg-2 sm:hidden">
+          <div className="flex items-center gap-2 px-2.5 py-1.5 text-[12.5px] text-fg-2 md:hidden">
             <span className={cx("size-1.5 rounded-full", live ? "bg-good" : "bg-bad")} />
             {live ? "Connected" : "Reconnecting…"}
           </div>
-          <hr className="my-1 border-line sm:hidden" />
+          <hr className="my-1 border-line md:hidden" />
           {voice && (
             <button role="menuitem" autoFocus className={row} onClick={pick(() => openTalk())}>
               <Mic className="size-3.5 text-fg-3" /> Talk to an agent {kbd("T")}
