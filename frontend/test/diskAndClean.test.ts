@@ -256,7 +256,7 @@ test("an update from another branch waits for 'Update to <sha>' in the status me
   const { div, unmount } = await render(h("div", {}, h(UpdateRow, { s }), h(Toaster)));
   await flush();
   const bar = div.querySelector("[data-update]")!;
-  assert.equal(bar.querySelector("[data-update-label]")!.textContent, "Update available");
+  assert.equal(bar.querySelector("[data-update-label]")!.textContent, "Available");
   assert.match(bar.getAttribute("title")!, /^def5678 from develop is available: Add the Update click\. It installs only when you click Update to def5678\./);
   const button = () => bar.querySelector("button")!;
   assert.equal(button().textContent, "Update to def5678");

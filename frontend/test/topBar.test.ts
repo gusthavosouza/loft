@@ -225,7 +225,7 @@ test("an update that waits for the click: the pill says so (its dot below 1280),
 
     await act(async () => p.click());
     const row = menu(div)!.querySelector("[data-update]")!;
-    assert.equal(row.querySelector("[data-update-label]")!.textContent, "Update available");
+    assert.equal(row.querySelector("[data-update-label]")!.textContent, "Available");
     assert.equal(row.querySelector("[data-subject]")!.textContent, "Fix the Needs you count");
     assert.equal(row.querySelector("[data-branch]")!.textContent, "develop");
     const button = [...row.querySelectorAll("button")].find((b) => b.textContent === "Update to abc1234")!;
