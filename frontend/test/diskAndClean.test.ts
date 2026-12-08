@@ -202,7 +202,7 @@ test("in a tight navbar the branch, then the label, is left out whole, never cut
   unmount();
 });
 
-test("in a tight navbar a status keeps its full sentence in the tooltip; a held restart's line is cut with an ellipsis (#1011)", async () => {
+test("in a tight navbar a status keeps its full sentence in the tooltip; without a button its label stays, cut with an ellipsis (#1011, #1059)", async () => {
   const { UpdateStatus } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
   const since = new Date().toISOString();
   const cases = [
@@ -223,9 +223,16 @@ test("in a tight navbar a status keeps its full sentence in the tooltip; a held 
     assert.ok(root.getAttribute("title")!.length > 0, "the tooltip has it in full");
     if (label.getAttribute("role") === "status") {
       for (const c of ["min-w-0", "truncate"]) assert.ok(label.classList.contains(c), `${text}: ${c}`);
-    } else {
+    } else if (over.phase === "restart") {
+      // A button says the state: the label may leave whole, like the branch.
       const branch = div.querySelector("[data-branch]");
       assert.ok(branch?.parentElement === label.parentElement, `${text}: label and branch share the wrapping box`);
+      assert.ok(!label.classList.contains("truncate"), `${text}: never cut`);
+    } else {
+      // No button: the label is the state, so it stays beside the dot, cut as the last resort (#1059).
+      for (const c of ["min-w-0", "truncate"]) assert.ok(label.classList.contains(c), `${text}: ${c}`);
+      assert.ok(label.previousElementSibling?.classList.contains("rounded-full"), `${text}: beside its dot`);
+      assert.ok(div.querySelector("[data-branch]")?.parentElement === label.parentElement!.parentElement, `${text}: the branch still leaves whole`);
     }
     unmount();
   }

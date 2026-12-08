@@ -62,18 +62,29 @@ export function UpdateStatus({ live }: { live: boolean }) {
     setSent(true);
   });
   const working = ask.busy || (sent && !s.why?.startsWith("restart failed"));
+  const hasButton = s.phase === "available" || s.phase === "restart";
   // A grid, so only the first column gives way when the bar is tight (down to the dot): the button is always whole,
   // and never runs over the meter beside it.
   return (
     <span className="grid grid-flow-col grid-cols-[minmax(0.375rem,max-content)] items-center gap-x-1.5 whitespace-nowrap font-mono text-[11px] text-fg-3" title={`${title} Loft ${runningOn(s)}.`}>
-      {/* The branch gives way first, then the label; the tooltip has both. Each shows whole or not at all: in this
-          wrapping box one that doesn't fit wraps onto a line the box hides. The dot keeps line one, at its right end
-          when the label is gone, so it stays beside the button. */}
+      {/* The branch gives way first, then the label; the tooltip has both. The branch shows whole or not at all: in
+          this wrapping box one that doesn't fit wraps onto a line the box hides. With a button, which says the state,
+          the label does too, and the dot keeps line one, at its right end, beside the button. Without one the label is
+          the state: it stays beside the dot, cut with an ellipsis as the last resort. */}
       <span className="flex h-[1lh] flex-wrap justify-end gap-x-1.5 overflow-hidden">
-        <span className="flex h-[1lh] items-center" aria-hidden="true">
-          <span className={cx("size-1.5 rounded-full", dot)} />
-        </span>
-        <span data-update-label>{label}</span>
+        {hasButton ? (
+          <>
+            <span className="flex h-[1lh] items-center" aria-hidden="true">
+              <span className={cx("size-1.5 rounded-full", dot)} />
+            </span>
+            <span data-update-label>{label}</span>
+          </>
+        ) : (
+          <span className="flex h-[1lh] min-w-0 items-center gap-x-1.5">
+            <span className={cx("size-1.5 shrink-0 rounded-full", dot)} aria-hidden="true" />
+            <span data-update-label className="min-w-0 truncate">{label}</span>
+          </span>
+        )}
         {s.branch && <span data-branch className="text-fg-2">· {s.branch}</span>}
       </span>
       {s.phase === "available" && <UpdateToButton s={s} bar />}
@@ -117,7 +128,8 @@ export function UpdateToButton({ s, bar = false }: { s: Status; bar?: boolean })
         pendingLabel="Updating…"
         onClick={update}
       >
-        Update to <span className="font-mono">{sha}</span>
+        {/* One child, so the button's gap doesn't add to the space before the sha. */}
+        <span>Update to <span className="font-mono">{sha}</span></span>
       </ActionButton>
       {!bar && <ErrorLine error={ask.error} className="basis-full text-[12px]" />}
     </>
