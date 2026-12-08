@@ -60,9 +60,9 @@ export function LeadDeliveryOption() {
         help="On: the team's Lead can start a published spec's Delivery and resume one stalled for a transient reason (usage limit, API error), within the limits below. You still decide what is in Needs you, and merge."
         end
       />
-      <label className="flex items-center gap-2">
+      <label className="flex min-w-0 items-center gap-2">
         <span className="text-[12px] text-fg-3">Project</span>
-        <select className="input w-auto py-1 text-[12.5px]" value={project} onChange={(e) => setProject(e.target.value)}>
+        <select className="input w-auto min-w-0 max-w-full py-1 text-[12.5px]" value={project} onChange={(e) => setProject(e.target.value)}>
           {projects.map((p) => <option key={p} value={p}>{p}</option>)}
         </select>
       </label>

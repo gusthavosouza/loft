@@ -6,11 +6,11 @@ export function restartDisabled(s: Pick<UpdateStatus, "running_agents" | "why">,
   return (busy && !failed) || s.running_agents > 0;
 }
 
-/** What a held restart says, and for a sweep or a clean the Settings → Disk link that opens that run's live log. */
+/** What a held restart says, and for a sweep or a clean the Settings → This Mac → Disk link that opens that run's live log. */
 export function heldRestart(what: NonNullable<UpdateStatus["before_restart"]>["what"], runs = 0): { text: string; log: string | null } {
   if (what === "runs") return { text: `Waiting for ${runs} run${runs === 1 ? "" : "s"} to finish before restarting`, log: null };
   const text = { sweeping: "Sweeping workspaces before the restart", sweep: "Waiting for a sweep before the restart", clean: "Waiting for a clean before the restart" }[what];
-  return { text, log: `/settings?log=${what === "clean" ? "clean" : "sweep"}#workspaces` };
+  return { text, log: `/settings/mac?log=${what === "clean" ? "clean" : "sweep"}#workspaces` };
 }
 
 /** The wait to show in the navbar, in any phase: after a normal update it is still `updating` while the restart waits. */

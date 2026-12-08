@@ -280,7 +280,7 @@ function TalkDialog({ wanted, close }: { wanted: string | null; close: () => voi
             <p className="text-[15px] font-medium">{retryText ? "Not sent" : micOff ? "Loft can't use the microphone" : "Voice stopped"}</p>
             <p className="text-[13px] text-fg-2">{step.message}</p>
             {needsHttps && (
-              <a className="text-[13px] text-accent underline" href="/settings#https">
+              <a className="text-[13px] text-accent underline" href="/settings/devices#https">
                 Settings → Https on the tailnet
               </a>
             )}

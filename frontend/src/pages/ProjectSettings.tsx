@@ -368,7 +368,7 @@ function ActionsMinutes({ project }: { project: string }) {
     api.projectActions(project).then(setA).catch((e) => setErr(errorText(e)));
   }, [project]);
   const settingsLink = (
-    <Link to="/settings#github" className="text-accent hover:underline">
+    <Link to="/settings/accounts#github" className="text-accent hover:underline">
       Settings → GitHub API
     </Link>
   );

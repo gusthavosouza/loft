@@ -6,7 +6,7 @@ import ProjectsPage from "./pages/Projects";
 import ProjectPage from "./pages/ProjectPage";
 import ProjectSettingsPage, { OldProjectSettings } from "./pages/ProjectSettings";
 import AgentsPage from "./pages/agents/AgentsPage";
-import SettingsPage from "./pages/Settings";
+import SettingsPage, { OldSettings } from "./pages/Settings";
 import LiveViewPage from "./pages/LiveView";
 import CleanPage from "./pages/Clean";
 import SimulatorPage from "./pages/Simulator";
@@ -85,8 +85,10 @@ export default function App() {
           <Route path="/saved/:id" element={<SavedPage />} />
           <Route path="/simulator" element={<SimulatorRoute />} />
           <Route path="/live" element={<LiveViewPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/settings" element={<OldSettings />} />
+          <Route path="/settings/:page" element={<SettingsPage />} />
           <Route path="/settings/clean" element={<CleanPage />} />
+          <Route path="/settings/mac/clean" element={<CleanPage />} />
         </Routes>
       </main>
     </div>

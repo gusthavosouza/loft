@@ -14,7 +14,7 @@ import { CleanLogView, CopyCommands, EQUIVALENT } from "../components/CleanLog";
 import { usePoll } from "../hooks/usePoll";
 import { Count, PageHeader } from "../components/PageHeader";
 
-/** Clean: every agent's workspace items in a full-screen table at `/settings/clean`, to filter, tick and delete. */
+/** Clean: every agent's workspace items in a full-screen table at `/settings/mac/clean` (the old `/settings/clean` too), to filter, tick and delete. */
 export default function CleanPage() {
   const [s, setS] = useState<WorkspaceSizes | null>(null);
   const [left, setLeft] = useState<Record<string, LeftProcess[]>>({});
@@ -103,7 +103,7 @@ export default function CleanPage() {
         {/* The header keeps its own space under it: no gap after it. */}
         <div className="-mb-3">
           <PageHeader
-            back={{ to: "/settings#workspaces", label: "Settings" }}
+            back={{ to: "/settings/mac#workspaces", label: "Settings · This Mac" }}
             title="Clean up"
             counts={s && <Count>{s.agents.length} workspaces · {fmtBytes(s.agents.reduce((n, a) => n + a.bytes, 0))}</Count>}
             subtitle="What each agent keeps on disk and what can go. Loft never deletes work that isn't pushed."

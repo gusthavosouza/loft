@@ -178,7 +178,7 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
             ) : (
               <span>{view && "Updates install when the agents are idle."}</span>
             )}
-            <Link to="/settings#preferences" onClick={() => setOpen(false)} className="text-accent hover:underline">
+            <Link to="/settings/general#top-bar" onClick={() => setOpen(false)} className="text-accent hover:underline">
               Settings
             </Link>
           </div>

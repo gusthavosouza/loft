@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { RotateCw, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useParams } from "react-router";
+import { CircleUser, Download, Keyboard, Monitor, RotateCw, SlidersHorizontal, Smartphone, TriangleAlert, type LucideIcon } from "lucide-react";
 import { api, type ActionsAccount, type ActionsAccounts, type AgentsSummary, type BackupStatus, type GithubBudget, type Settings, type SettingsView } from "../lib/api";
 import { ESTIMATE_COMMAND, limitLine, monthName, parseMinutes, planLabel, percentText, resetLine, usageLine, usagePercent, usageTone, type PlanName } from "../lib/includedUsage";
 import { exactDollars } from "../lib/usage";
@@ -11,7 +12,8 @@ import { HttpsAccess } from "./HttpsAccess";
 import { VoiceOnThisMac } from "./VoiceOnThisMac";
 import { SettingsCard } from "../components/SettingsCard";
 import { SettingsField as Field } from "../components/SettingsField";
-import { cardInView, keepPin, settingsSections, type Pin } from "../lib/settingsSpy";
+import { SETTINGS_PAGES, settingsHref, settingsPageOf, type SettingsPageId } from "../lib/settingsPages";
+import { SettingsNav } from "../components/SettingsNav";
 import { Callout, ErrorLine } from "../components/Callout";
 import { ActionButton } from "../components/ActionButton";
 import { errorText, useAction } from "../lib/useAction";
@@ -31,8 +33,6 @@ import { comboFromEvent, fixedShortcuts, formatCombo, isReserved, loadCombos, no
 import { Keys } from "../components/Shortcuts";
 import { usePoll } from "../hooks/usePoll";
 import { useMachine, useOffered } from "../hooks/useOffered";
-import { useWhisper } from "../hooks/voice";
-import { sectionTitle } from "../lib/voiceSetup";
 import { useOrg, type RiskLimit } from "../lib/org";
 import { RiskSlider } from "../components/RiskSlider";
 import { PageHeader } from "../components/PageHeader";
@@ -67,15 +67,16 @@ const SOURCE_LABELS: Record<string, string> = {
   other: "Other",
 };
 
-/** What's left of GitHub's hourly limit (shared with the agents' own `gh`), where Loft's requests went, and each
- *  Billing account's Actions minutes this month against its Included usage. */
-function GithubUsage() {
+/** GitHub: Loft's token (`children`), what's left of GitHub's hourly limit (shared with the agents' own `gh`), where
+ *  Loft's requests went, and each Billing account's Actions minutes this month against its Included usage. */
+function GithubUsage({ children }: { children: ReactNode }) {
   const [b, setB] = useState<GithubBudget | null>(null);
   usePoll(() => api.githubBudget().then(setB).catch(() => {}), 15_000);
   const at = (s: number) => fmtClock(s);
   const rows = Object.entries(b?.by_source ?? {}).sort((x, y) => y[1].requests - x[1].requests);
   return (
-    <SettingsCard id="github" title="GitHub API">
+    <SettingsCard id="github" title="GitHub">
+      {children}
       {!b || Object.keys(b.resources).length === 0 ? (
         <p className="text-[12.5px] text-fg-3">No answer from GitHub yet since Loft started.</p>
       ) : (
@@ -404,54 +405,6 @@ function ShortcutSettings() {
   );
 }
 
-const goTo = (id: string) => {
-  document.getElementById(id)?.scrollIntoView({ block: "start" });
-  history.replaceState(null, "", `#${id}`);
-};
-
-/** The card "On this page" highlights, from the page's scroll. The page's scroller isn't there yet while Settings loads,
- * and scroll events don't bubble: listen on the document, in the capture phase. `ready`: the cards are on the page.
- * A card clicked, or named by the URL's #hash, stays highlighted at the bottom of the page (where the last cards can't
- * reach the top) until the user scrolls by hand. */
-function useCardInView(ready: boolean, ids: string[]) {
-  const [current, setCurrent] = useState<string>(ids[0]);
-  // `top`: where the scroller was when a click pinned it; null for a #hash pin, which the page keeps scrolling to
-  // while the cards above it grow, so only the user's own input drops it.
-  const pinned = useRef<Pin | null>(null);
-  const scroller = () => document.querySelector<HTMLElement>("[data-settings-scroll]");
-  useEffect(() => {
-    if (!ready) return;
-    const hash = window.location.hash.slice(1);
-    if (ids.includes(hash)) pinned.current = { id: hash, top: null };
-    const update = () => {
-      const el = scroller();
-      if (!el) return;
-      const tops: Record<string, number> = {};
-      for (const id of ids) {
-        const card = document.getElementById(id);
-        if (card) tops[id] = card.getBoundingClientRect().top;
-      }
-      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-      pinned.current = keepPin(pinned.current, el.scrollTop);
-      setCurrent(cardInView(ids, tops, el.getBoundingClientRect().top + 96, atBottom, pinned.current?.id ?? null));
-    };
-    const byHand = () => (pinned.current = null);
-    document.addEventListener("scroll", update, { capture: true, passive: true });
-    for (const e of ["wheel", "touchmove", "keydown", "pointerdown"]) document.addEventListener(e, byHand, { passive: true });
-    update();
-    return () => {
-      document.removeEventListener("scroll", update, { capture: true });
-      for (const e of ["wheel", "touchmove", "keydown", "pointerdown"]) document.removeEventListener(e, byHand);
-    };
-  }, [ready, ids.join()]);
-  /** Call after scrolling to the card: pins it at the scroller's new position. */
-  const pin = (id: string) => {
-    pinned.current = { id, top: scroller()?.scrollTop ?? null };
-    setCurrent(id);
-  };
-  return { current, pin };
-}
-
 /** Where the top bar shows session, week, RAM and temperature: as meters in the bar, or in its status menu (the default). */
 function Readings({ inBar, onChange }: { inBar: boolean; onChange: (inBar: boolean) => void }) {
   return (
@@ -472,10 +425,38 @@ function Readings({ inBar, onChange }: { inBar: boolean; onChange: (inBar: boole
   );
 }
 
+const ICONS: Record<SettingsPageId, LucideIcon> = { general: SlidersHorizontal, updates: Download, accounts: CircleUser, mac: Monitor, devices: Smartphone, shortcuts: Keyboard };
+
+/** Under the list: where the settings Loft keeps per project and per agent live. */
+function Elsewhere() {
+  const row = (to: string, name: string, where: string) => (
+    <Link to={to} className="block rounded-xl px-2.5 py-1.5 text-fg-2 transition-colors hover:bg-white/[0.03] hover:text-fg">
+      <span className="block text-[13px]">{name}</span>
+      <span className="block text-[11.5px] text-fg-3">{where}</span>
+    </Link>
+  );
+  return (
+    <div className="space-y-1">
+      <span className="eyebrow block px-2.5 pb-1">Elsewhere</span>
+      {row("/projects", "Project settings", "On each Project page")}
+      {row("/agents", "Agent settings", "In each agent's side panel")}
+    </div>
+  );
+}
+
+/** `/settings`: General, or the page holding the card an old `/settings#<card>` link names, keeping its query and hash. */
+export function OldSettings() {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: settingsHref(settingsPageOf(hash.slice(1))), search, hash }} replace />;
+}
+
+/** `/settings/:page`: one of Settings' six pages. The draft and its Save bar span the pages, so a change on one is
+ *  kept while another is open. A page it doesn't know opens General. */
 export default function SettingsPage() {
   const offers = useOffered();
   const mac = useMachine();
-  const sections = settingsSections(offers, useOrg().on);
+  const { page: id } = useParams();
+  const page = SETTINGS_PAGES.find((p) => p.id === id);
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   // Write-only: undefined keeps the saved token, "" clears it.
@@ -501,21 +482,150 @@ export default function SettingsPage() {
     }, [load]),
   );
 
-  const { current: inView, pin } = useCardInView(!!view && !!draft, sections.map(([id]) => id));
-  // Windows and Linux transcribe voice on the machine, a Mac with Apple's model: the card is titled to match.
-  const onThisMachine = !!useWhisper().whisper;
-  const titled = sections.map(([id, title]) => [id, sectionTitle(id, title, onThisMachine)] as const);
+  if (!page) return <Navigate to={settingsHref()} replace />;
+  const named = (s: string) => s.replace("Mac", mac);
 
-  if (!view || !draft) {
-    return <div className="mx-auto max-w-3xl px-5 py-8">{err ? <ErrorLine error={err} /> : <div className="skeleton h-96 rounded-2xl" />}</div>;
-  }
+  const body = () => {
+    if (!view || !draft) return err ? <ErrorLine error={err} /> : <div className="skeleton h-96 rounded-2xl" />;
+    const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft({ ...draft, [k]: v });
+    switch (page.id) {
+      case "general":
+        return (
+          <>
+            <SettingsCard id="general" title="Loft">
+              <Field label="Projects folder" hint="Where your repos live." help="Type a path or a folder's name to see suggestions." restart>
+                {(id) => <FolderField id={id} value={draft.projects_dir} onChange={(v) => set("projects_dir", v)} />}
+              </Field>
+              <Field label="Claude command" hint="What agents run.">
+                {(id) => <input id={id} className="input font-mono" value={draft.claude_bin} onChange={(e) => set("claude_bin", e.target.value)} />}
+              </Field>
+              <Field label="SSH host" hint={`Leave empty if you only use Loft on this ${mac}.`} help="How other machines reach this one, e.g. loft. /code from them then opens VS Code over Remote-SSH (VS Code only).">
+                {(id) => <input id={id} className="input font-mono" placeholder="none" value={draft.ssh_host} onChange={(e) => set("ssh_host", e.target.value)} />}
+              </Field>
+            </SettingsCard>
+            <SettingsCard id="agents" title="Agents">
+              <div className="divide-y divide-line border-t border-line">
+                <div className="py-3">
+                  <Toggle
+                    on={draft.messaging_rules}
+                    onChange={(v) => set("messaging_rules", v)}
+                    label="Messaging rules for agents"
+                    help="Tells every agent to message other agents only with a finding, report, verdict or request, never thanks or waiting notes."
+                    end
+                  />
+                </div>
+                <LeadDeliveryOption />
+              </div>
+            </SettingsCard>
+            <Handoffs value={draft.handoff_auto_approve ?? "low"} onChange={(v) => set("handoff_auto_approve", v)} />
+            <SettingsCard id="top-bar" title="Top bar">
+              <div className="divide-y divide-line border-t border-line">
+                <Readings inBar={!!draft.readings_in_bar} onChange={(v) => set("readings_in_bar", v)} />
+                {offers.simulator && (
+                  <div className="py-3">
+                    <Toggle
+                      on={draft.show_simulator}
+                      onChange={(v) => set("show_simulator", v)}
+                      label="Show Simulator"
+                      help="Adds a tab to view and control a booted iOS Simulator on this Mac."
+                      end
+                    />
+                  </div>
+                )}
+              </div>
+            </SettingsCard>
+          </>
+        );
+      case "updates":
+        return (
+          <>
+            <SettingsCard id="updates" title="Updates">
+              <div className="space-y-3 border-t border-line pt-3">
+                <Toggle
+                  on={draft.auto_update}
+                  // Off hides Update from, so a branch typed there goes back to the saved one: none is saved unseen.
+                  onChange={(v) => setDraft({ ...draft, auto_update: v, update_from: v ? draft.update_from : view.settings.update_from })}
+                  label="Install updates automatically"
+                  help="Checks for new commits every minute. Installs once no agent is running, then restarts."
+                  end
+                />
+                {draft.auto_update && <UpdateFrom value={draft.update_from ?? ""} saved={view.settings.update_from ?? ""} onChange={(v) => set("update_from", v)} />}
+              </div>
+            </SettingsCard>
+            <Backups folder={draft.backup_dir ?? ""} onFolder={(v) => set("backup_dir", v)} folderErr={folderErr} />
+          </>
+        );
+      case "accounts":
+        return (
+          <>
+            <ClaudeLoginSection />
+            <GithubUsage>
+              <Field label="GitHub token" hint={view.github_token_set ? "A token is saved. Type a new one to replace it." : "Needed for private repos and merging PRs."} help={view.github_token_set ? undefined : "Without one, Loft uses gh auth token."}>
+                {(id) => (
+                  <div className="flex gap-2">
+                    <input
+                      id={id}
+                      className="input font-mono"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={view.github_token_set && token === undefined ? "•••••••• saved" : "ghp_…"}
+                      value={token ?? ""}
+                      onChange={(e) => setToken(e.target.value)}
+                    />
+                    {view.github_token_set && (
+                      <button type="button" className="btn shrink-0" onClick={() => setToken("")}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                )}
+              </Field>
+            </GithubUsage>
+            <Spend />
+          </>
+        );
+      case "mac":
+        return (
+          <>
+            <DiskSettings
+              idleHours={draft.idle_timeout_hours ?? 4}
+              onIdleHours={(v) => set("idle_timeout_hours", v)}
+              buildDays={draft.build_output_days ?? BUILD_OUTPUT_DAYS.default}
+              savedBuildDays={view.settings.build_output_days ?? BUILD_OUTPUT_DAYS.default}
+              onBuildDays={(v) => set("build_output_days", v)}
+              cloneDays={draft.idle_clone_days ?? IDLE_CLONE_DAYS.default}
+              savedCloneDays={view.settings.idle_clone_days ?? IDLE_CLONE_DAYS.default}
+              onCloneDays={(v) => set("idle_clone_days", v)}
+              notesMb={draft.notes_warn_mb ?? NOTES_WARN_MB.default}
+              onNotesMb={(v) => set("notes_warn_mb", v)}
+            />
+            {offers.voice && <VoiceOnThisMac />}
+            {offers.mac_access && <MacAccess />}
+          </>
+        );
+      case "devices":
+        return (
+          <>
+            <HttpsAccess />
+            <PushSettings />
+            {offers.herdr && <HerdrSetup />}
+          </>
+        );
+      case "shortcuts":
+        return (
+          <SettingsCard id="shortcuts" title="Keyboard shortcuts">
+            <ShortcutSettings />
+          </SettingsCard>
+        );
+    }
+  };
 
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft({ ...draft, [k]: v });
-  const dirty = JSON.stringify(draft) !== JSON.stringify(view.settings) || token !== undefined;
-  const restartFields = view.restart_fields as string[];
-  const dirtyRestart = restartFields.filter((f) => JSON.stringify(draft[f as keyof Settings]) !== JSON.stringify(view.settings[f as keyof Settings]));
+  const dirty = !!view && !!draft && (JSON.stringify(draft) !== JSON.stringify(view.settings) || token !== undefined);
+  const restartFields = (view?.restart_fields ?? []) as string[];
+  const dirtyRestart = !view || !draft ? [] : restartFields.filter((f) => JSON.stringify(draft[f as keyof Settings]) !== JSON.stringify(view.settings[f as keyof Settings]));
 
   const saveAll = () => {
+    if (!draft) return;
     setErr(null);
     setFolderErr(null);
     const daysErr = buildOutputDaysError(draft.build_output_days ?? BUILD_OUTPUT_DAYS.default) ?? idleCloneDaysError(draft.idle_clone_days ?? IDLE_CLONE_DAYS.default) ?? notesWarnMbError(draft.notes_warn_mb ?? NOTES_WARN_MB.default);
@@ -557,174 +667,45 @@ export default function SettingsPage() {
     setRestarting(false);
   };
 
-  const running = view.running_agents;
+  const running = view?.running_agents ?? 0;
+  const pending = view?.pending_restart ?? [];
 
   return (
-    <div className="h-full overflow-y-auto" data-settings-scroll>
-      <div className="mx-auto max-w-3xl px-5 pb-28 max-md:px-4 lg:grid lg:max-w-5xl lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
-        <nav aria-label="On this page" className="hidden pt-7 lg:block">
-          <div className="sticky top-6 space-y-0.5">
-            <span className="eyebrow block px-2.5 pb-2">On this page</span>
-            {titled.map(([id, title]) => (
-              <a
-                key={id}
-                href={`#${id}`}
-                aria-current={inView === id ? "true" : undefined}
-                onClick={(e) => (e.preventDefault(), goTo(id), pin(id))}
-                className={cx("block rounded-lg px-2.5 py-1 text-[13px] transition-colors", inView === id ? "bg-ink-800 text-fg" : "text-fg-2 hover:text-fg")}
-              >
-                {title}
-              </a>
-            ))}
-          </div>
-        </nav>
-        <div className="min-w-0 space-y-5">
-        {/* The header keeps its own space under it: no gap after it. */}
-        <div className="mb-0">
-          <PageHeader
-            title="Settings"
-            subtitle="How Loft runs on this Mac. Each project and each agent keeps its own settings."
-            actions={
-              <select
-                aria-label="Jump to"
-                className="input w-auto max-w-full py-1.5 text-[13px] lg:hidden"
-                value=""
-                onChange={(e) => e.target.value && (goTo(e.target.value), pin(e.target.value))}
-              >
-                <option value="">Jump to…</option>
-                {titled.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-              </select>
-            }
-          />
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-5xl px-5 pb-28 max-md:px-4">
+        <PageHeader title="Settings" subtitle="How Loft runs on this Mac. Each project and each agent keeps its own settings." />
+        <div className="grid grid-cols-1 items-start gap-8 max-md:gap-4 md:grid-cols-[210px_minmax(0,1fr)]">
+          <SettingsNav label="Settings" items={SETTINGS_PAGES.map((p) => ({ to: settingsHref(p.id), label: named(p.label), icon: ICONS[p.id] }))} footer={<Elsewhere />} />
+          <section className="min-w-0" aria-labelledby="settings-page">
+            <h2 id="settings-page" className="text-[16px] font-medium tracking-[-0.01em]">{named(page.label)}</h2>
+            <p className="mt-0.5 text-[13px] text-fg-2">{named(page.about)}</p>
+            <div className="mt-3.5 space-y-5">
+              {(pending.length > 0 || restarting) && (
+                <Callout
+                  tone="warn"
+                  icon={<RotateCw className={cx(restarting && "animate-spin")} />}
+                  action={!restarting && (
+                    <button className="btn shrink-0" disabled={running > 0} onClick={() => setConfirming(true)}>
+                      Restart now
+                    </button>
+                  )}
+                >
+                  {restarting ? (
+                    "Restarting loft…"
+                  ) : (
+                    <>
+                      <span className="text-fg">Restart to apply</span> {pending.map((f) => LABELS[f] ?? f).join(", ")}.
+                      {running > 0 && <> Waiting for {running} running agent{running > 1 ? "s" : ""} to finish.</>}
+                    </>
+                  )}
+                </Callout>
+              )}
+              {body()}
+            </div>
+          </section>
         </div>
 
-        {(view.pending_restart.length > 0 || restarting) && (
-          <Callout
-            tone="warn"
-            icon={<RotateCw className={cx(restarting && "animate-spin")} />}
-            action={!restarting && (
-              <button className="btn shrink-0" disabled={running > 0} onClick={() => setConfirming(true)}>
-                Restart now
-              </button>
-            )}
-          >
-            {restarting ? (
-              "Restarting loft…"
-            ) : (
-              <>
-                <span className="text-fg">Restart to apply</span> {view.pending_restart.map((f) => LABELS[f] ?? f).join(", ")}.
-                {running > 0 && <> Waiting for {running} running agent{running > 1 ? "s" : ""} to finish.</>}
-              </>
-            )}
-          </Callout>
-        )}
-
-        <SettingsCard id="general" title="General">
-          <Field label="Projects folder" hint="Where your repos live." help="Type a path or a folder's name to see suggestions." restart>
-            {(id) => <FolderField id={id} value={draft.projects_dir} onChange={(v) => set("projects_dir", v)} />}
-          </Field>
-          <Field label="Claude command" hint="What agents run.">
-            {(id) => <input id={id} className="input font-mono" value={draft.claude_bin} onChange={(e) => set("claude_bin", e.target.value)} />}
-          </Field>
-          <Field label="SSH host" hint={`Leave empty if you only use Loft on this ${mac}.`} help="How other machines reach this one, e.g. loft. /code from them then opens VS Code over Remote-SSH (VS Code only).">
-            {(id) => <input id={id} className="input font-mono" placeholder="none" value={draft.ssh_host} onChange={(e) => set("ssh_host", e.target.value)} />}
-          </Field>
-          <Field label="GitHub token" hint={view.github_token_set ? "A token is saved. Type a new one to replace it." : "Needed for private repos and merging PRs."} help={view.github_token_set ? undefined : "Without one, Loft uses gh auth token."}>
-            {(id) => (
-              <div className="flex gap-2">
-                <input
-                  id={id}
-                  className="input font-mono"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={view.github_token_set && token === undefined ? "•••••••• saved" : "ghp_…"}
-                  value={token ?? ""}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-                {view.github_token_set && (
-                  <button type="button" className="btn shrink-0" onClick={() => setToken("")}>
-                    Remove
-                  </button>
-                )}
-              </div>
-            )}
-          </Field>
-        </SettingsCard>
-
-        <SettingsCard id="preferences" title="Preferences">
-          <div className="divide-y divide-line border-t border-line">
-            <div className="space-y-3 py-3">
-              <Toggle
-                on={draft.auto_update}
-                // Off hides Update from, so a branch typed there goes back to the saved one: none is saved unseen.
-                onChange={(v) => setDraft({ ...draft, auto_update: v, update_from: v ? draft.update_from : view.settings.update_from })}
-                label="Install updates automatically"
-                help="Checks for new commits every minute. Installs once no agent is running, then restarts."
-                end
-              />
-              {draft.auto_update && <UpdateFrom value={draft.update_from ?? ""} saved={view.settings.update_from ?? ""} onChange={(v) => set("update_from", v)} />}
-            </div>
-            <div className="py-3">
-              <Toggle
-                on={draft.messaging_rules}
-                onChange={(v) => set("messaging_rules", v)}
-                label="Messaging rules for agents"
-                help="Tells every agent to message other agents only with a finding, report, verdict or request, never thanks or waiting notes."
-                end
-              />
-            </div>
-            <LeadDeliveryOption />
-            <Readings inBar={!!draft.readings_in_bar} onChange={(v) => set("readings_in_bar", v)} />
-            {offers.simulator && (
-              <div className="py-3">
-                <Toggle
-                  on={draft.show_simulator}
-                  onChange={(v) => set("show_simulator", v)}
-                  label="Show Simulator"
-                  help="Adds a tab to view and control a booted iOS Simulator on this Mac."
-                  end
-                />
-              </div>
-            )}
-          </div>
-        </SettingsCard>
-
-        <Backups folder={draft.backup_dir ?? ""} onFolder={(v) => set("backup_dir", v)} folderErr={folderErr} />
-
-        <Handoffs value={draft.handoff_auto_approve ?? "low"} onChange={(v) => set("handoff_auto_approve", v)} />
-
-        <DiskSettings
-          idleHours={draft.idle_timeout_hours ?? 4}
-          onIdleHours={(v) => set("idle_timeout_hours", v)}
-          buildDays={draft.build_output_days ?? BUILD_OUTPUT_DAYS.default}
-          savedBuildDays={view.settings.build_output_days ?? BUILD_OUTPUT_DAYS.default}
-          onBuildDays={(v) => set("build_output_days", v)}
-          cloneDays={draft.idle_clone_days ?? IDLE_CLONE_DAYS.default}
-          savedCloneDays={view.settings.idle_clone_days ?? IDLE_CLONE_DAYS.default}
-          onCloneDays={(v) => set("idle_clone_days", v)}
-          notesMb={draft.notes_warn_mb ?? NOTES_WARN_MB.default}
-          onNotesMb={(v) => set("notes_warn_mb", v)}
-        />
-
-        <GithubUsage />
-        <Spend />
-
-        <SettingsCard id="shortcuts" title="Keyboard shortcuts">
-          <ShortcutSettings />
-        </SettingsCard>
-
-        {offers.herdr && <HerdrSetup />}
-
-        <PushSettings />
-
-        <HttpsAccess />
-        {offers.voice && <VoiceOnThisMac />}
-
-        <ClaudeLoginSection />
-
-        {offers.mac_access && <MacAccess />}
-
-        {(dirty || err || save.error || restartAsk.error) && (
+        {(dirty || (view && err) || save.error || restartAsk.error) && (
           <FloatingBar at="bottom">
             {err || save.error || restartAsk.error ? (
               <ErrorLine error={save.error ?? restartAsk.error ?? err} />
@@ -733,7 +714,7 @@ export default function SettingsPage() {
                 Unsaved changes{dirtyRestart.length > 0 && <> · {dirtyRestart.map((f) => LABELS[f] ?? f).join(", ")} needs a restart</>}
               </span>
             )}
-            {dirty && (
+            {dirty && view && (
               <>
                 <button className="btn-ghost" onClick={() => { setDraft(view.settings); setToken(undefined); setErr(null); save.setError(null); }}>
                   Discard
@@ -745,14 +726,13 @@ export default function SettingsPage() {
             )}
           </FloatingBar>
         )}
-        </div>
 
         {confirming && (
           <ConfirmDialog
             title="Restart loft?"
             body={
               <>
-                This applies {view.pending_restart.map((f) => LABELS[f] ?? f).join(", ")}. It takes a few seconds; open tabs reconnect on their own.
+                This applies {pending.map((f) => LABELS[f] ?? f).join(", ")}. It takes a few seconds; open tabs reconnect on their own.
                 {running > 0 && <span className="mt-2 block text-warn">{running} agent{running > 1 ? "s are" : " is"} running. Restart once they finish.</span>}
               </>
             }

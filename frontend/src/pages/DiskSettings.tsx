@@ -143,7 +143,7 @@ export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays
         />
         <div className="flex items-center gap-3 py-2.5">
           {!sErr && <span role="status" className="text-[12.5px] text-fg-3">{s ? sizesAge(s) : "Measuring workspaces…"}</span>}
-          <Link to="/settings/clean" className="btn ml-auto shrink-0">Check space</Link>
+          <Link to="/settings/mac/clean" className="btn ml-auto shrink-0">Check space</Link>
         </div>
         <div className="space-y-4 pt-2.5">
           <div className="flex items-center gap-2">
