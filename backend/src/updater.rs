@@ -1137,6 +1137,7 @@ fn plain(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::path::Path;
 
     #[test]

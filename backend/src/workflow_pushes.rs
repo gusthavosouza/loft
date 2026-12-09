@@ -401,6 +401,7 @@ pub(crate) mod tests {
 
     /// #1069 (security L1): links in the clone's `.git` are never followed: not a looping folder link, not a link to
     /// a folder or a reflog outside the clone, and not a reflogs folder that is itself a link.
+    #[cfg(unix)]
     #[test]
     fn links_in_the_clone_are_never_followed() {
         use std::os::unix::fs::symlink;
