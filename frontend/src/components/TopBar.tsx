@@ -65,7 +65,12 @@ export function NeedsYouButton({ live }: { live: boolean }) {
   const { pathname } = useLocation();
   const close = useCloseNeedsYou();
   const [n, setN] = useState(0);
-  const load = useCallback(() => api.needsYouList().then((l) => setN(buttonCount(l.items))).catch(() => {}), []);
+  // Only the latest answer counts: two events close together may answer out of order.
+  const asked = useRef(0);
+  const load = useCallback(() => {
+    const mine = ++asked.current;
+    return api.needsYouList().then((l) => mine === asked.current && setN(buttonCount(l.items))).catch(() => {});
+  }, []);
   useEffect(() => {
     if (live) load();
   }, [live, load]);
@@ -116,10 +121,16 @@ function Clock() {
 export function StatusPill({ live, update, readings, inBar }: { live: boolean; update: UpdateStatus | null; readings: Reading[]; inBar: boolean }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    // Escape hands focus back to the pill, as MenuButton does.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (box.current?.contains(document.activeElement)) btn.current?.focus();
+      setOpen(false);
+    };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => {
@@ -134,6 +145,7 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
   return (
     <div ref={box} className="relative max-md:hidden">
       <button
+        ref={btn}
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}

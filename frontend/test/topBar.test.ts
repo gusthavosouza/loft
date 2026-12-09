@@ -32,6 +32,8 @@ Object.assign(globalThis, {
 
 const item = (id: string, type: string, seen: boolean) => ({ id, type, urgency: 3, agent: null, task_id: null, title: id, reason: "", text: "", created_at: "2026-12-08T10:00:00Z", age_seconds: 0, links: [], actions: [], project: null, seen });
 let needsYou = [item("question:q1", "question", false), item("permission:p1", "permission", true), item("question:q2", "question", true)];
+// While set, each Needs you list waits here, holding the items as they were when it was asked, until the test answers it.
+let held: ((r: Response) => void)[] | null = null;
 const waiting = { phase: "waiting", current: "9d45796", latest: "abc1234", running_agents: 6, error: null, why: null, branch: "main" };
 let update: object = waiting;
 // Update to's clicks (the sha each one sends), and the server's refusal to answer them with, if any.
@@ -41,7 +43,11 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const json = (v: unknown) => new Response(JSON.stringify(v));
   if (url.includes("/api/settings")) return json({ settings: { readings_in_bar: false, show_simulator: false } });
   if (url.includes("/api/info")) return json({ platform: "macos", features: ["simulator"] });
-  if (url.includes("/api/needs-you")) return json({ version: 1, count: needsYou.length, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: needsYou });
+  if (url.includes("/api/needs-you")) {
+    const list = { version: 1, count: needsYou.length, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: needsYou };
+    if (held) return new Promise((r) => held!.push(() => r(json(list))));
+    return json(list);
+  }
   if (url.includes("/api/update/install")) {
     installs.push(JSON.parse(String(init?.body)).sha);
     return refuse ? new Response(JSON.stringify({ error: refuse }), { status: 409 }) : json({ ok: true });
@@ -113,6 +119,29 @@ test("Needs you shows one count, in the warn tone: what's unseen plus every pend
   }
 });
 
+test("two Needs you events close together: the count is the latest list's, even when the older one answers last", async () => {
+  needsYou = [item("question:q1", "question", false)];
+  const { div, done } = await render();
+  try {
+    assert.equal(needsYouButton(div).textContent, "Needs you1");
+    held = [];
+    needsYou = [item("question:q1", "question", false), item("question:q2", "question", false)];
+    await send({ type: "needs_you", count: 2, urgent: 0, new: 2, new_urgent: 0, ids: [] });
+    needsYou = [item("question:q1", "question", false), item("question:q2", "question", false), item("question:q3", "question", false)];
+    await send({ type: "needs_you", count: 3, urgent: 0, new: 3, new_urgent: 0, ids: [] });
+    const [older, newer] = held;
+    held = null;
+    await act(async () => newer(new Response()));
+    await flush();
+    await act(async () => older(new Response()));
+    await flush();
+    assert.equal(needsYouButton(div).textContent, "Needs you3", "the older list doesn't undo the newer count");
+  } finally {
+    held = null;
+    done();
+  }
+});
+
 test("the pill says live and the update's notice; its menu has the time, Loft, Update, the readings and the Settings link", async () => {
   const { div, done } = await render();
   try {
@@ -136,9 +165,11 @@ test("the pill says live and the update's notice; its menu has the time, Loft, U
     assert.equal(m.querySelector("a")!.getAttribute("href"), "/settings/updates");
     assert.equal(bar(div), null, "Menu: no meters in the bar");
 
-    // Esc closes it.
+    // Esc closes it, and from inside the menu hands focus back to the pill.
+    m.querySelector<HTMLAnchorElement>("a")!.focus();
     await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape" })));
     assert.equal(menu(div), null);
+    assert.ok(document.activeElement === pill(div), "focus back on the pill");
   } finally {
     done();
   }
