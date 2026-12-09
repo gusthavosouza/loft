@@ -113,6 +113,10 @@ test("waiting on a review or CI: Waiting, with the ticket and what it waits on, 
   assert.equal(dev.step, "Waiting for review");
   const ci = cardOf(agent("dev2"), new Map(), work.get("dev2"));
   assert.deepEqual([ci.line, ci.step, ci.since], ["#981 Map", "Waiting for CI", "2026-12-07T11:50:00Z"]);
+  // In a LoftFlow step: the step, with the Delivery card's words.
+  const steps = deliveryWork({ deliveries: [delivery({ waiting: [wait("dev", "ci", { step: "QA + Security" }), wait("dev2", "review", { step: "Code Review" })] })] as LiveDelivery[] });
+  assert.deepEqual([steps.get("dev")!.line, steps.get("dev")!.step], ["#979 Export agent", "QA + Security · waiting for CI"]);
+  assert.equal(steps.get("dev2")!.step, "Code Review");
   // A run on a step comes first: it's Working on that one, not Waiting on the other.
   assert.deepEqual([work.get("busy")!.waits, cardOf(agent("busy", { running: true }), new Map(), work.get("busy")).state], [false, "working"]);
   // A server before `waiting`: nobody waits.

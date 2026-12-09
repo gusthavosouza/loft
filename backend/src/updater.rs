@@ -76,6 +76,9 @@ pub struct UpdateStatus {
     pub since: Option<String>,
     /// What the restart waits for once its build is on disk, while it sweeps or waits for a sweep or clean.
     pub before_restart: Option<Held>,
+    /// For "updating": the step the update is on ("Pulling develop", "Building backend"), and since when (RFC 3339).
+    pub step: Option<String>,
+    pub step_since: Option<String>,
 }
 
 /// A restart held by a sweep, a clean or runs: which, and since when (RFC 3339).
@@ -165,6 +168,21 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// No step: the update's install ended (built, failed, or its task panicked).
+fn clear_step(s: &mut UpdateStatus) {
+    s.step = None;
+    s.step_since = None;
+}
+
+/// Clears the step when dropped: after install returns, and also when it panics, so no step is left ticking.
+struct ClearStep(AppState);
+
+impl Drop for ClearStep {
+    fn drop(&mut self) {
+        set(&self.0, clear_step);
+    }
+}
+
 /// Gives a claimed build back: the status as it was.
 pub fn release(state: &AppState, before: UpdateStatus) {
     set(state, |s| *s = before);
@@ -240,7 +258,8 @@ async fn run_file(dir: &Path, program: &str, file: &Path, args: &[&str]) -> Resu
     }
     let out = cmd.output().await?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+        // tsc and some others write their errors to stdout: that, when stderr says nothing.
+        let err = if out.stderr.trim_ascii().is_empty() { String::from_utf8_lossy(&out.stdout) } else { String::from_utf8_lossy(&out.stderr) };
         let lines: Vec<&str> = err.lines().collect();
         // Lead with the first error (cargo ends with hints); else show the tail.
         let start = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(6));
@@ -473,7 +492,7 @@ fn stale_modules(has_modules_yaml: bool) -> bool {
 /// (scripts/voice-feature.sh prints the feature flag, or nothing): an update never fails for lack of them.
 /// `strict` (a voice rebuild): when the script can't run (no bash, say), the build fails with why, instead of
 /// quietly building without the voice the user asked for.
-async fn build_backend(root: &Path, strict: bool) -> Result<()> {
+async fn build_backend(root: &Path, strict: bool, tool: &(dyn Fn(&str) -> PathBuf + Sync)) -> Result<()> {
     let mut cargo = vec!["build"];
     if !cfg!(debug_assertions) {
         cargo.push("--release");
@@ -484,7 +503,7 @@ async fn build_backend(root: &Path, strict: bool) -> Result<()> {
         Some(exe) if cfg!(windows) => set_aside(&exe).map_err(|e| anyhow::anyhow!("Couldn't set the running build aside: {e}"))?,
         _ => SetAside::default(),
     };
-    let built = run(&root.join("backend"), "cargo", &cargo).await;
+    let built = run_file(&root.join("backend"), "cargo", &tool("cargo"), &cargo).await;
     // A failed build leaves the running build where a restart finds it.
     aside.restore();
     built.map(drop)
@@ -505,7 +524,7 @@ async fn voice_flags(root: &Path, strict: bool) -> Result<String> {
 pub fn rebuild(state: AppState, root: PathBuf, undo: impl FnOnce(&AppState) + Send + 'static) {
     let head = short(BUILT_FROM);
     tokio::spawn(async move {
-        match build_backend(&root, true).await {
+        match build_backend(&root, true, &tool).await {
             Ok(()) => {
                 // Built: the restart waits for running agents, and the status says so.
                 let n = running_agents(&state);
@@ -522,23 +541,33 @@ pub fn rebuild(state: AppState, root: PathBuf, undo: impl FnOnce(&AppState) + Se
     });
 }
 
-async fn install(root: &Path, from: &str, at: &str) -> Result<()> {
-    pull(root, from, at).await?;
+/// Pulls `at` and builds it. `step` is told each step as it starts, and a failed step's error names it. `tool` is where
+/// each build program is ([`tool`], in tests a folder's).
+async fn install(root: &Path, from: &str, at: &str, tool: &(dyn Fn(&str) -> PathBuf + Sync), step: &(dyn Fn(&str) + Sync)) -> Result<()> {
+    let failed = |name: &str, e: anyhow::Error| anyhow::anyhow!("{name} failed: {e}");
+    let branch = if from.is_empty() { on_branch(root).await.unwrap_or_else(|| short(at)) } else { from.to_string() };
+    let pulling = format!("Pulling {branch}");
+    step(&pulling);
+    pull(root, from, at).await.map_err(|e| failed(&pulling, e))?;
     // Backend first: if it fails, the live frontend bundle stays in step with the running binary.
-    build_backend(root, false).await?;
-    build_frontend(&root.join("frontend"), &tool).await?;
+    step("Building backend");
+    build_backend(root, false, tool).await.map_err(|e| failed("Building backend", e))?;
+    step("Building web");
+    build_frontend(&root.join("frontend"), tool).await.map_err(|e| failed("Building web", e))?;
     // The Herdr UI client, once it was set up: rebuilt so new chat tabs run the new version.
     let herdr = root.join("herdr");
-    if herdr.join("target").join("release").join("loft-herdr").is_file()
-        && let Err(e) = run(&herdr, "cargo", &["build", "--release", "--quiet"]).await
-    {
-        tracing::warn!("herdr ui client: {e}");
+    if herdr.join("target").join("release").join("loft-herdr").is_file() {
+        step("Building Herdr client");
+        if let Err(e) = run_file(&herdr, "cargo", &tool("cargo"), &["build", "--release", "--quiet"]).await {
+            tracing::warn!("herdr ui client: {e}");
+        }
     }
     // The voice transcriber (spec #493), so `POST /api/voice/transcribe` runs the new version.
-    if cfg!(target_os = "macos")
-        && let Err(e) = run(&root.join("ios/LoftKit"), "swift", &["build", "-c", "release", "--product", "loft-transcribe"]).await
-    {
-        tracing::warn!("voice transcriber: {e}");
+    if cfg!(target_os = "macos") {
+        step("Building voice transcriber");
+        if let Err(e) = run_file(&root.join("ios/LoftKit"), "swift", &tool("swift"), &["build", "-c", "release", "--product", "loft-transcribe"]).await {
+            tracing::warn!("voice transcriber: {e}");
+        }
     }
     Ok(())
 }
@@ -803,7 +832,17 @@ pub async fn updater(state: AppState, root: PathBuf) {
                 continue;
             }
             tracing::info!("updating {} -> {}", short(&head), short(&up));
-            match install(&root, &from, &up).await {
+            let step = |name: &str| {
+                set(&state, |s| {
+                    s.step = Some(name.to_string());
+                    s.step_since = Some(now_rfc3339());
+                })
+            };
+            let installed = {
+                let _clear = ClearStep(state.clone());
+                install(&root, &from, &up, &tool, &step).await
+            };
+            match installed {
                 // Only returns when exec failed: the build is on disk now, so the branch above retries it.
                 Ok(()) => attempt_restart(&state, &mut retry_at, &mut backoff, restart).await,
                 Err(e) => {
@@ -1649,6 +1688,97 @@ mod tests {
         remove("corepack");
         super::build_frontend(&frontend, &tool).await.unwrap();
         assert_eq!(log(), "npm exec --yes pnpm@9.1.0 -- install --frozen-lockfile --ignore-workspace\nnpm exec --yes pnpm@9.1.0 -- run build");
+    }
+
+    /// The step is cleared once install ends, and also when the task running it panics.
+    #[tokio::test]
+    async fn the_update_step_clears_when_install_ends_or_panics() {
+        let st = crate::tasks::tests::state();
+        let step = |st: &crate::state::AppState| {
+            super::set(st, |s| {
+                s.step = Some("Building backend".into());
+                s.step_since = Some(super::now_rfc3339());
+            })
+        };
+        let cleared = |st: &crate::state::AppState| {
+            let s = st.update.lock().unwrap();
+            s.step.is_none() && s.step_since.is_none()
+        };
+        step(&st);
+        drop(super::ClearStep(st.clone()));
+        assert!(cleared(&st));
+
+        step(&st);
+        let st2 = st.clone();
+        let task = tokio::spawn(async move {
+            let _clear = super::ClearStep(st2);
+            panic!("the build panicked");
+        });
+        assert!(task.await.unwrap_err().is_panic());
+        assert!(cleared(&st), "a panic leaves no step ticking");
+    }
+
+    /// A program that fails with nothing on stderr (tsc writes its errors to stdout): the error has its stdout.
+    #[tokio::test]
+    async fn a_failed_program_with_nothing_on_stderr_shows_its_stdout() {
+        let tmp = crate::testdir::TempDir::new("updater-stdout");
+        let file = if cfg!(windows) {
+            let f = tmp.join("tsc.cmd");
+            std::fs::write(&f, "@echo off\r\necho src/App.tsx(3,1): error TS2304: Cannot find name 'x'.\r\nexit /b 2\r\n").unwrap();
+            f
+        } else {
+            let f = tmp.join("tsc");
+            std::fs::write(&f, "#!/bin/sh\necho \"src/App.tsx(3,1): error TS2304: Cannot find name 'x'.\"\nexit 2\n").unwrap();
+            crate::owner_only::executable(&f).unwrap();
+            f
+        };
+        let err = super::run_file(&tmp, "tsc", &file, &["-b"]).await.unwrap_err().to_string();
+        assert_eq!(err.trim_end(), "`tsc -b` failed: src/App.tsx(3,1): error TS2304: Cannot find name 'x'.");
+    }
+
+    /// install() tells each step as it starts, in order, and a failed step's error names it; nothing after it runs.
+    /// The build programs are fakes that log what they're run with, and cargo fails while `fail` is in its folder.
+    #[tokio::test]
+    async fn an_update_reports_its_steps_in_order_and_a_failed_step_names_itself() {
+        let (tmp, clone, head) = checkout();
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(clone.join("frontend")).unwrap();
+        std::fs::write(clone.join("frontend/package.json"), r#"{"packageManager":"pnpm@9.1.0"}"#).unwrap();
+        std::fs::create_dir_all(clone.join("ios/LoftKit")).unwrap();
+        for name in ["cargo", "pnpm", "swift"] {
+            if cfg!(windows) {
+                std::fs::write(bin.join(format!("{name}.cmd")), format!("@echo off\r\nif exist \"%~dp0fail\" if \"{name}\"==\"cargo\" exit /b 1\r\n>>\"%~dp0log.txt\" echo {name} %1\r\n")).unwrap();
+            } else {
+                std::fs::write(bin.join(name), format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n[ -e \"$d/fail\" ] && [ {name} = cargo ] && exit 1\necho \"{name} $1\" >> \"$d/log.txt\"\n")).unwrap();
+                crate::owner_only::executable(&bin.join(name)).unwrap();
+            }
+        }
+        let path = std::env::join_paths([&bin]).unwrap();
+        let tool = |b: &str| crate::sys::find_tool_on(b, Some(path.clone())).unwrap_or_else(|| bin.join("missing").join(b));
+        let steps = std::sync::Mutex::new(Vec::<String>::new());
+        let step = |name: &str| steps.lock().unwrap().push(name.to_string());
+        let log = || std::fs::read_to_string(bin.join("log.txt")).unwrap_or_default().lines().map(|l| l.trim_end().to_string()).collect::<Vec<_>>();
+
+        super::install(&clone, "", &head, &tool, &step).await.unwrap();
+        let mut want = vec!["Pulling main", "Building backend", "Building web"];
+        if cfg!(target_os = "macos") {
+            want.push("Building voice transcriber");
+        }
+        assert_eq!(*steps.lock().unwrap(), want);
+        let mut ran = vec!["cargo build", "pnpm --version", "pnpm install", "pnpm run"];
+        if cfg!(target_os = "macos") {
+            ran.push("swift build");
+        }
+        assert_eq!(log(), ran);
+
+        std::fs::write(bin.join("fail"), "").unwrap();
+        std::fs::remove_file(bin.join("log.txt")).unwrap();
+        steps.lock().unwrap().clear();
+        let err = super::install(&clone, "main", &head, &tool, &step).await.unwrap_err().to_string();
+        assert!(err.starts_with("Building backend failed: `cargo build"), "{err}");
+        assert_eq!(*steps.lock().unwrap(), ["Pulling main", "Building backend"]);
+        assert!(log().is_empty(), "nothing builds after the failed step");
     }
 
     use std::time::{Duration, SystemTime};

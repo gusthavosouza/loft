@@ -239,6 +239,33 @@ test("a failed or blocked update says why in the menu's foot, in place of the us
   }
 });
 
+test("while an update builds, the pill names its step and the menu's Update row its time; a failed step names itself (#1043)", async () => {
+  const since = new Date(Date.now() - 65_000).toISOString();
+  update = { ...waiting, phase: "updating", latest: "def5678", branch: "develop", step: "Pulling develop", step_since: since };
+  try {
+    let { div, done } = await render();
+    try {
+      const p = pill(div);
+      assert.equal(p.textContent, "live·Pulling develop");
+      assert.equal(p.getAttribute("aria-label"), "This Mac: live, Pulling develop");
+      assert.equal(p.getAttribute("title"), "Pulling develop. Building def5678 from develop; loft restarts when done.");
+      await act(async () => p.click());
+      assert.match(menu(div)!.querySelector("[data-update]")!.textContent!, /^Update✻1m 5sPulling developdevelop$/);
+    } finally {
+      done();
+    }
+    update = { ...waiting, phase: "error", error: "Building web failed: `pnpm run build` failed: error TS2304" };
+    ({ div, done } = await render());
+    try {
+      assert.equal(pill(div).textContent, "live·failed building web");
+    } finally {
+      done();
+    }
+  } finally {
+    update = waiting;
+  }
+});
+
 test("an update that waits for the click: the pill says so (its dot below 1280), and the menu's Update row offers Update to <sha> with the commit's subject", async () => {
   const sha = "abc1234def5678abc1234def5678abc1234def56";
   update = { ...waiting, phase: "available", branch: "develop", latest_sha: sha, subject: "Fix the Needs you count" };
@@ -352,5 +379,23 @@ test("Home is a tab, lit on the Home's Overview and Stats, and hidden below 768 
     } finally {
       done();
     }
+  }
+});
+
+test("the Agents tab's unread dot reaches past its icon by less than the gap before the label, so it never covers the label", async () => {
+  const { div, done } = await render();
+  const ids = Array.from({ length: 12 }, (_, i) => `a${i}`);
+  for (const id of ids) await send({ type: "agent_updated", agent: { id, unread_reply: true } });
+  try {
+    const dot = div.querySelector<HTMLElement>('nav a[aria-label="Agents"] span[title="12 Unread replies"]')!;
+    assert.equal(dot.textContent, "9+");
+    // Tailwind's spacing unit is 4 px: the dot's `-right-N` is how far it reaches past the icon, the tab's `gap-N` the space before the label.
+    const units = (el: Element, re: RegExp) => Number([...el.classList].map((c) => re.exec(c)?.[1]).find(Boolean));
+    const reach = units(dot, /^-right-([\d.]+)$/);
+    const gap = units(dot.closest("a")!, /^gap-([\d.]+)$/);
+    assert.ok(reach < gap, `the dot reaches ${reach * 4} px past the icon, the label starts ${gap * 4} px after it`);
+  } finally {
+    for (const id of ids) await send({ type: "agent_deleted", agent_id: id });
+    done();
   }
 });

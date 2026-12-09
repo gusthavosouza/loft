@@ -69,7 +69,7 @@ export function HelpMenu({ live, update }: { live: boolean; update: UpdateStatus
             <span className={cx("size-1.5 rounded-full", live ? "bg-good" : "bg-bad")} />
             {live ? "Connected" : "Reconnecting…"}
           </div>
-          {update && <div className="-mx-1 md:hidden"><UpdateRow s={update} /></div>}
+          {update && <div className="-mx-1 md:hidden"><UpdateRow s={update} live={live} /></div>}
           <hr className="my-1 border-line md:hidden" />
           {voice && (
             <button role="menuitem" autoFocus className={row} onClick={pick(() => openTalk())}>

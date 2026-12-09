@@ -4,7 +4,7 @@ import { useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
 import { Link } from "react-router";
 import { restartDisabled, restartHeld } from "../lib/restartButton";
-import { updateView } from "../lib/updateFrom";
+import { updateStep, updateView } from "../lib/updateFrom";
 import { usePoll } from "../hooks/usePoll";
 import { useAction } from "../lib/useAction";
 import { ActionButton } from "./ActionButton";
@@ -31,8 +31,8 @@ export function useUpdateStatus(live: boolean): Status | null {
 
 /** The status menu's Update row: its state, the commit's subject when it waits for Update to, and the branch it follows;
  *  Restart when a build waits, and while a sweep, a clean or runs hold the restart, the run indicator with a link to the
- *  sweep's or clean's log. Nothing when it's off. */
-export function UpdateRow({ s }: { s: Status }) {
+ *  sweep's or clean's log, or the step an update is on. Nothing when it's off. */
+export function UpdateRow({ s, live }: { s: Status; live: boolean }) {
   const ask = useAction();
   // Asked, until the phase changes: the request returns before the restart happens.
   const [sent, setSent] = useState(false);
@@ -44,7 +44,11 @@ export function UpdateRow({ s }: { s: Status }) {
   const view = updateView(s);
   if (!view) return null;
 
-  const held = restartHeld(s);
+  // Sweeping or waiting for a sweep, a clean or runs, with the build on disk, or an update's step: the run indicator.
+  const step = updateStep(s);
+  const held = restartHeld(s) ?? step;
+  // An update's step only moves with the event stream: while it's down, no ticking time that may be stale.
+  const stale = held === step && !live;
   const restart = () => ask.run(async () => {
     await api.restart();
     setSent(true);
@@ -58,8 +62,8 @@ export function UpdateRow({ s }: { s: Status }) {
       <span className="text-fg-3">Update</span>
       {held ? (
         <span className="flex min-w-0 items-baseline gap-1.5 text-fg-2">
-          <span className="text-[13px] leading-none text-accent motion-safe:animate-star" aria-hidden="true">✻</span>
-          <RunTimer startedAt={held.since} />
+          <span className={cx("text-[13px] leading-none text-accent", !stale && "motion-safe:animate-star")} aria-hidden="true">✻</span>
+          {!stale && <RunTimer startedAt={held.since} />}
           {/* The text and its log link run on as one sentence, wrapping under it rather than in a narrow column. */}
           <span className="min-w-0 whitespace-normal">
             <span role="status">{held.text}</span>

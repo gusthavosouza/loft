@@ -14,17 +14,31 @@ export function runningOn(s: Pick<UpdateStatus, "branch" | "current">): string {
 export function updateView(s: UpdateStatus): { dot: string; label: string; state: string; title: string } | null {
   const agents = `${s.running_agents} agent${s.running_agents === 1 ? "" : "s"}`;
   const from = s.branch ? ` from ${s.branch}` : "";
+  const failed = failedStep(s.error);
   const views: Partial<Record<string, [string, string, string, string]>> = {
     up_to_date: ["bg-good", "up to date", "Up to date", `Running ${s.current}${from}, the latest commit.`],
     waiting: ["bg-warn animate-pulse-soft", "update waiting", `Waiting for ${agents}`, `${s.latest}${from} is available. Installs once ${agents} finish.`],
     available: ["bg-accent", "update available", "Available", `${s.latest}${from} is available${s.subject ? `: ${s.subject}` : ""}. It installs only when you click Update to ${s.latest}.`],
     updating: ["bg-warn animate-pulse-soft", "updating…", "Updating…", `Building ${s.latest}${from}; loft restarts when done.`],
     restart: ["bg-warn animate-pulse-soft", "restart to update", "Restart to update", s.why ?? "A newer build is on disk than the one running."],
-    error: ["bg-bad", "update failed", "Failed", s.error ?? "Update failed."],
+    error: ["bg-bad", failed ?? "update failed", failed ? `F${failed.slice(1)}` : "Failed", s.error ?? "Update failed."],
     blocked: ["bg-warn", "can't update", "Can't update", s.why ?? "Loft's checkout can't be updated."],
   };
   const v = views[s.phase];
   return v ? { dot: v[0], label: v[1], state: v[2], title: v[3] } : null;
+}
+
+/** While it updates, the step it is on and since when, shown like a held restart (a run indicator); null otherwise,
+ * also without its start (no time to show). */
+export function updateStep(s: UpdateStatus): { text: string; log: null; since: string } | null {
+  return s.phase === "updating" && s.step && s.step_since ? { text: s.step, log: null, since: s.step_since } : null;
+}
+
+/** "failed building web": the step a failed update names first in its error ("Building web failed: …"); null for
+ * another error. */
+function failedStep(error: string | null | undefined): string | null {
+  const m = error?.match(/^((?:Pulling|Building) [^:`\n]+) failed: /);
+  return m ? `failed ${m[1][0].toLowerCase()}${m[1].slice(1)}` : null;
 }
 
 /** With Update from empty (the draft `value`), the branch Loft follows when it asks (the server says: it isn't

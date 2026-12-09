@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { createServer, type ViteDevServer } from "vite";
-import { act, createElement as h, type ReactNode } from "react";
+import { act, createElement as h, useState, type ReactNode } from "react";
 
 const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/settings", pretendToBeVisual: true });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
@@ -167,7 +167,7 @@ test("a refused Restart says why under the status menu's Update row (#1052, #106
   };
   const s = { phase: "restart", current: "abc", latest: null, running_agents: 0, error: null, why: null, branch: "develop" };
   const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
-  const { div, unmount } = await render(h(UpdateRow, { s }));
+  const { div, unmount } = await render(h(UpdateRow, { s, live: true }));
   await flush();
   const restart = [...div.querySelectorAll("button")].find((b) => b.textContent === "Restart")!;
   await act(async () => void restart.click());
@@ -182,7 +182,7 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   const since = new Date(Date.now() - 65_000).toISOString();
   const s = { phase: "restart", current: "abc", latest: null, running_agents: 0, error: null, why: null, before_restart: { what: "sweeping", since } };
   const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
-  const { div, unmount } = await render(h(UpdateRow, { s }));
+  const { div, unmount } = await render(h(UpdateRow, { s, live: true }));
   await flush();
   assert.match(div.textContent!, /1m 5s/);
   assert.equal(div.querySelector("[role=status]")!.textContent, "Sweeping workspaces before the restart");
@@ -193,6 +193,49 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   assert.ok(sentence.contains(div.querySelector("a")) && sentence.classList.contains("whitespace-normal"), "the log link runs on after the text");
   assert.equal([...div.querySelectorAll("button")].find((b) => b.textContent === "Restart"), undefined);
   unmount();
+});
+
+test("while an update builds, the status menu's Update row names its step with the run indicator and its time, not just 'Updating…' (#1043)", async () => {
+  const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const since = new Date(Date.now() - 185_000).toISOString();
+  const s = { phase: "updating", current: "abc", latest: "def5678", branch: "develop", running_agents: 0, error: null, why: null, step: "Building backend", step_since: since };
+  const { div, unmount } = await render(h(UpdateRow, { s, live: true }));
+  await flush();
+  assert.equal(div.querySelector("[role=status]")!.textContent, "Building backend");
+  assert.match(div.textContent!, /3m 5s/);
+  assert.ok(div.querySelector(".motion-safe\\:animate-star"), "the run indicator's star turns");
+  assert.doesNotMatch(div.textContent!, /Updating…/);
+  // The tooltip keeps which commit and branch it builds.
+  assert.equal(div.querySelector("[data-update]")!.getAttribute("title"), "Building def5678 from develop; loft restarts when done.");
+  unmount();
+  // The event stream is down: the step stays, with no ticking time and no turning star, which may be stale.
+  let goOffline = () => {};
+  function Row() {
+    const [live, setLive] = useState(true);
+    goOffline = () => setLive(false);
+    return h(UpdateRow, { s, live });
+  }
+  const offline = await render(h(Row));
+  await flush();
+  assert.match(offline.div.textContent!, /3m 5s/);
+  await act(async () => goOffline());
+  assert.equal(offline.div.querySelector("[role=status]")!.textContent, "Building backend");
+  assert.doesNotMatch(offline.div.textContent!, /\dm \d+s/);
+  assert.equal(offline.div.querySelector(".motion-safe\\:animate-star"), null);
+  offline.unmount();
+  const state = async (over: object) => {
+    const r = await render(h(UpdateRow, { s: { current: "abc", latest: "def5678", running_agents: 0, error: null, why: null, ...over }, live: true }));
+    await flush();
+    const text = r.div.querySelector("[data-update-label]")!.textContent;
+    r.unmount();
+    return text;
+  };
+  // A step without its start: the state, not a wrong time; an older server sends no step: the state as before.
+  assert.equal(await state({ phase: "updating", step: "Building backend" }), "Updating…");
+  assert.equal(await state({ phase: "updating" }), "Updating…");
+  // A failed step names itself, state first; another error: "Failed" as before.
+  assert.equal(await state({ phase: "error", error: "Building web failed: `pnpm run build` failed: error TS2304" }), "Failed building web");
+  assert.equal(await state({ phase: "error", error: "`git fetch` failed: offline" }), "Failed");
 });
 
 test("in the status menu the Update row's state shows in full, wrapping, with the branch on its own line under it (#1025)", async () => {
@@ -208,7 +251,7 @@ test("in the status menu the Update row's state shows in full, wrapping, with th
   for (const [over, text] of cases) {
     const branch = "spec/1022-web-navigation-and-pages-redesign";
     const s = { current: "abc", latest: "def", running_agents: 0, error: null, why: null, branch, ...over };
-    const { div, unmount } = await render(h(UpdateRow, { s }));
+    const { div, unmount } = await render(h(UpdateRow, { s, live: true }));
     await flush();
     // jsdom has no layout: the classes that do it. The menu is where the state is read, so it is never cut: it wraps
     // (the menu's bar sets nowrap), and a Delivery's long branch goes on its own line under it, cut there instead.
@@ -269,7 +312,7 @@ test("an update from another branch waits for 'Update to <sha>' in the status me
   api.installUpdate = (sha: string) => (sent.push(sha), answer.promise);
   const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
   const { Toaster } = await vite.ssrLoadModule("/src/components/FloatingBar.tsx");
-  const { div, unmount } = await render(h("div", {}, h(UpdateRow, { s }), h(Toaster)));
+  const { div, unmount } = await render(h("div", {}, h(UpdateRow, { s, live: true }), h(Toaster)));
   await flush();
   const bar = div.querySelector("[data-update]")!;
   assert.equal(bar.querySelector("[data-update-label]")!.textContent, "Available");

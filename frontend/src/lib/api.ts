@@ -672,6 +672,9 @@ export type UpdateStatus = {
   since?: string | null;
   /** For "restart": the sweep or clean the restart waits for, with its build on disk, and since when. */
   before_restart?: { what: "sweeping" | "sweep" | "clean" | "runs"; since: string } | null;
+  /** For "updating": the step it is on ("Pulling develop", "Building backend") and since when (older servers omit them). */
+  step?: string | null;
+  step_since?: string | null;
 };
 
 export type Settings = {

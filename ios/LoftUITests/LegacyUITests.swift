@@ -1116,6 +1116,21 @@ final class LoftLegacyUITests: XCTestCase {
         XCTAssertEqual(loft.value as? String, "Collapsed")
     }
 
+    /// #1088: the on-device summary is an extra line, never in place of the server's reason, which often has the
+    /// specifics: the folder a push changed, what a permission waits for.
+    func testNeedsYouShowsTheSummaryAndTheReason() {
+        let app = launch(["-fixture-pr-workflows", "-fixture-needs-you-summary", "A pull request needs your decision."])
+        app.buttons["needsYouSeeAll"].firstMatch.tap()
+        for (row, reason) in [("needsYou-pr_workflows", "It changed .github/workflows/"), ("needsYou-permission", "Waiting for your approval.")] {
+            let item = any(row, app)
+            XCTAssertTrue(item.appears(timeout: 5), row)
+            XCTAssertTrue(item.descendants(matching: .any)["needsYouSummary"].firstMatch.appears(timeout: 5), "\(row): the summary")
+            let shown = item.staticTexts["needsYouReason"].firstMatch
+            XCTAssertTrue(shown.exists, "\(row): the reason too")
+            XCTAssertTrue(shown.label.hasPrefix(reason), shown.label)
+        }
+    }
+
     /// #176: Settings › Backups shows the last backup and its error, Back up now clears it, and iCloud Drive is one
     /// tap after the privacy warning. A failing backup's Needs you item has Back up now too.
     func testBackupsInSettingsAndNeedsYou() {

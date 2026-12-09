@@ -247,8 +247,10 @@ function Hub({ hub, count, now }: { hub: ReturnType<typeof liveTeam>["hub"]; cou
   );
 }
 
-/** An agent's card: sticker, name, state, its Delivery ticket and step (a long title is cut, never the step) or its status
- *  line, and since when. It opens its Needs you item, or the agent's chat. Idle is dimmed. */
+/** An agent's card: sticker, name, state, its Delivery ticket and step or its status line, and since when. On a phone the
+ *  step goes under the ticket and wraps; from sm up they share a line, the title cut first (never below its number),
+ *  then the step, whole in its tooltip; a wrapping step keeps each " · " on the word before it, so no line starts with
+ *  a dot. It opens its Needs you item, or the agent's chat. Idle is dimmed. */
 function Card({ card: c, now }: { card: LiveCard; now: number }) {
   return (
     <Link
@@ -271,9 +273,14 @@ function Card({ card: c, now }: { card: LiveCard; now: number }) {
           </span>
         </div>
         {c.line && (
-          <div className="flex text-[12.5px] text-fg-2">
-            <span className="min-w-0 truncate">{c.line}</span>
-            {c.step && <span className="shrink-0 whitespace-pre"> · {c.step}</span>}
+          <div className="flex text-[12.5px] text-fg-2 max-sm:flex-col">
+            <span className="truncate sm:min-w-[6ch]">{c.line}</span>
+            {c.step && (
+              <span className="sm:max-w-[calc(100%-6ch)] sm:shrink-0 sm:truncate" title={c.step}>
+                <span className="whitespace-pre max-sm:hidden"> · </span>
+                {c.step.replaceAll(" · ", "\u00a0· ")}
+              </span>
+            )}
           </div>
         )}
       </div>

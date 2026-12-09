@@ -79,6 +79,7 @@ public enum OnDeviceFeatures {
 
     /// A one-line summary and up to three suggested replies for a "Needs you" item, or nil (then its reason, no chips).
     public static func needsYouAssist(_ item: NeedsYouItem) async -> NeedsYouAssist? {
+        if let s = needsYouSummaryFixture { return NeedsYouAssist(summary: s, replies: []) }
         #if canImport(FoundationModels)
         guard UserDefaults.standard.bool(forKey: Prefs.aiNeedsYou), OnDeviceModel.status.isAvailable, #available(iOS 26.0, macOS 26.0, *) else { return nil }
         let language = VoiceText.dominantLanguage(item.text)
@@ -92,6 +93,15 @@ public enum OnDeviceFeatures {
         return NeedsYouAssist(summary: summary, replies: replies)
         #else
         return nil
+        #endif
+    }
+
+    /// `-fixture-needs-you-summary "text"`: this summary on every item instead of the model's (UI tests, screenshots).
+    public static var needsYouSummaryFixture: String? {
+        #if DEBUG
+        FixtureAPI.launchText("fixture-needs-you-summary")
+        #else
+        nil
         #endif
     }
 

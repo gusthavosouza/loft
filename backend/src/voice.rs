@@ -368,7 +368,7 @@ async fn transcribe_on_mac(state: &AppState, q: TranscribeQuery, audio: Bytes) -
 
 /// `GET /api/voice/status` → `{ speech: { ready, text }, cleanup: { on_device, text } }`, for Settings › Voice on this
 /// Mac: whether this Mac can transcribe the web's voice (the helper's `--check`), and whether cleanup runs on Apple's
-/// on-device model (`fm available`) or on Haiku. `text` is the status, or the reason and the fix. Refused to other
+/// on-device model (`fm models`) or on Haiku. `text` is the status, or the reason and the fix. Refused to other
 /// sites, one check at a time, and an answer is reused for `STATUS_REUSE`, so nothing can pile up processes on the Mac.
 pub async fn status(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Result<Json<Value>, ApiError> {
     crate::guard::same_site_read(&headers)?;
@@ -450,19 +450,72 @@ async fn speech_status(state: &AppState) -> Result<String, String> {
 }
 
 /// The on-device model's status in the Mac app's words (`OnDeviceModel.Status.text`), Ok when cleanup runs on it.
+/// `fm models` lists each model, `✓ system …` or `✗ system (reason)`; an fm from before it has `fm available` instead.
 async fn cleanup_status() -> Result<String, String> {
     let fm = fm_bin();
     if !fm.is_file() {
         return Err("Needs macOS 26 or later".into());
     }
-    match check(&fm, &["available"]).await {
-        Ok(_) => Ok("Available".into()),
-        Err((_, reason)) => Err(model_status(&reason)),
+    let models = match fm_output(&fm, "models").await {
+        Ok((_, said)) => said,
+        Err(why) => return Err(model_status(&why)),
+    };
+    if !models.contains("Unknown command") {
+        let line = models.lines().map(str::trim).find(|l| l.split_whitespace().nth(1) == Some("system"));
+        return match line {
+            Some(l) if l.starts_with('✓') => Ok("Available".into()),
+            Some(l) => Err(model_status(l.split_once('(').map_or("", |(_, r)| r.trim_end_matches(')')))),
+            None => Err("Unavailable (fm models lists no system model)".into()),
+        };
+    }
+    match fm_output(&fm, "available").await {
+        Ok((true, _)) => Ok("Available".into()),
+        Ok((false, said)) => Err(model_status(first_line(&said))),
+        Err(why) => Err(model_status(&why)),
     }
 }
 
-/// `fm available`'s reason for an unavailable model, as the Mac app's Settings › Apple Intelligence shows it.
+/// Whether `fm <cmd>` exited 0, and its stderr then stdout as plain text.
+async fn fm_output(fm: &std::path::Path, cmd: &str) -> Result<(bool, String), String> {
+    let out = crate::sys::async_command(fm).arg(cmd).env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).output();
+    match tokio::time::timeout(CHECK_TIMEOUT, out).await {
+        Err(_) => Err("the check timed out".into()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(o)) => Ok((o.status.success(), plain(&format!("{}\n{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout))))),
+    }
+}
+
+/// The first line worth showing: never a deprecation warning, at most 200 characters.
+fn first_line(s: &str) -> &str {
+    let l = s.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("warning:")).unwrap_or("");
+    l.char_indices().nth(200).map_or(l, |(i, _)| &l[..i])
+}
+
+/// `s` without terminal colour codes or other control characters, keeping its lines; a tab becomes a space.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // CSI (`ESC [ … final`), or a lone escape and the character after it.
+            if chars.next() == Some('[') {
+                while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+            }
+        } else if c == '\t' {
+            out.push(' ');
+        } else if c == '\n' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The model's reason for being unavailable, as the Mac app's Settings › Apple Intelligence shows it; an unknown
+/// reason at most 200 characters.
 fn model_status(reason: &str) -> String {
+    let reason = plain(reason);
+    let reason = reason.trim();
+    let reason = reason.char_indices().nth(200).map_or(reason, |(i, _)| &reason[..i]);
     let r = reason.to_lowercase().replace([' ', '_'], "");
     if r.contains("appleintelligencenotenabled") {
         "Turned off in System Settings › Apple Intelligence & Siri".into()
@@ -691,7 +744,7 @@ esac
         assert_eq!(s["cleanup"], json!({ "on_device": false, "text": "Needs macOS 26 or later" }));
         // Both ready.
         fake_helper(&st, r#"[ "$1" = --check ] && echo Ready"#);
-        fake_fm(&st, "echo 'System model available'");
+        fake_fm(&st, r#"[ "$1" = models ] && printf '  Apple Foundation Models\n  ✓ system (AFM 3 Core Advanced)\n  ✗ pcc (Not here)\n'"#);
         let s = status_call(&st).await;
         assert_eq!(s["speech"], json!({ "ready": true, "text": "Ready" }));
         assert_eq!(s["cleanup"], json!({ "on_device": true, "text": "Available" }));
@@ -711,17 +764,50 @@ esac
         let mut cross = axum::http::HeaderMap::new();
         cross.insert("sec-fetch-site", "cross-site".parse().unwrap());
         assert_eq!(status(State(st.clone()), cross).await.err().unwrap().0, StatusCode::FORBIDDEN);
-        // Each model reason in the Mac app's words; an unknown one as fm wrote it.
-        for (said, shown) in [
-            ("System model unavailable: appleIntelligenceNotEnabled", "Turned off in System Settings › Apple Intelligence & Siri"),
-            ("System model unavailable: deviceNotEligible", "This Mac doesn't support it"),
-            ("System model unavailable: modelNotReady", "Getting ready (downloading)"),
+        // Each model reason in the Mac app's words; an unknown one as fm wrote it. `fm models` lists the model with
+        // its reason; an fm from before it doesn't know `models` and says why on `fm available`.
+        const OLD: &str = r#"[ "$1" = models ] && { echo "Error: Unknown command 'models'." >&2; exit 1; }"#;
+        for (reason, shown) in [
+            ("appleIntelligenceNotEnabled", "Turned off in System Settings › Apple Intelligence & Siri"),
+            ("deviceNotEligible", "This Mac doesn't support it"),
+            ("modelNotReady", "Getting ready (downloading)"),
             ("something new", "Unavailable (something new)"),
-            ("", "Unavailable"),
         ] {
-            fake_fm(&st, &format!("echo '{said}'; exit 1"));
-            assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": false, "text": shown }), "{said}");
+            fake_fm(&st, &format!("printf '  Apple Foundation Models\\n  ✗ system                 ({reason})\\n'"));
+            assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": false, "text": shown }), "models: {reason}");
+            fake_fm(&st, &format!("{OLD}\necho 'System model unavailable: {reason}'; exit 1"));
+            let shown = if reason == "something new" { "Unavailable (System model unavailable: something new)" } else { shown };
+            assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": false, "text": shown }), "available: {reason}");
         }
+        fake_fm(&st, &format!("{OLD}\necho 'System model available'"));
+        assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": true, "text": "Available" }), "an older fm");
+        fake_fm(&st, &format!("{OLD}\nexit 1"));
+        assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": false, "text": "Unavailable" }), "no reason");
+        // A deprecation warning, in colour, is never the model's state; neither is another model's.
+        let warn = r"printf '\033[38;2;255;107;128mwarning: '\''fm available'\'' has been renamed to '\''fm models'\''.\n\033[0m' >&2";
+        fake_fm(&st, &format!("{warn}\n[ \"$1\" = models ] && printf '  \\033[1m✓ system\\033[0m (AFM)\\n'; exit 1"));
+        assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": true, "text": "Available" }), "warning");
+        fake_fm(&st, &format!("{warn}\n[ \"$1\" = models ] && printf '  ✗ system (modelNotReady)\\n  ✓ pcc\\n'"));
+        assert_eq!(status_call(&st).await["cleanup"]["text"], "Getting ready (downloading)");
+        // A tab after the mark still names the system model.
+        fake_fm(&st, r#"[ "$1" = models ] && printf '  Apple Foundation Models\n  \342\234\223\tsystem (AFM)\n'"#);
+        assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": true, "text": "Available" }), "tab");
+        // A list without the system model says so, never the list's heading.
+        fake_fm(&st, r#"[ "$1" = models ] && printf '  Apple Foundation Models\n  ✗ pcc (Not here)\n'"#);
+        assert_eq!(status_call(&st).await["cleanup"], json!({ "on_device": false, "text": "Unavailable (fm models lists no system model)" }), "no system");
+        // A long reason is cut to 200 characters.
+        fake_fm(&st, &format!("printf '  ✗ system ({})\\n'", "x".repeat(500)));
+        assert_eq!(status_call(&st).await["cleanup"]["text"], format!("Unavailable ({})", "x".repeat(200)), "long reason");
+    }
+
+    #[test]
+    fn a_reason_is_shown_without_colour_codes_or_control_characters() {
+        assert_eq!(model_status("\x1b[38;2;255;107;128mnot today\x1b[0m\x07"), "Unavailable (not today)");
+        assert_eq!(model_status("\x1b[1mmodel\x1b[0mNotReady"), "Getting ready (downloading)");
+        assert_eq!(model_status("\x1b[0m \r"), "Unavailable");
+        assert_eq!(plain("✓\tsystem\x07"), "✓ system");
+        assert_eq!(model_status(&"é".repeat(300)), format!("Unavailable ({})", "é".repeat(200)));
+        assert_eq!(first_line(&plain("\x1b[31mwarning: deprecated\n\x1b[0m\n  Error: Unknown command\n")), "Error: Unknown command");
     }
 
     /// A stand-in `loft-transcribe` with `body` as its script, where the backend looks for the helper.

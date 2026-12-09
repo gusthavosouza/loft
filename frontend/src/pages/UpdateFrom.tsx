@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { api, type OlderBuild, type UpdateStatus } from "../lib/api";
-import { useServerEvents, type ServerEvent } from "../lib/events";
+import { useLiveConnection, useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
 import { Callout } from "../components/Callout";
 import { UpdateToButton } from "../components/UpdateStatus";
+import { RunTimer } from "../components/RunTimer";
 import { SettingsField } from "../components/SettingsField";
-import { SWITCH_WARNING, UPDATE_BRANCHES, runningOn, staysOn, switches, updateView } from "../lib/updateFrom";
+import { SWITCH_WARNING, UPDATE_BRANCHES, runningOn, staysOn, switches, updateStep, updateView } from "../lib/updateFrom";
 
 /** Settings → Preferences, in auto-update's row: the branch of origin Loft follows, the Update status (the branch and
  * commit it runs, or why it can't update), and the warning before a switch. `value` is the draft, `saved` the
  * setting in effect; "" follows the checkout's own branch, shown as the placeholder. */
 export function UpdateFrom(p: { value: string; saved: string; onChange: (v: string) => void }) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const live = useLiveConnection();
   useEffect(() => {
     api.update().then(setStatus).catch(() => {});
   }, []);
@@ -21,12 +23,13 @@ export function UpdateFrom(p: { value: string; saved: string; onChange: (v: stri
       if (e.type === "update") setStatus(e.status);
     }, []),
   );
-  return <UpdateFromView {...p} status={status} />;
+  return <UpdateFromView {...p} status={status} live={live} />;
 }
 
-export function UpdateFromView({ value, saved, status, onChange }: { value: string; saved: string; status: UpdateStatus | null; onChange: (v: string) => void }) {
+export function UpdateFromView({ value, saved, status, live, onChange }: { value: string; saved: string; status: UpdateStatus | null; live: boolean; onChange: (v: string) => void }) {
   const following = saved || status?.branch || "";
   const view = status && updateView(status);
+  const step = status && updateStep(status);
   const stays = staysOn(value, status);
   return (
     <div className="space-y-2">
@@ -52,7 +55,16 @@ export function UpdateFromView({ value, saved, status, onChange }: { value: stri
       {view && (
         <div role="status" className="flex flex-wrap items-baseline gap-x-1.5 font-mono text-[11.5px] text-fg-3 [overflow-wrap:anywhere]">
           <span className={cx("size-1.5 shrink-0 self-center rounded-full", view.dot)} />
-          <span>{view.label}</span>
+          {step ? (
+            <span data-step className="text-fg-2">
+              {/* In a live region: the ticking time is hidden from screen readers, which read the step when it changes.
+                  The step only moves with the event stream: while it's down, no ticking time that may be stale (as in the bar). */}
+              {step.text}
+              {live && <span aria-hidden="true"> · <RunTimer startedAt={step.since} /></span>}
+            </span>
+          ) : (
+            <span>{view.label}</span>
+          )}
           <span className="max-sm:hidden" aria-hidden="true">·</span>
           <span className="text-fg-2 max-sm:basis-full">{runningOn(status)}</span>
           {(status.phase === "blocked" || status.phase === "error") && <span data-why className={cx("basis-full whitespace-pre-wrap", status.phase === "blocked" && "font-sans")}>{view.title}</span>}
