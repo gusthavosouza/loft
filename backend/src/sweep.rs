@@ -6840,17 +6840,17 @@ mod tests {
         for i in 0..2000 {
             fs::create_dir_all(root.join(format!("a/d{}/e{i}", i % 40))).unwrap();
         }
-        let start = std::time::Instant::now();
-        walk_lent(&root);
-        let walk = start.elapsed();
-        // Other tests walk and reset the cache too: measure until it holds this one's.
+        // Other tests walk and reset the cache too: measure until it holds this one's. The stamp is judged against
+        // this same call (nearer its start than its end), not a separate walk, whose time differs with a warm cache.
         for _ in 0..20 {
             *LENT.lock().unwrap() = None;
+            let before = std::time::Instant::now();
             lent(&root);
             let after = std::time::Instant::now();
             let Some((at, r, _)) = LENT.lock().unwrap().clone() else { continue };
             if r == root {
-                assert!(after.duration_since(at) >= walk / 4, "stamped {:?} before the end, the walk took {walk:?}", after.duration_since(at));
+                let (lead, walk) = (at.duration_since(before), after.duration_since(at));
+                assert!(lead < walk, "stamped {lead:?} into the call, {walk:?} before its end");
                 return;
             }
         }
