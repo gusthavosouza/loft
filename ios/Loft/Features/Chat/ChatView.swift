@@ -1045,13 +1045,13 @@ private struct MessageBubble: View {
         if !isUser && message.role == "assistant" { SpeakButton(message: message) }
     }
 
-    /// The footer's queue status (#668, #743): the queued mark with Cancel and Send now, the sent now mark, or the
-    /// cancelled mark with Copy to box.
+    /// The footer's queue status (#668, #743, #1135): the queued mark with Cancel and Send now, the held mark with
+    /// Cancel only, the sent now mark, or the cancelled mark with Copy to box.
     @ViewBuilder private var queueStatus: some View {
         switch mark {
-        case .queued?:
+        case .queued?, .held?:
             // In the wrapped footer the mark wraps rather than truncate at large text sizes.
-            Label(QueueMark.queuedText, systemImage: "hourglass").foregroundStyle(Theme.attentionInk)
+            Label(mark == .held ? QueueMark.heldText : QueueMark.queuedText, systemImage: "hourglass").foregroundStyle(Theme.attentionInk)
                 .fixedSize(horizontal: false, vertical: true)
             Button(action: cancelQueued) {
                 Label("Cancel", systemImage: "xmark").labelStyle(.titleAndIcon)
@@ -1062,7 +1062,7 @@ private struct MessageBubble: View {
             .frame(minHeight: 44)
             .accessibilityLabel(message.fromAgentName.map { "Cancel this queued message from \($0)" } ?? "Cancel this queued message")
             .accessibilityIdentifier("cancelQueued")
-            Button(action: sendQueuedNow) {
+            if mark == .queued { Button(action: sendQueuedNow) {
                 Label("Send now", systemImage: "paperplane").labelStyle(.titleAndIcon)
             }
             .buttonStyle(.borderless)
@@ -1070,7 +1070,7 @@ private struct MessageBubble: View {
             .frame(minHeight: 44)
             .accessibilityLabel(message.fromAgentName.map { "Send this message from \($0) now" } ?? "Send this message now")
             .accessibilityHint("Delivers it into the run in progress instead of when it ends")
-            .accessibilityIdentifier("sendQueuedNow")
+            .accessibilityIdentifier("sendQueuedNow") }
         case .sentNow?:
             Label(QueueMark.sentNowText, systemImage: "paperplane").foregroundStyle(.tint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1239,7 +1239,7 @@ private struct MessageBubble: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(isUser ? "You" : message.fromAgentName ?? agent.name)\(message.isFYI ? ", FYI" : ""): \(message.displayContent)")
-            .accessibilityValue(mark == .queued ? QueueMark.queuedText : mark == .cancelled ? QueueMark.cancelledText : mark == .sentNow ? QueueMark.sentNowText : "")
+            .accessibilityValue(mark == .queued ? QueueMark.queuedText : mark == .held ? QueueMark.heldText : mark == .cancelled ? QueueMark.cancelledText : mark == .sentNow ? QueueMark.sentNowText : "")
             .accessibilityActions {
                 // Copy to box once cancelled. Cancel and Send now while queued come from the footer's buttons, which
                 // the combined row already lists: adding them here read each one twice (#743).

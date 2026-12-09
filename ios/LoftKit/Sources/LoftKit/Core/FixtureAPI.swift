@@ -288,6 +288,8 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
                                                meta: ["from_agent": ["id": "be", "name": "Backend Agent"]]))
             agentList[0].queuedMessages = (agentList[0].queuedMessages ?? []) + [16]
         }
+        // `-fixture-held`: the queue waits for Loft's restart into a built update (#1135).
+        if args.contains("-fixture-held") { agentList[0].heldMessages = agentList[0].queuedMessages }
         perms = [
             PermissionRequest(id: "p1", agentId: "ios", source: "prompt", toolName: "Bash", input: ["command": "xcodebuild test -scheme Loft"],
                               reason: nil, rule: "Bash(xcodebuild *)", status: "pending", createdAt: ago(4)),

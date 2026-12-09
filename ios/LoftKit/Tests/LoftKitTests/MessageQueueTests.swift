@@ -7,9 +7,9 @@ final class MessageQueueTests: XCTestCase {
         ChatMessage(id: id, agentId: "dev", runId: nil, role: "user", kind: "text", content: content, meta: meta, createdAt: .now)
     }
 
-    private func agent(queued: [Int64]?) throws -> Agent {
-        let q = queued.map { ",\"queued_messages\":[\($0.map(String.init).joined(separator: ","))]" } ?? ""
-        let json = #"{"id":"dev","name":"Dev","status":"running""# + q + "}"
+    private func agent(queued: [Int64]?, held: [Int64]? = nil) throws -> Agent {
+        func list(_ key: String, _ ids: [Int64]?) -> String { ids.map { ",\"\(key)\":[\($0.map(String.init).joined(separator: ","))]" } ?? "" }
+        let json = #"{"id":"dev","name":"Dev","status":"running""# + list("queued_messages", queued) + list("held_messages", held) + "}"
         return try JSONCoding.decoder.decode(Agent.self, from: Data(json.utf8))
     }
 
@@ -22,6 +22,17 @@ final class MessageQueueTests: XCTestCase {
         XCTAssertEqual(QueueMark(msg(), in: try agent(queued: [7])), .queued)
         XCTAssertNil(QueueMark(msg(), in: try agent(queued: [])), "the run took it")
         XCTAssertNil(QueueMark(msg(), in: try agent(queued: nil)), "an older server")
+    }
+
+    /// #1135: a queued message `held_messages` lists waits for Loft's restart into its update, in the web's words.
+    func testAHeldMessageIsMarkedHeld() throws {
+        XCTAssertEqual(try agent(queued: [7, 9], held: [9]).heldMessages, [9])
+        XCTAssertNil(try agent(queued: [7]).heldMessages, "an older server")
+        XCTAssertEqual(QueueMark(msg(9), in: try agent(queued: [7, 9], held: [9])), .held)
+        XCTAssertEqual(QueueMark(msg(7), in: try agent(queued: [7, 9], held: [9])), .queued)
+        XCTAssertEqual(QueueMark(msg(7), in: try agent(queued: [7])), .queued, "without the field nothing changes")
+        XCTAssertNil(QueueMark(msg(9), in: try agent(queued: [], held: [9])), "the run took it")
+        XCTAssertEqual(QueueMark.heldText, "Waits for Loft to restart into its update")
     }
 
     func testACancelledMessageFromTheWebIsMarkedCancelled() throws {
