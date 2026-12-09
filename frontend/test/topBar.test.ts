@@ -229,6 +229,8 @@ test("an update that waits for the click: the pill says so (its dot below 1280),
     const subject = row.querySelector("[data-subject]")!;
     assert.equal(subject.textContent, "Fix the Needs you count");
     assert.ok(subject.classList.contains("line-clamp-2") && !subject.classList.contains("truncate"), "two lines: a phone has no hover title");
+    // The top bar is whitespace-nowrap: without its own whitespace-normal the subject stays on one line.
+    for (const c of ["whitespace-normal", "min-w-0"]) assert.ok(subject.classList.contains(c), `subject: ${c}`);
     assert.equal(row.querySelector("[data-branch]")!.textContent, "develop");
     // It installs on the click only, not when the agents are idle.
     assert.match(menu(div)!.textContent!, /This update waits for your click\.Settings$/);
