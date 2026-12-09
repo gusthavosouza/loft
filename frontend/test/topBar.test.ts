@@ -133,7 +133,7 @@ test("the pill says live and the update's notice; its menu has the time, Loft, U
     assert.deepEqual(rows.map((r) => r.textContent), ["Session48%", "Week48%", "RAM73%", "Temp78°"]);
     assert.ok(rows.every((r) => !r.classList.contains("xl:hidden")), "Menu: the readings stay in the menu at every width");
     assert.ok(rows[2].querySelector(".bg-warn"), "high memory in the warn tone");
-    assert.equal(m.querySelector("a")!.getAttribute("href"), "/settings/general#top-bar");
+    assert.equal(m.querySelector("a")!.getAttribute("href"), "/settings/updates");
     assert.equal(bar(div), null, "Menu: no meters in the bar");
 
     // Esc closes it.
@@ -189,7 +189,7 @@ test("a failed or blocked update says why in the menu's foot, in place of the us
         assert.equal(reason.textContent, why);
         for (const c of ["text-fg-2", "whitespace-normal", "line-clamp-2"]) assert.ok(reason.classList.contains(c), `${why}: ${c}`);
         assert.doesNotMatch(m.textContent!, /Updates install when the agents are idle/);
-        assert.equal(m.querySelector('a[href="/settings/general#top-bar"]')!.textContent, "Settings");
+        assert.equal(m.querySelector('a[href="/settings/updates"]')!.textContent, "Settings");
       } finally {
         done();
       }
