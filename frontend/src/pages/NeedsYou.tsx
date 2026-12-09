@@ -195,7 +195,7 @@ export function NothingNeedsYou() {
       <p className="text-[13.5px] font-medium text-fg">Nothing needs you.</p>
       <p className="text-[12px] text-fg-3">Questions, permissions, stalled Deliveries and anything else waiting on you show up here.</p>
       {agents && work ? (
-        <p className="mt-2 font-mono text-[11px] text-fg-3">{runningLine(agents.filter((a) => a.running).length, work.deliveries.length)}</p>
+        <p className="mt-2 font-mono text-[11px] text-fg-3">{runningLine(agents.filter((a) => a.running).length, work.deliveries.filter((d) => ["running", "final_review", "final_fixes"].includes(d.state)).length)}</p>
       ) : (
         <span className="skeleton mt-2 h-3 w-48 rounded-md" aria-label="Loading what's running" />
       )}

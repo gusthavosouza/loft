@@ -13,7 +13,7 @@ Object.assign(globalThis, { EventSource: class { onopen: (() => void) | null = n
 const agent = (id: string, running: boolean) => ({ id, name: id, project: "loft", group: "loft", role: "dev", avatar: { svg: "<svg/>" }, status: running ? "running" : "idle", status_text: "", running, interval_minutes: 0 });
 globalThis.fetch = (async (url: string) => {
   if (url.includes("/api/agents")) return new Response(JSON.stringify([agent("A", true), agent("B", true), agent("C", false)]));
-  if (url.includes("/api/deliveries/live")) return new Response(JSON.stringify({ deliveries: [{ steps: [] }], outside: [], idle: [] }));
+  if (url.includes("/api/deliveries/live")) return new Response(JSON.stringify({ deliveries: [{ state: "running", steps: [] }, { state: "paused", steps: [] }], outside: [], idle: [] }));
   if (url.includes("/api/needs-you/seen")) return new Response("{}");
   if (url.includes("/api/needs-you")) return new Response(JSON.stringify({ version: 1, count: 0, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: [] }));
   return new Promise(() => {});
@@ -101,7 +101,7 @@ test("Needs you has no Close, and its empty state says what runs and links to Li
     assert.equal(div.querySelector("h1")!.textContent, "Needs you");
     assert.ok(![...div.querySelectorAll("button")].some((b) => b.textContent!.trim() === "Close"), "no Close button");
     assert.ok(div.textContent!.includes("Nothing needs you."));
-    assert.ok(div.textContent!.includes("2 agents working · 1 Delivery running"));
+    assert.ok(div.textContent!.includes("2 agents working · 1 Delivery running"), "a paused Delivery isn't running");
     const link = [...div.querySelectorAll("a")].find((a) => a.textContent!.includes("See what they are doing"))!;
     assert.equal(link.getAttribute("href"), "/live");
   } finally {
