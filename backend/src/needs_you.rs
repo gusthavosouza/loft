@@ -68,7 +68,7 @@ fn within(ts: &str, d: chrono::Duration) -> bool {
     DateTime::parse_from_rfc3339(ts).is_ok_and(|t| Utc::now() - t.with_timezone(&Utc) <= d)
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let s = s.trim();
     if s.chars().count() <= max {
         return s.to_string();
@@ -164,6 +164,11 @@ fn size_text(bytes: u64) -> String {
 
 fn text(s: &str, max: usize) -> String {
     clip(&redact(s), max)
+}
+
+/// The older build item's text: the fix first, so neither a phone's box nor the clip to `MAX_TEXT` cuts it.
+fn older_build_text(o: &crate::updater::OlderBuild) -> String {
+    text(&format!("{}\n\n{}", o.fix, o.error), MAX_TEXT)
 }
 
 fn action(kind: &str, label: &str, method: &str, path: String, body: Value) -> Value {
@@ -1367,7 +1372,7 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
             task_id: None,
             title: text(title, MAX_TITLE),
             reason: text(&reason, MAX_REASON),
-            text: text(&format!("{}\n\n{}", o.error, o.fix), MAX_TEXT),
+            text: older_build_text(o),
             created_at: o.since.clone(),
             links: vec![json!({ "label": "Settings → Preferences", "path": "/settings#preferences" })],
             actions,
@@ -1671,6 +1676,17 @@ mod tests {
     use super::*;
     use crate::db::{PermissionRequest, PullRequest, now};
     use crate::tasks::tests::{agent, state};
+
+    /// The older build item leads with the fix: ten long error lines can't push it out of the clipped text.
+    #[test]
+    fn the_older_build_item_puts_the_fix_before_the_error() {
+        let fix = "Fix what the error says, then start Loft again with ./start.sh.";
+        let error = (0..10).map(|n| format!("error {n}: {}", "x".repeat(400))).collect::<Vec<_>>().join("\n");
+        let o = crate::updater::OlderBuild { running: "aaaaaaa".into(), head: "bbbbbbb".into(), error, fix: fix.into(), since: now() };
+        let t = older_build_text(&o);
+        assert!(t.starts_with(&format!("{fix}\n\nerror 0: ")), "{t}");
+        assert_eq!(t.chars().count(), MAX_TEXT, "clipped, after the fix");
+    }
 
     fn ids(v: &Value) -> Vec<String> {
         v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_string()).collect()

@@ -938,7 +938,7 @@ fn restarts_by_exit(windows: bool, var: Option<&std::ffi::OsStr>) -> bool {
     windows || var.is_some_and(|v| v == "1")
 }
 
-/// The `LOFT_BUILD_FAILED` Loft started with: the file holding the output of a build that failed, when start.sh ran
+/// The `LOFT_BUILD_FAILED` Loft started with: the output of a build that failed (its last 64 KiB), when start.sh ran
 /// the build already on disk instead (scripts/run-backend.sh).
 static BUILD_FAILED: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
 
@@ -967,8 +967,9 @@ pub struct OlderBuild {
 
 static OLDER_BUILD: std::sync::OnceLock<OlderBuild> = std::sync::OnceLock::new();
 
-/// How many lines of the build's error Settings and Needs you show.
+/// How many lines of the build's error Settings and Needs you show, and at most how many characters in all.
 const ERROR_LINES: usize = 10;
+const ERROR_CHARS: usize = 4000;
 
 /// The older build Loft runs, if it does.
 pub fn older_build() -> Option<&'static OlderBuild> {
@@ -977,10 +978,9 @@ pub fn older_build() -> Option<&'static OlderBuild> {
 
 /// At start: whether the build failed and the one running is older than `root`'s HEAD, for [`older_build`].
 pub async fn find_older_build(root: PathBuf) {
-    let Some(Some(log)) = BUILD_FAILED.get() else { return };
+    let Some(Some(output)) = BUILD_FAILED.get() else { return };
     let head = run(&root, "git", &["rev-parse", "HEAD"]).await.unwrap_or_default();
-    let output = tokio::fs::read(log).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    if let Some(older) = older_than_checkout(BUILT_FROM, head.trim(), &output) {
+    if let Some(older) = older_than_checkout(BUILT_FROM, head.trim(), &output.to_string_lossy()) {
         tracing::warn!("running build {} is older than the checkout's {}: the last build failed", older.running, older.head);
         let _ = OLDER_BUILD.set(older);
     }
@@ -997,6 +997,8 @@ fn older_than_checkout(built: &str, head: &str, output: &str) -> Option<OlderBui
     let lines: Vec<String> = output.lines().map(|l| plain(l.rsplit('\r').next().unwrap_or(l)).trim_end().to_string()).filter(|l| !l.trim().is_empty()).collect();
     let first = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(ERROR_LINES));
     let error = crate::needs_you::redact(&lines[first..].iter().take(ERROR_LINES).cloned().collect::<Vec<_>>().join("\n"));
+    // A line can be long: /api/info's answer stays small.
+    let error = crate::needs_you::clip(&error, ERROR_CHARS);
     let fix = if output.contains("whisper-rs-sys") {
         "Voice needs CMake and LLVM to build: run ./setup.sh to check, then start Loft again with ./start.sh."
     } else {
@@ -1005,20 +1007,33 @@ fn older_than_checkout(built: &str, head: &str, output: &str) -> Option<OlderBui
     Some(OlderBuild { running: short(built), head: short(head), error, fix: fix.into(), since: now_rfc3339() })
 }
 
-/// `s` without terminal escape sequences (cargo's colors and line clearing).
+/// `s` without terminal escape sequences (cargo's colors and line clearing, and links, whose text stays).
 fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
+    let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\u{1b}' {
             out.push(c);
-        } else if chars.next() == Some('[') {
+            continue;
+        }
+        match chars.next() {
             // A CSI sequence ends at its final byte, '@' to '~'.
-            for c in chars.by_ref() {
-                if ('@'..='~').contains(&c) {
-                    break;
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
                 }
             }
+            // An OSC sequence (an OSC 8 link's start or end) ends at BEL or ESC \.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -1347,14 +1362,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_build_that_fails_hands_its_output_to_the_build_on_disk() {
-        for (build, want) in [(101, "error: boom\n"), (0, "")] {
+        for (build, want) in [(101, "error: boom"), (0, "")] {
             let dir = crate::testdir::TempDir::new("run-backend");
             let handed = dir.join("handed");
-            // tee may write the log a moment after cargo ends.
-            let loft = format!("f=\"${{LOFT_BUILD_FAILED:-}}\"\n[ -n \"$f\" ] || exit 0\nfor i in 1 2 3 4 5 6 7 8 9 10; do [ -s \"$f\" ] && break; sleep 0.1; done\ncat \"$f\" > '{}'", handed.display());
+            let loft = format!("printf %s \"${{LOFT_BUILD_FAILED:-}}\" > '{}'", handed.display());
             let path = fakes(&dir, build, &loft);
-            let status = script(&dir, &path, "scripts/run-backend.sh", &["--release"]).status().unwrap();
+            let tmp = dir.join("tmp");
+            std::fs::create_dir_all(&tmp).unwrap();
+            let status = script(&dir, &path, "scripts/run-backend.sh", &["--release"]).env("TMPDIR", &tmp).status().unwrap();
+            // The text itself, never a path a process could rewrite meanwhile.
             assert_eq!((status.code(), read(handed.clone())), (Some(0), want.to_string()), "build exits {build}");
+            // The build's log goes with the script: none piles up in TMPDIR.
+            assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "build exits {build}: the log is gone");
         }
     }
 
@@ -1374,6 +1393,12 @@ mod tests {
         let other = super::older_than_checkout(&a, &b, "error[E0308]: mismatched types\n --> src/main.rs:1:25\n").unwrap();
         assert_eq!(other.error, "error[E0308]: mismatched types\n --> src/main.rs:1:25");
         assert!(!other.fix.contains("setup.sh"), "{}", other.fix);
+        // A long line: the error stays small for /api/info.
+        let long = super::older_than_checkout(&a, &b, &format!("error: {}", "x".repeat(5_000_000))).unwrap().error;
+        assert_eq!(long.chars().count(), super::ERROR_CHARS);
+        // An OSC 8 link (cargo's, to a file or the docs) keeps its text, with either terminator.
+        let linked = "error[E0308]: \x1b]8;;file:///src/main.rs\x1b\\src/main.rs\x1b]8;;\x1b\\ and \x1b]8;;https://doc.rust-lang.org\x07docs\x1b]8;;\x07\n";
+        assert_eq!(super::older_than_checkout(&a, &b, linked).unwrap().error, "error[E0308]: src/main.rs and docs");
         // No line starts with "error": the output's last lines.
         let lines = (1..=20).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
         let last = super::older_than_checkout(&a, &b, &lines).unwrap().error;
