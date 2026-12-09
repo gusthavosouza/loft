@@ -107,7 +107,7 @@ export function IssueCard({ task: t, all }: { task: Task; all: Task[] }) {
           {startDeliveryLabel(false)}
         </ActionButton>
       )}
-      {d?.design_wait && (
+      {d?.design_wait && !other && (
         <div className="relative z-10 mt-2.5">
           <DesignWait wait={d.design_wait} spec={t.github?.number} started={!!d.started} />
         </div>

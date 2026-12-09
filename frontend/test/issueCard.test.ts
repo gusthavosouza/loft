@@ -28,6 +28,10 @@ const KIDS = ["a", "b", "c"].map((k, i) => task(`kid-${k}`, { labels: ["ticket"]
 const GROUPS = ["far ✨", "near"];
 const PICK = task("spec-4", { title: "Pick a group", labels: ["spec"], project: "demo", github: { repo: "octo/demo", number: 20, url: "", state: "open", updated_at: "", sub_total: 1 } });
 const AFTER = task("spec-5", { title: "After it", labels: ["spec"], project: "demo", github: { repo: "octo/demo", number: 30, url: "", state: "open", updated_at: "", sub_total: 1 } });
+// Specs whose UI ticket waits for the design: one another Owner delivers (#1130), one that's yours.
+const PEDRO = task("spec-6", { title: "Pedro's spec", labels: ["spec"], github: { repo: "octo/loft", number: 60, url: "", state: "open", updated_at: "", sub_total: 1 } });
+const MINE = task("spec-7", { title: "My spec", labels: ["spec"], github: { repo: "octo/loft", number: 70, url: "", state: "open", updated_at: "", sub_total: 1 } });
+const designWait = { tickets: ["octo/loft#61"], designer: { agent_id: "des", agent_name: "Designer" } };
 const waitsOnPick = [{ blocker: "octo/demo#21", delivery: { repo: "octo/demo", spec: 20, project: "demo", started: false, issue_id: "spec-4", groups: GROUPS } }];
 
 let calls: { method: string; url: string }[] = [];
@@ -35,7 +39,9 @@ let started = false;
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const method = init?.method ?? "GET";
   calls.push({ method, url });
-  const body = url.endsWith("/api/issues") ? [SPEC, TICKET, FRESH, LOCAL, ...KIDS, PICK, AFTER]
+  const body = url.endsWith("/api/issues") ? [SPEC, TICKET, FRESH, LOCAL, ...KIDS, PICK, AFTER, PEDRO, MINE]
+    : url.endsWith("/spec-6/delivery") ? { state: "planned", started: false, owner: "pedro", owner_is_you: false, design_wait: designWait }
+    : url.endsWith("/spec-7/delivery") ? { state: "planned", started: false, owner: "octo-me", owner_is_you: true, design_wait: designWait }
     : url.endsWith("/spec-4/delivery") ? { state: "planned", started: false, groups: GROUPS }
     : url.endsWith("/spec-5/delivery") ? { state: "planned", started: false, waits_on: waitsOnPick }
     : url.includes("/start-delivery?group=") ? { ok: true, duplicate: false, ticket: 21, state: "running", started: true }
@@ -193,6 +199,21 @@ test("in a project of two groups, the card's Start delivery asks which group del
   assert.equal(card.querySelector("[data-group-choice]"), null);
   assert.ok(!button(card, "Start delivery"), "gone once it started");
   unmount();
+});
+
+test("a spec another Owner delivers shows no design wait nor UI grill on its card; one of yours does", async () => {
+  const { div, unmount } = await message("See [Pedro's](/issues/spec-6) and [mine](/issues/spec-7).");
+  try {
+    const pedro = div.querySelector('[data-issue-card="spec-6"]')!;
+    assert.ok(pedro.textContent!.includes("Delivered by @pedro"), pedro.textContent!);
+    assert.ok(!pedro.querySelector("[data-design-wait]"), pedro.textContent!);
+    assert.ok(!button(pedro, "UI grill") && !button(pedro, "Start delivery"));
+    const mine = div.querySelector('[data-issue-card="spec-7"]')!;
+    assert.ok(mine.querySelector("[data-design-wait]"), mine.textContent!);
+    assert.ok(button(mine, "UI grill"));
+  } finally {
+    unmount();
+  }
 });
 
 test("Start … first on the waits-on warning asks the other spec's group when its Start does", async () => {
