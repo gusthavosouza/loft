@@ -96,7 +96,7 @@ struct ChatView: View {
     /// Draws the chat down to message `id` and scrolls to it, for a reply's quote or a saved item's Open in chat.
     /// False when it isn't loaded.
     private func reveal(_ id: Int64, _ proxy: ScrollViewProxy) -> Bool {
-        let all = ChatItem.build(store.conversation(agentId))
+        let all = ChatItem.build(store.conversation(agentId), permissions: store.permissions)
         let key = ChatItem.key(message: id)
         guard let i = all.firstIndex(where: { $0.id == key }) else { return false }
         keepTop = nil
@@ -111,7 +111,7 @@ struct ChatView: View {
     }
 
     private func chat(_ agent: Agent) -> some View {
-        let all = ChatItem.build(store.conversation(agentId))
+        let all = ChatItem.build(store.conversation(agentId), permissions: store.permissions)
         let items = Array(all.suffix(shown))
         let state = store.state(of: agent)
         return ScrollViewReader { proxy in
@@ -136,7 +136,7 @@ struct ChatView: View {
                                 try? await store.loadOlder(agentId)
                                 // Nothing new (or the fetch failed): no earlier page will be drawn to scroll back
                                 // from, and a kept item left set would pull you up later, once new messages arrive.
-                                if ChatItem.build(store.conversation(agentId)).count > all.count { reveal() }
+                                if ChatItem.build(store.conversation(agentId), permissions: store.permissions).count > all.count { reveal() }
                                 loadingOlder = false
                             }
                         } label: {
@@ -841,18 +841,22 @@ enum ChatItem: Identifiable, Hashable {
     case message(ChatMessage)
     case tools(id: Int64, [ChatMessage])
     case divider(id: Int64, text: String, date: Date)
+    /// An allowed probe or watch command, where its approval card was.
+    case allowed(id: Int64, PermissionRequest)
 
     var id: String {
         switch self {
         case .message(let m): Self.key(message: m.id)
         case .tools(let id, _): "t\(id)"
         case .divider(let id, _, _): "d\(id)"
+        case .allowed(let id, _): "p\(id)"
         }
     }
 
     static func key(message id: Int64) -> String { "m\(id)" }
 
-    static func build(_ messages: [ChatMessage]) -> [ChatItem] {
+    /// `permissions`: the agent's requests, so an allowed probe or watch command keeps its card in place.
+    static func build(_ messages: [ChatMessage], permissions: [PermissionRequest] = []) -> [ChatItem] {
         var out: [ChatItem] = []
         var tools: [ChatMessage] = []
         func flush() {
@@ -866,7 +870,13 @@ enum ChatItem: Identifiable, Hashable {
                 continue
             case "tool_use":
                 tools.append(m)
-            case "tool_result", "thinking", "run_start", "run_end", "permission", "remembered":
+            case "permission":
+                // Pending approvals show as live cards at the bottom; an allowed probe or watch stays here as Allowed.
+                guard let rid = m.meta?["request_id"]?.stringValue,
+                      let p = permissions.first(where: { $0.id == rid }), p.isRememberedAllow else { continue }
+                flush()
+                out.append(.allowed(id: m.id, p))
+            case "tool_result", "thinking", "run_start", "run_end", "remembered":
                 // Results belong to their tool call; approvals show as live cards; run markers and the memories
                 // attached to a run aren't content.
                 continue
@@ -939,6 +949,7 @@ private struct ChatItemView: View {
             }
         case .message(let m): MessageBubble(message: m, agent: agent, reply: m.isQuotable && !m.isCancelled ? reply : nil, copyToBox: copyToBox, jump: jump)
         case .tools(_, let calls): ToolGroup(calls: calls)
+        case .allowed(_, let p): AllowedApprovalCard(request: p, agent: agent)
         case .divider(_, let text, let date):
             HStack {
                 VStack { Divider() }
@@ -947,6 +958,40 @@ private struct ChatItemView: View {
             }
             .padding(.vertical, 4)
         }
+    }
+}
+
+/// A probe or watch command the user allowed: the approval card, decided, saying where to remove it.
+private struct AllowedApprovalCard: View {
+    let request: PermissionRequest
+    let agent: Agent
+
+    var body: some View {
+        // Allowed only while it's still in the agent's Allowed commands; removed since, Loft asks again.
+        let allowed = request.isStillAllowed(by: agent)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if allowed { Image(systemName: "checkmark.shield.fill").foregroundStyle(Theme.workingInk) }
+                Text(request.decidedTitle(agentName: agent.name)).font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+                Text(allowed ? "Allowed" : "Removed").font(.caption.weight(.semibold))
+                    .foregroundStyle(allowed ? Theme.workingInk : .secondary)
+                    .accessibilityIdentifier(allowed ? "approvalAllowed" : "approvalRemoved")
+            }
+            Text(request.approvalText)
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            Text(allowed ? "It runs again without asking. Remove it from \(agent.name)'s Allowed commands."
+                         : "Removed from Allowed commands. It asks next time.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("allowedApprovalCard")
     }
 }
 

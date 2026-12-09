@@ -207,6 +207,11 @@ fn tool_error(t: impl Into<String>) -> Value {
     json!({ "content": [{ "type": "text", "text": t.into() }], "isError": true })
 }
 
+/// Only Loft's own asks use these names, and their cards read as Loft's (#1074): an agent can't present or request one.
+fn lofts_own_ask(tool: &str) -> bool {
+    [crate::heartbeat::PROBE_TOOL, "Kill", "Checkout"].iter().any(|t| t.eq_ignore_ascii_case(tool))
+}
+
 pub(crate) async fn call_tool(state: &AppState, agent_id: &str, name: &str, args: Value) -> Value {
     if let Ok(Some(me)) = state.db.get_agent(agent_id) {
         if crate::org::waits_for_member(crate::org::on(), &me, name)
@@ -329,6 +334,10 @@ pub(crate) async fn call_tool(state: &AppState, agent_id: &str, name: &str, args
             let perm = s("permission").trim().to_string();
             if perm.is_empty() {
                 return tool_error("permission is required");
+            }
+            // "Kill" or "kill(/usr/bin/cat)" would grant a rule for Loft's own ask, whose card here can only be denied (#1090).
+            if lofts_own_ask(perm.split('(').next().unwrap_or_default().trim()) {
+                return tool_error(format!("{perm} is a rule for Loft's own ask; an agent can't request it."));
             }
             let d = ask_permission(state, agent_id, "request", &perm, json!({}), &s("reason"), "", perm.clone()).await;
             if d.allow {
@@ -461,6 +470,13 @@ pub(crate) async fn call_tool(state: &AppState, agent_id: &str, name: &str, args
         }
         "approval_prompt" => {
             let tool = s("tool_name");
+            // A plain name, all the Claude CLI sends (#1090): no look-alike of Loft's own, no rule like "Kill(/usr/bin/cat)".
+            if tool.is_empty() || !tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return tool_error(format!("{tool:?} isn't a tool name: only ASCII letters, digits, _ and -."));
+            }
+            if lofts_own_ask(&tool) {
+                return tool_error(format!("{tool} is Loft's own ask; an agent can't send it."));
+            }
             let input = args["input"].clone();
             // Rules granted mid-run are honored immediately, without re-prompting.
             let already = state
@@ -599,6 +615,72 @@ mod tests {
         }
         let r = call.await.unwrap();
         (serde_json::from_str(said(&r).0).unwrap(), seen)
+    }
+
+    /// #1074: Loft's own ask names are refused, so an agent can't present a card that reads as Loft's.
+    #[tokio::test]
+    async fn approval_prompt_refuses_lofts_own_ask_names() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Dev");
+        for tool in [crate::heartbeat::PROBE_TOOL, "Kill", "Checkout", "kill", "CHECKOUT", "pRoBe"] {
+            // Refused at once: an ask would wait for the user.
+            let r = tokio::time::timeout(Duration::from_secs(2), call_tool(&st, &a.id, "approval_prompt", json!({ "tool_name": tool, "input": { "command": "echo hi" } }))).await.expect("refused, not asked");
+            assert_eq!(r["isError"], true, "{tool}: {r}");
+            assert!(said(&r).0.contains("Loft's own ask"), "{tool}: {r}");
+        }
+        assert!(st.db.list_permissions(Some(&a.id)).unwrap().is_empty(), "no Needs you item");
+    }
+
+    /// #1090: only a plain tool name asks, so no look-alike of Loft's own and no rule like "Kill(/usr/bin/cat)".
+    #[tokio::test]
+    async fn approval_prompt_takes_only_plain_tool_names() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Dev");
+        for tool in ["", "Kill ", " Kill", "Kill(/usr/bin/cat)", "Bash(rm *)", "K\u{0456}ll", "Ki\u{200b}ll", "Kill\n", "Ｋill"] {
+            let r = tokio::time::timeout(Duration::from_secs(2), call_tool(&st, &a.id, "approval_prompt", json!({ "tool_name": tool, "input": {} }))).await.expect("refused, not asked");
+            assert_eq!(r["isError"], true, "{tool:?}: {r}");
+            assert!(said(&r).0.contains("isn't a tool name"), "{tool:?}: {r}");
+        }
+        assert!(st.db.list_permissions(Some(&a.id)).unwrap().is_empty(), "no Needs you item");
+    }
+
+    /// #1090: an agent can't request a rule for Loft's own asks, in any case or with a pattern.
+    #[tokio::test]
+    async fn request_permission_refuses_lofts_own_ask_names() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Dev");
+        for perm in ["Kill", "kill", "CHECKOUT", "probe", "Kill(/usr/bin/cat)", " checkout (*)"] {
+            let r = tokio::time::timeout(Duration::from_secs(2), call_tool(&st, &a.id, "request_permission", json!({ "permission": perm, "reason": "x" }))).await.expect("refused, not asked");
+            assert_eq!(r["isError"], true, "{perm}: {r}");
+            assert!(said(&r).0.contains("Loft's own ask"), "{perm}: {r}");
+        }
+        assert!(st.db.list_permissions(Some(&a.id)).unwrap().is_empty(), "no Needs you item");
+        assert!(st.db.get_agent(&a.id).unwrap().unwrap().allowed_tools.is_empty(), "nothing granted");
+    }
+
+    /// #1090: other rules still ask and, once allowed, are saved once; "Bash(kill *)" is a Bash rule, not Loft's Kill.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn request_permission_still_grants_other_rules() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Dev");
+        for perm in ["Bash(git *)", "mcp__x__y", "WebFetch", "Bash(kill *)"] {
+            let (st2, id) = (st.clone(), a.id.clone());
+            let call = tokio::spawn(async move { call_tool(&st2, &id, "request_permission", json!({ "permission": perm, "reason": "x" })).await });
+            let pending = || st.db.list_permissions(Some(&a.id)).unwrap().into_iter().find(|p| p.status == "pending");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !call.is_finished() {
+                    if let Some(p) = pending() {
+                        agents::decide(&st, &p.id, "allow_once", None, None, None).unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("asked and answered");
+            let r = call.await.unwrap();
+            assert!(said(&r).0.starts_with("Granted"), "{perm}: {r}");
+            assert_eq!(st.db.get_agent(&a.id).unwrap().unwrap().allowed_tools.iter().filter(|t| *t == perm).count(), 1, "{perm} saved once");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

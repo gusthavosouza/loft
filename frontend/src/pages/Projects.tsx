@@ -11,6 +11,7 @@ import { reposList, useRepos } from "../hooks/lists";
 import { useInfo } from "../hooks/useOffered";
 import { useGithubInfo, useRefresh } from "../hooks/useGithubInfo";
 import { NewProjectDialog } from "./NewProjectDialog";
+import { Count, PageHeader } from "../components/PageHeader";
 
 type Sort = "activity" | "name" | "commits";
 
@@ -50,44 +51,48 @@ export default function ProjectsPage() {
 
   return (
     <div className="motion-calm h-full overflow-y-auto">
-      <div className="mx-auto max-w-[1600px] space-y-6 px-4 py-8 sm:px-5">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="mr-auto flex items-baseline gap-3">
-            <h1 className="text-[20px] font-medium tracking-tight">Projects</h1>
-            {repos && <span className="font-mono text-[12px] text-fg-3">{repos.length}</span>}
-          </div>
-          <label className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-fg-3" />
-            <input className="input w-56 rounded-full py-1.5 pl-8" placeholder="Filter by name or language" value={query} onChange={(e) => setQuery(e.target.value)} />
-          </label>
-          <div className="relative flex rounded-full border border-line bg-ink-900 p-0.5">
-            <ElasticPill className="inset-y-0.5 bg-white/10" />
-            {(["activity", "name", "commits"] as Sort[]).map((s) => (
-              <button
-                key={s}
-                type="button"
-                data-tab
-                aria-pressed={sort === s}
-                onClick={() => setSort(s)}
-                className={cx("hit-44 rounded-full px-3 py-1 text-[12px] capitalize", sort === s ? "text-fg" : "text-fg-3 hover:text-fg")}
-              >
-                {s}
+      <div className="mx-auto max-w-[1600px] space-y-6 px-4 pb-8 sm:px-5">
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="mb-0">
+          <PageHeader
+            title="Projects"
+            counts={repos && <Count>{repos.length}</Count>}
+            subtitle="Every repo in your projects folder, most active first. Open one for its Deliveries, pull requests and settings."
+            actions={<>
+              <label className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-fg-3" />
+                <input className="input w-56 rounded-full py-1.5 pl-8" placeholder="Filter by name or language" value={query} onChange={(e) => setQuery(e.target.value)} />
+              </label>
+              <div className="relative flex rounded-full border border-line bg-ink-900 p-0.5">
+                <ElasticPill className="inset-y-0.5 bg-white/10" />
+                {(["activity", "name", "commits"] as Sort[]).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    data-tab
+                    aria-pressed={sort === s}
+                    onClick={() => setSort(s)}
+                    className={cx("hit-44 rounded-full px-3 py-1 text-[12px] capitalize", sort === s ? "text-fg" : "text-fg-3 hover:text-fg")}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              <ActionButton variant="secondary" icon={<RefreshCw className="size-3.5" />} pending={refreshing.busy} pendingLabel="Refreshing…" onClick={refresh}>
+                Refresh
+              </ActionButton>
+              <button className="btn-primary" onClick={openNew} aria-label="New project">
+                <Plus className="size-3.5" /> <span className="max-sm:hidden">New project</span>
               </button>
-            ))}
-          </div>
-          <ActionButton variant="secondary" icon={<RefreshCw className="size-3.5" />} pending={refreshing.busy} pendingLabel="Refreshing…" onClick={refresh}>
-            Refresh
-          </ActionButton>
-          <button className="btn-primary" onClick={openNew} aria-label="New project">
-            <Plus className="size-3.5" /> <span className="max-sm:hidden">New project</span>
-          </button>
-          <ErrorLine error={refreshing.error} className="w-full text-right" />
+            </>}
+          />
+          <ErrorLine error={refreshing.error} className="-mt-3 text-right" />
         </div>
 
         {info && !info.github_token && ghErrors > 0 && (
           <Callout tone="warn" icon={<KeyRound />}>
             <span className="text-fg">GitHub data is limited.</span> {ghErrors} repo{ghErrors > 1 ? "s" : ""} couldn't be read,
-            probably because they're private. Add a GitHub token in <Link to="/settings" className="text-accent underline decoration-accent/30 underline-offset-2">Settings</Link> to see
+            probably because they're private. Add a GitHub token in <Link to="/settings/accounts#github" className="text-accent underline decoration-accent/30 underline-offset-2">Settings</Link> to see
             their pull requests and issues.
           </Callout>
         )}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, Bookmark, FileUp, MessageSquare, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, FileUp, MessageSquare, Pencil, Search, Trash2 } from "lucide-react";
 import { api, type PullRequest, type Repo, type SavedItem } from "../lib/api";
 import { cx } from "../lib/format";
 import { fmtDate, fmtDateTime } from "../lib/time";
@@ -13,10 +13,11 @@ import { ActionButton } from "../components/ActionButton";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { MD_COMPONENTS } from "./agents/Chat";
 import { PullRequestCard } from "./agents/PullRequestCard";
+import { Count, PageHeader } from "../components/PageHeader";
 
 const MISSING = "This saved item doesn't exist.";
 
-const PAGE = "mx-auto flex w-full max-w-[900px] flex-col gap-4 px-4 py-5 sm:px-5";
+const PAGE = "mx-auto flex w-full max-w-[900px] flex-col gap-4 px-4 sm:px-5";
 
 /** Saved: every kept message, newest first, with search and a tag filter. `/saved/:id` opens one. */
 export default function SavedPage() {
@@ -42,10 +43,15 @@ function ListPage() {
   }, [q, tag]);
   const tags = tagOptions(list?.tags ?? []);
   return (
-    <div className={PAGE}>
-      <h1 className="flex items-center gap-2 text-[18px] font-medium tracking-tight">
-        <Bookmark className="size-4 text-accent" /> Saved
-      </h1>
+    <div className={cx(PAGE, "pb-5")}>
+      {/* The header keeps its own space under it: no gap after it. */}
+      <div className="-mb-4">
+        <PageHeader
+          title="Saved"
+          counts={list && !q && !tag && <Count>{list.items.length}</Count>}
+          subtitle="Replies you saved from chats, to find again. Save one with the bookmark under any message."
+        />
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex min-w-[160px] flex-1 items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-1.5 sm:max-w-xs">
           <Search className="size-3.5 text-fg-3" />
@@ -102,7 +108,7 @@ function ItemPage({ id }: { id: number }) {
     };
   }, [id]);
   return (
-    <div className={PAGE}>
+    <div className={cx(PAGE, "py-5")}>
       <Link to="/saved" className="flex w-fit items-center gap-1 text-[12.5px] text-fg-3 hover:text-fg">
         <ArrowLeft className="size-3.5" /> Saved
       </Link>

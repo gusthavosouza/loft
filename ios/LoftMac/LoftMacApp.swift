@@ -495,6 +495,27 @@ func renderWindow(store: LoftStore, nav: MacNav, focus: FocusController, to fold
     }
     if store.agents.isEmpty {
         png("connect")
+    } else if ProcessInfo.processInfo.arguments.contains("-render-restart") {
+        // Restart now (#1064): a changed Projects folder, then the restart, and Settings once Loft is back.
+        _ = try? await store.saveSettings(["projects_dir": "/Users/me/code"])
+        nav.section = .settings
+        try? await Task.sleep(for: .seconds(2))
+        // Down to the restart banner, under the Mac's own sections.
+        func scroll(_ v: NSView) {
+            if let s = v as? NSScrollView, let doc = s.documentView, doc.frame.height > s.frame.height {
+                s.contentView.scroll(to: NSPoint(x: 0, y: doc.isFlipped ? 1150 : doc.frame.height - s.frame.height - 1150))
+                s.reflectScrolledClipView(s.contentView)
+            }
+            v.subviews.forEach(scroll)
+        }
+        if let v = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 600 })?.contentView { scroll(v) }
+        try? await Task.sleep(for: .seconds(1))
+        png("restart-pending")
+        NotificationCenter.default.post(name: .renderRestart, object: nil)
+        try? await Task.sleep(for: .seconds(1))
+        png("restart-restarting")
+        try? await Task.sleep(for: .seconds(5))
+        png("restart-done")
     } else {
         // `-render-agent <name>` draws that agent's chat instead.
         let args = ProcessInfo.processInfo.arguments
@@ -535,6 +556,29 @@ func renderWindow(store: LoftStore, nav: MacNav, focus: FocusController, to fold
         try? await Task.sleep(for: .seconds(1))
         png("settings-refused")
         HotKeyFailures.shared.refused[LoftShortcut.openLoft.rawValue] = nil
+        // Settings → Updates (#1044) in each phase, in a window of its own so it loads the status as in Settings.
+        if let fixture = store.api as? FixtureAPI {
+            for (phase, from) in [("up_to_date", ""), ("up_to_date", "develop"), ("waiting", ""), ("available", ""), ("updating", ""),
+                                  ("restart", ""), ("restart-agents", ""), ("error", ""), ("blocked", "")] {
+                fixture.updateStatus = FixtureAPI.update(phase == "restart-agents" ? "restart" : phase)
+                if phase == "restart-agents" { fixture.updateStatus.runningAgents = 2 }
+                let host = NSHostingView(rootView: Form { UpdatesSettings(auto: .constant(true), from: .constant(from), saved: "") }
+                    .formStyle(.grouped).frame(width: 720).fixedSize(horizontal: false, vertical: true)
+                    .environment(store).background(WebTheme.canvas))
+                let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 720, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+                window.contentView = host
+                window.orderFront(nil)
+                try? await Task.sleep(for: .seconds(1.5))
+                window.setContentSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: folder).appendingPathComponent("updates-\(phase)\(from.isEmpty ? "" : "-switch").png"))
+                }
+                window.orderOut(nil)
+            }
+        }
         // A focus session (#609; this one hides nothing): only Agents and Issues, and the time left under the sidebar.
         nav.section = .agents
         try? await Task.sleep(for: .seconds(1))

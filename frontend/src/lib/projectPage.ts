@@ -1,13 +1,23 @@
-// The Projects list and a project's Project page: their links, and what the Overview tab shows from the shared reads.
+// The Projects list and a project's Project page: their links, what the Project page shows from the shared reads, and
+// which Project settings page holds each setting.
 // No runtime imports of other lib files: `node --test` loads this file on its own.
 import type { Commit, Contributor, GithubInfo, Repo, Task } from "./api";
 import type { DeliverySummary } from "./specViews";
 
-/** A Project page's Overview tab. */
+/** A project's Project page. */
 export const projectHref = (name: string) => `/projects/${encodeURIComponent(name)}`;
 
-/** A Project page's Settings tab: the project's Project settings. */
-export const projectSettingsHref = (name: string) => `${projectHref(name)}/settings`;
+/** The pages of Project settings, in the order of their left list, and the settings each holds (by key). */
+export const PROJECT_SETTINGS_PAGES = [
+  { id: "delivery", label: "Delivery", about: "How this project's Deliveries branch, wait for CI and merge.", keys: ["base_branch", "ci_mode", "ci_grace_minutes", "max_rounds", "merge_method"] },
+  { id: "team", label: "Reviewers & team", about: "Who checks each ticket, and what new agents start on.", keys: ["ticket_reviewers", "team_model", "team_effort", "team_subagent_model"] },
+  { id: "github", label: "GitHub", about: "What Loft sends to GitHub for this project, and what Actions cost.", keys: ["auto_publish", "comment_approval"] },
+  { id: "build", label: "Build & design", about: "Shared build cache and the project's DESIGN.md.", keys: ["sccache", "design_md"] },
+] as const;
+export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGES)[number]["id"];
+
+/** A page of the project's Project settings; the old `/projects/<name>/settings` link opens the first, Delivery. */
+export const projectSettingsHref = (name: string, page: ProjectSettingsPageId = "delivery") => `${projectHref(name)}/settings/${page}`;
 
 /** A Delivery as the Project page lists it: its spec's (or standalone ticket's) title, the Loft issue to open, and its tickets done of all. */
 export type ProjectDelivery = { d: DeliverySummary; title: string; ref: string; issueId: string | null; done: number; total: number };

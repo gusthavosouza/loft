@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerBody, badgeText, beingLookedAt, badgeTitle, badgeTone, clearAll, clearTitle, closeTarget, countAfter, countsOf, escCloses, freshAfter, headline, iconAction, idsChanged, itemView, reloadsOn, kindTag, placeOf, shortTitle, unseenIds, urgencyOf, type NeedsYouItem } from "../src/lib/needsYou.ts";
+import { answerBody, badgeText, beingLookedAt, badgeTitle, buttonCount, clearAll, clearTitle, closeTarget, escCloses, freshAfter, headline, iconAction, idsChanged, itemView, reloadsOn, kindTag, placeOf, shortTitle, unseenIds, urgencyOf, type NeedsYouItem } from "../src/lib/needsYou.ts";
 
 const HOST = "mac.tail1234.ts.net";
 
@@ -89,30 +89,19 @@ test("urgency in words", () => {
   assert.deepEqual([3, 2, 1, 0].map((u) => urgencyOf(u).label), ["Blocks an agent", "Needs you", "Worth a look", "To review"]);
 });
 
-test("the counter counts only what hasn't been seen, from the list and then from needs_you events", () => {
-  assert.deepEqual(countsOf({ new: 0, new_urgent: 0 }), { count: 0, urgent: 0 }, "12 items, all seen: no counter");
-  let c = countsOf({ new: 2, new_urgent: 0 });
-  c = countAfter(c, { type: "agent_updated" });
-  assert.deepEqual(c, { count: 2, urgent: 0 });
-  // The list was opened (here or on the iPhone): nothing new, so the counter goes.
-  c = countAfter(c, { type: "needs_you", new: 0, new_urgent: 0 });
-  assert.deepEqual(c, { count: 0, urgent: 0 });
-  assert.equal(badgeText(c.count), "");
-  // A new (or changed) item brings it back.
-  c = countAfter(c, { type: "needs_you", new: 1, new_urgent: 1 });
-  assert.deepEqual(c, { count: 1, urgent: 1 });
-});
-
-test("the counter is amber only when something unseen is urgent", () => {
-  assert.equal(badgeTone({ count: 1, urgent: 1 }), "warn");
-  assert.equal(badgeTone({ count: 3, urgent: 0 }), "accent", "seen urgent items don't make it amber");
+test("the counter counts what hasn't been seen, and every pending permission even once seen", () => {
+  assert.equal(buttonCount([item({ id: "a", seen: true }), item({ id: "b", seen: true })]), 0, "all seen: no counter");
+  assert.equal(buttonCount([item({ id: "a", seen: false }), item({ id: "b", seen: true })]), 1);
+  // A permission blocks an agent until it's answered: seen or not, it counts, and only once.
+  const perm = (id: string, seen: boolean) => item({ id: `permission:${id}`, type: "permission", seen });
+  assert.equal(buttonCount([perm("p1", true), perm("p2", false), item({ id: "q", seen: false }), item({ id: "r", seen: true })]), 3);
 });
 
 test("the counter's number and title", () => {
   assert.deepEqual([0, 1, 99, 100].map(badgeText), ["", "1", "99", "99+"]);
-  assert.equal(badgeTitle({ count: 0, urgent: 0 }), "Nothing new needs you");
-  assert.equal(badgeTitle({ count: 1, urgent: 0 }), "1 new thing needs you");
-  assert.equal(badgeTitle({ count: 3, urgent: 2 }), "3 new things need you, 2 urgent");
+  assert.equal(badgeTitle(0), "Nothing needs you");
+  assert.equal(badgeTitle(1), "1 thing needs you");
+  assert.equal(badgeTitle(3), "3 things need you");
 });
 
 test("opening the list marks what it shows unseen as seen, and keeps it new for this visit", () => {

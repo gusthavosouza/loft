@@ -25,7 +25,7 @@ The page at Loft's root, the first one the user sees. Its Overview shows, in ord
 _Avoid_: Dashboard, Repos page
 
 **Live view**:
-A web page that shows one team at a glance: the team's Lead in the middle (the team's name when it has none) and a card for each of its agents, with what the agent is doing and its state (Working, Needs you, Waiting or Idle). A line joins each working agent to the team and turns to the attention colour when that agent needs the user. Off until "Show Live view" is turned on in Settings → Navigation. Web only; hosted lofts have it too.
+A web page that shows one team at a glance: the team's Lead in the middle (the team's name when it has none) and a card for each of its agents, with what the agent is doing and its state (Working, Needs you, Waiting or Idle). A line joins each working agent to the team and turns to the attention colour when that agent needs the user. Opens from the Live view link on the Agents page. Web only; hosted lofts have it too.
 _Avoid_: Dashboard, live map, monitor
 
 **Project page**:

@@ -1,5 +1,5 @@
 // The Project page in jsdom, with `api` stubbed: the Overview shows what the repo drawer did, a panel that fails says so
-// with Try again while the others keep working, and the Settings tab shows the Project settings.
+// with Try again while the others keep working, and the header's Settings button opens the Project settings.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -40,7 +40,7 @@ async function render(path: string, stub: (api: any) => void) {
   const div = document.body.appendChild(document.createElement("div"));
   await act(async () =>
     createRoot(div).render(
-      h(MemoryRouter, { initialEntries: [path] }, h(Routes, null, h(Route, { path: "/projects/:name", element: h(ProjectPage) }), h(Route, { path: "/projects/:name/settings", element: h(ProjectPage) }))),
+      h(MemoryRouter, { initialEntries: [path] }, h(Routes, null, h(Route, { path: "/projects/:name", element: h(ProjectPage) }))),
     ),
   );
   await act(async () => new Promise((r) => setTimeout(r, 20)));
@@ -57,7 +57,7 @@ test("the Overview shows the project's details, and a failed panel offers Try ag
             contributors: [{ name: "Rosa", login: "rosa-lima", commits: 96, last: Date.now() / 1000 - 2400, daily: Array(182).fill(0) }] });
   });
   const text = () => div.textContent ?? "";
-  for (const s of ["harbor", "A small chat app with voice notes.", "Open on GitHub", "Overview", "Settings", "main", "~1 modified", "harbor-preview", "Pull requests · 1", "Voice notes in chat", "TypeScript", "No Delivery is running.", "Not on GitHub."]) {
+  for (const s of ["harbor", "A small chat app with voice notes.", "Open on GitHub", "Settings", "main", "~1 modified", "harbor-preview", "Pull requests · 1", "Voice notes in chat", "TypeScript", "No Delivery is running.", "Not on GitHub."]) {
     assert.ok(text().includes(s), `shows ${s}`);
   }
   assert.match(text(), /Couldn't read the commits: git log failed/);
@@ -71,7 +71,6 @@ test("the Overview shows the project's details, and a failed panel offers Try ag
   assert.doesNotMatch(text(), /Couldn't read/);
   assert.match(text(), /Record button states/);
   assert.match(text(), /rosa-lima · a1c9f2e/);
-  assert.ok(div.querySelector('a[href="/projects/harbor/settings"][aria-current]') === null, "Settings isn't the active tab");
 });
 
 test("Recent commits shows a skeleton while the commits load, then the commits", async () => {
@@ -87,11 +86,10 @@ test("Recent commits shows a skeleton while the commits load, then the commits",
   assert.match(div.textContent ?? "", /Ship the waveform/);
 });
 
-test("the Settings tab shows the Project settings under the same header", async () => {
-  const div = await render("/projects/harbor/settings", (api) => {
-    api.projectSettings = () => Promise.resolve({ project: "harbor", settings: [] });
-  });
-  assert.ok(div.querySelector('a[href="/projects/harbor/settings"][aria-current="page"]'), "Settings is the active tab");
-  assert.match(div.textContent ?? "", /GitHub Actions/, "the Project settings' Actions card");
-  assert.doesNotMatch(div.textContent ?? "", /Recent commits/);
+test("the header shows Settings, then Open on GitHub, and no Overview / Settings switch", async () => {
+  const div = await render("/projects/harbor", () => {});
+  const actions = [...div.querySelectorAll("header a")].map((a) => [a.textContent?.trim(), a.getAttribute("href")]);
+  assert.deepEqual(actions, [["Settings", "/projects/harbor/settings/delivery"], ["Open on GitHub", "https://github.com/octo/harbor"]]);
+  assert.equal(div.querySelector('nav[aria-label="Project page"]'), null, "no Overview / Settings switch");
+  assert.doesNotMatch(div.textContent ?? "", /Overview/);
 });

@@ -5,9 +5,9 @@ import { SETTINGS_SAVED } from "../pages/Settings";
 // The settings request in flight: the navbar's switches and Home's Live work mount together and share one.
 let loading: ReturnType<typeof api.settings> | null = null;
 
-/** A Settings → Navigation switch (the Simulator or Live view tab): null until the settings load (off if they can't),
- *  then kept current when Settings saves. */
-export function useNavSetting(key: "show_simulator" | "show_live_view") {
+/** A setting of the top bar (the Simulator tab, the readings in the bar): null until the settings load (off
+ *  if they can't), then kept current when Settings saves. */
+export function useNavSetting(key: "show_simulator" | "readings_in_bar") {
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
     loading ??= api.settings().finally(() => (loading = null));

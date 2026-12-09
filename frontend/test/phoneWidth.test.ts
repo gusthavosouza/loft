@@ -82,16 +82,30 @@ test("Projects, its skeleton and the Project page use one column on a phone, so 
   assert.deepEqual(growingGrids(page), []);
 });
 
-test("Projects calms its cards under reduced motion, and its sort and the Project page's tabs have 44px hit areas", async () => {
+test("Projects calms its cards under reduced motion, and its sort and Project settings' list and choices have 44px hit areas", async () => {
   stub({ repos: [repo], github: {}, tasks: [], deliverySummaries: [] });
   const projects = await render("/projects", "/src/pages/Projects.tsx");
   assert.ok(projects.firstElementChild?.classList.contains("motion-calm"));
   const sorts = projects.querySelectorAll("[data-tab]");
   assert.equal(sorts.length, 3);
   assert.ok([...sorts].every(hit44));
-  const page = await render("/projects/harbor", "/src/pages/ProjectPage.tsx", "/projects/:name");
-  const tabs = page.querySelectorAll("[data-tab]");
-  assert.ok(tabs.length >= 2 && [...tabs].every(hit44));
+  stub({ repos: [repo], projectSettings: { project: "harbor", settings: [
+    { key: "ci_mode", label: "CI mode", help: "When.", kind: "choice", default: "a", value: "a", changed: null, choices: [{ value: "a", label: "A", help: "" }, { value: "b", label: "B", help: "" }] },
+  ] } });
+  const settings = await render("/projects/harbor/settings/delivery", "/src/pages/ProjectSettings.tsx", "/projects/:name/settings/:page");
+  const links = settings.querySelectorAll('nav[aria-label="Project settings"] a');
+  assert.equal(links.length, 4);
+  assert.ok([...links].every(hit44));
+  const choices = settings.querySelectorAll("[data-tab]");
+  assert.equal(choices.length, 2);
+  assert.ok([...choices].every(hit44));
+  assert.deepEqual(growingGrids(settings), [], "one column on a phone");
+
+  stub({ repos: [repo], projectSettings: { project: "harbor", settings: [
+    { key: "sccache", label: "Rust build cache", help: "Whether.", kind: "choice", default: "off", value: "off", changed: null, choices: [{ value: "off", label: "Off", help: "" }, { value: "on", label: "On", help: "" }] },
+  ] } });
+  const build = await render("/projects/harbor/settings/build", "/src/pages/ProjectSettings.tsx", "/projects/:name/settings/:page");
+  assert.ok(hit44(build.querySelector('[role="switch"][aria-label="Rust build cache"]')), "a row's switch");
 });
 
 test("the help (?), the interview's Close and the Autonomy tab's Cancel have 44px hit areas", async () => {

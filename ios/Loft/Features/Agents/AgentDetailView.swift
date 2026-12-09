@@ -9,6 +9,8 @@ struct AgentDetailView: View {
     @State private var confirmStop = false
     @State private var error: APIError?
     @State private var busy = false
+    /// The allowed command whose Remove is running: its trash shows progress.
+    @State private var removing: String?
     @State private var showAllActivity = false
     @State private var confirmDelete = false
     /// The workspace's size, fetched when the screen opens and again when Delete agent is tapped; nil when the server couldn't say.
@@ -137,6 +139,32 @@ struct AgentDetailView: View {
                 }
             }
 
+            if let commands = agent.heartbeat?.approvedCommands, !commands.isEmpty {
+                Section {
+                    ForEach(commands, id: \.self) { c in
+                        HStack(spacing: 8) {
+                            Text("$ \(c)").font(.footnote.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button(role: .destructive) { forget(c, of: agent) } label: {
+                                Group {
+                                    if removing == c { ProgressView() } else { Image(systemName: "trash") }
+                                }
+                                .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .failureInkWhenEnabled()
+                            .disabled(!store.canWrite || busy)
+                            .accessibilityLabel("Remove allowed command: \(c)")
+                            .accessibilityIdentifier("removeAllowedCommand")
+                        }
+                    }
+                } header: {
+                    Text("Allowed commands")
+                } footer: {
+                    Text("Probe and watch commands you allowed for \(agent.name). The exact same command runs again without asking; remove one and it asks next time.")
+                }
+            }
+
             Section("Details") {
                 LabeledContent("Agent ID") {
                     Text(agent.id).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
@@ -155,7 +183,7 @@ struct AgentDetailView: View {
                 } else {
                     LabeledContent("Schedule", value: interval > 0 ? "Every \(Self.describe(minutes: interval))" : "Only when messaged")
                     if let hours = AgentHeader.workingHours(agent) { LabeledContent("Works", value: hours) }
-                    if let next = agent.nextRunAt, interval > 0 { LabeledContent("Next wake-up", value: AgentHeader.nextWake(next)) }
+                    if let next = AgentHeader.nextWakeAt(agent) { LabeledContent("Next wake-up", value: AgentHeader.nextWake(next)) }
                 }
                 if let last = agent.lastRunAt { LabeledContent("Last run", value: last.formatted(date: .abbreviated, time: .shortened)) }
             }
@@ -186,6 +214,15 @@ struct AgentDetailView: View {
         }
         .errorAlert($error)
         .task { workspaceBytes = try? await store.workspaceSize(agent.id) }
+    }
+
+    private func forget(_ command: String, of agent: Agent) {
+        busy = true
+        removing = command
+        Task {
+            defer { busy = false; removing = nil }
+            do { try await store.forgetCommand(agent.id, command: command) } catch { self.error = APIError.from(error) }
+        }
     }
 
     private func askToDelete(_ agent: Agent) {

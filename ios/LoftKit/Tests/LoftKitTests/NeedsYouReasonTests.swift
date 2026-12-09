@@ -10,7 +10,7 @@ final class NeedsYouReasonTests: XCTestCase {
     }
 
     func testAPermissionWithACommandShowsItsReasonAboveIt() {
-        let r = "Allow remembers this exact command for Dev; remove it in its Autonomy tab."
+        let r = "Allow remembers this exact command for Dev; remove it from its Allowed commands."
         XCTAssertEqual(item("permission", reason: r, text: "$ gh pr checks 1").reasonAboveText([]), r)
     }
 

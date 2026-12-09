@@ -149,7 +149,7 @@ const SUGGESTIONS = [
 ];
 
 export function Chat({
-  agent, agents, messages, loading = false, perms, prs, grill, headerActions,
+  agent, agents, messages, loading = false, perms, prs, grill, headerActions, belowHeader,
 }: {
   agent: Agent;
   agents: Agent[];
@@ -163,6 +163,8 @@ export function Chat({
   grill: GrillSession | null;
   /** Extra buttons at the end of the header, e.g. the inspector toggle. */
   headerActions?: React.ReactNode;
+  /** A line right under the header, e.g. the phone's agent counts. */
+  belowHeader?: React.ReactNode;
 }) {
   const { text, setText, attachments, setAttachments, images, taskId, setTaskId, reply, setReply, putDraft, removeImage } = useDraft(agent.id);
   const commands = useCommands(agent.id, !!agent.running);
@@ -684,6 +686,7 @@ export function Chat({
           {headerActions}
         </div>
       </div>
+      {belowHeader}
 
       {/* the new Project this grill plans: name and path (steps come with the Foundation rounds) */}
       {grill?.project && grill.state !== "ended" && (

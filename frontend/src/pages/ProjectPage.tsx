@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useMatch, useParams } from "react-router";
-import { ArrowUpRight, Globe, Lock } from "lucide-react";
+import { Link, useParams } from "react-router";
+import { ArrowUpRight, Globe, Lock, Settings as SettingsIcon } from "lucide-react";
 import { api, type Commit, type Contributor, type GithubInfo, type GithubItem, type ProjectActions, type Repo } from "../lib/api";
 import { cx, fmtNum } from "../lib/format";
 import { errorText } from "../lib/useAction";
@@ -11,13 +11,11 @@ import { useGithubInfo } from "../hooks/useGithubInfo";
 import { useCountUp } from "../hooks/useCountUp";
 import { Heatmap, ShareBars } from "../components/Charts";
 import { Meter } from "../components/Meter";
-import { ElasticPill } from "../components/ElasticPill";
 import { DeliveryLine } from "../components/DeliveryLine";
 import { GithubUser } from "../components/GithubUser";
 import { StatusChips, sum } from "../components/ProjectCard";
-import { byContributor, initial, monthOnly, projectDeliveries, projectHref, projectSettingsHref, resetDay, codeParts, shortPath } from "../lib/projectPage";
+import { byContributor, initial, monthOnly, projectDeliveries, projectSettingsHref, resetDay, codeParts, shortPath } from "../lib/projectPage";
 import { percentText, usagePercent, usageTone } from "../lib/includedUsage";
-import { ProjectSettings } from "./ProjectSettings";
 
 /** A read a panel waits on: null while loading, then its value or why it failed. */
 type Read<T> = { value: T | null; failed: string | null };
@@ -38,10 +36,9 @@ function useRead<T>(load: () => Promise<T>, key: string): Read<T> & { retry: () 
   return { ...state, retry, reload };
 }
 
-/** `/projects/:name` and `/projects/:name/settings`: one project's Project page, its Overview and Settings tabs. */
+/** `/projects/:name`: one project's Project page. Its Settings button opens the project's Project settings. */
 export default function ProjectPage() {
   const name = useParams().name ?? "";
-  const settings = !!useMatch("/projects/:name/settings");
   const { items: repos, failed } = useRepos();
   const github = useGithubInfo();
   const r = repos?.find((x) => x.name === name) ?? null;
@@ -50,30 +47,31 @@ export default function ProjectPage() {
   return (
     <div className="motion-calm h-full overflow-y-auto">
       <div className="mx-auto max-w-[1600px] space-y-6 px-4 pb-28 pt-8 sm:px-5">
-        <header className="border-b border-line">
-          <div className="flex flex-wrap items-start justify-between gap-4">
+        <header>
+          <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0 animate-rise">
               {/* A long path keeps its end: it's cut from the start. */}
               <div dir="rtl" className="eyebrow min-h-[1lh] truncate text-left" title={r?.path}>
                 {r && <span dir="ltr">{shortPath(r.path)}</span>}
               </div>
               <h1 className="mt-2 font-serif text-[34px] leading-none tracking-[-0.02em] [overflow-wrap:anywhere]">{name}</h1>
+              {r?.github && <p className="mt-2 font-mono text-[11.5px] text-fg-3">{[r.github, gh?.default_branch].filter(Boolean).join(" · ")}</p>}
               {gh?.description && <p className="mt-2 text-[13.5px] text-fg-2">{gh.description}</p>}
             </div>
-            {r?.github && (
-              <a href={`https://github.com/${r.github}`} target="_blank" rel="noreferrer" className="btn shrink-0 text-[12.5px]">
-                Open on GitHub <ArrowUpRight className="size-3.5" />
-              </a>
-            )}
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Link to={projectSettingsHref(name)} className="btn text-[12.5px]">
+                <SettingsIcon className="size-3.5" aria-hidden /> Settings
+              </Link>
+              {r?.github && (
+                <a href={`https://github.com/${r.github}`} target="_blank" rel="noreferrer" className="btn text-[12.5px]">
+                  Open on GitHub <ArrowUpRight className="size-3.5" />
+                </a>
+              )}
+            </div>
           </div>
-          <PageTabs active={settings ? 1 : 0} tabs={[{ to: projectHref(name), label: "Overview" }, { to: projectSettingsHref(name), label: "Settings" }]} />
         </header>
 
-        {settings ? (
-          <div className="max-w-[900px]">
-            <ProjectSettings project={name} />
-          </div>
-        ) : r ? (
+        {r ? (
           <Overview r={r} github={github} />
         ) : repos || failed ? (
           <div className="panel p-10 text-center text-[13px] text-fg-2">
@@ -85,26 +83,6 @@ export default function ProjectPage() {
         )}
       </div>
     </div>
-  );
-}
-
-/** A page's tabs (`nav-tab`), with the elastic active pill. */
-function PageTabs({ tabs, active }: { tabs: { to: string; label: string }[]; active: number }) {
-  return (
-    <nav className="relative mt-5 mb-3 flex items-center gap-1" aria-label="Project page">
-      <ElasticPill className="inset-y-0 bg-white/[0.08]" />
-      {tabs.map((t, i) => (
-        <Link
-          key={t.to}
-          to={t.to}
-          data-tab
-          aria-current={i === active ? "page" : undefined}
-          className={cx("hit-44 rounded-full px-3 py-1.5 text-[12.5px] transition-colors", i === active ? "text-fg" : "text-fg-3 hover:text-fg")}
-        >
-          {t.label}
-        </Link>
-      ))}
-    </nav>
   );
 }
 
@@ -412,7 +390,7 @@ function CommitRow({ c, lit }: { c: Commit; lit: boolean | null }) {
 function ActionsPanel({ index, project, read }: { index: number; project: string; read: ReturnType<typeof useRead<ProjectActions>> }) {
   const a = read.value;
   const details = (
-    <Link to={projectSettingsHref(project)} className="inline-block text-[12.5px] text-accent hover:underline">
+    <Link to={projectSettingsHref(project, "github")} className="inline-block text-[12.5px] text-accent hover:underline">
       Details in Settings →
     </Link>
   );

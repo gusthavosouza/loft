@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sectionTitle, onVoiceChanged, VOICE_CHANGED, announced, isDownloading, isSlow, sentence, failedText, failedTitle, modelSize, needsSetup, timeLeft, installStep, missingTools, stillMissing, isCommand, buildReason, logTail, restartWaits, restartLine } from "../src/lib/voiceSetup.ts";
+import { onVoiceChanged, VOICE_CHANGED, announced, isDownloading, isSlow, sentence, failedText, failedTitle, modelSize, needsSetup, timeLeft, installStep, missingTools, stillMissing, isCommand, buildReason, logTail, restartWaits, restartLine } from "../src/lib/voiceSetup.ts";
 import type { UpdateStatus, VoiceEngine, VoiceStatus, Whisper } from "../src/lib/api.ts";
 
 const base = { speech: { ready: false, text: "" }, cleanup: { on_device: false, text: "" } };
@@ -59,12 +59,6 @@ test("a listener hears the voice model change until it stops", () => {
   stop();
   window.dispatchEvent(new Event(VOICE_CHANGED));
   assert.equal(n, 1);
-});
-
-test("only the voice entry follows the machine", () => {
-  assert.equal(sectionTitle("voice", "Voice on this Mac", true), "Voice on this machine");
-  assert.equal(sectionTitle("voice", "Voice on this Mac", false), "Voice on this Mac");
-  assert.equal(sectionTitle("push", "Push notifications", true), "Push notifications");
 });
 
 test("a failed download reads as two sentences, and only says it resumes when a part was kept", () => {

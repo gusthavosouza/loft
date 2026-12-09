@@ -1195,9 +1195,28 @@ mod tests {
         let i = v["items"].as_array().unwrap().iter().find(|i| i["type"] == "pr_workflows").unwrap();
         assert_eq!(i["links"], json!([
             { "label": "Pull request", "url": pr.url },
-            { "label": "Commit", "url": format!("https://github.com/octo/wf-pushed/commit/{sha}") },
+            { "label": "Commit", "url": format!("https://github.com/octo/wf-pushed/compare/develop...{sha}") },
             { "label": "Actions run", "url": "https://github.com/octo/wf-pushed/actions/runs/9" },
         ]));
+
+        // #1069: merged or closed before the user dismissed the PR's item: the push shows as an item of its own.
+        let id = i["id"].as_str().unwrap().to_string();
+        let set_state = |state: &str| {
+            let mut p = st.db.get_pull_request(&pr.id).unwrap().unwrap();
+            p.state = state.into();
+            st.db.save_pull_request(&p).unwrap();
+        };
+        let kinds = || crate::needs_you::collect(&st).unwrap().into_iter().map(|i| i.kind).filter(|k| k.ends_with("_workflows")).collect::<Vec<_>>();
+        for state in ["merged", "closed"] {
+            set_state(state);
+            assert_eq!(kinds(), ["push_workflows"], "{state}");
+        }
+
+        // Dismissed, then merged: the push doesn't come back as an item of its own.
+        set_state("open");
+        let _ = crate::needs_you::dismiss_item(axum::extract::State(st.clone()), axum::extract::Path(id)).await.unwrap();
+        set_state("merged");
+        assert!(kinds().is_empty(), "{:?}", kinds());
     }
 
     /// #701: a PR stored before `changes_workflows` existed has its files read once more, so it's flagged too; and a

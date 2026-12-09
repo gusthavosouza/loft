@@ -10,6 +10,19 @@ public struct AgentLoop: Codable, Hashable {
     public var nextAt: Date
 }
 
+/// A wake the agent set itself with `schedule_wake`; `enabled` false when the user turned it off.
+public struct AgentWake: Codable, Hashable, Identifiable {
+    public var id: String
+    public var at: Date
+    public var enabled: Bool? = nil
+}
+
+/// The smart heartbeat's part the iPhone uses: the probe and watch commands the user allowed for the agent, which
+/// run again without asking.
+public struct AgentHeartbeat: Codable, Hashable {
+    public var approvedCommands: [String]? = nil
+}
+
 /// A prompt Loft sends once, or at each due time of a repeat (`every`: "day" or "weekday" at `time`).
 public struct AgentSchedule: Codable, Hashable, Identifiable {
     public var id: String
@@ -102,6 +115,9 @@ public struct Agent: Codable, Identifiable, Hashable {
     /// Its running `/loop`, and its `/schedule` entries (older servers send neither).
     public var loop: AgentLoop? = nil
     public var schedules: [AgentSchedule]? = nil
+    /// Wakes it set itself, soonest first, and its heartbeat's allowed commands (older servers send neither).
+    public var wakes: [AgentWake]? = nil
+    public var heartbeat: AgentHeartbeat? = nil
 
     /// Leads its team; it wears a captain hat.
     public var isLead: Bool { role == "lead" }
@@ -277,6 +293,24 @@ public struct PermissionRequest: Codable, Identifiable, Hashable {
     /// A new heartbeat probe or watch command: allowing it is remembered for the agent, so its button says Allow, not
     /// Allow once (and it's no saved rule, so not Always allow either).
     public var remembersAllow: Bool { toolName == "Probe" && source == "prompt" }
+
+    /// A probe or watch command the user allowed: its card stays in the chat as Allowed (not "Allowed once": it's
+    /// remembered for the agent until removed from its Allowed commands).
+    public var isRememberedAllow: Bool { remembersAllow && (status == "allowed_once" || status == "allowed_always") }
+
+    /// Whether an allowed probe or watch command still runs without asking: only while it's in the agent's Allowed
+    /// commands (the user can remove it, turning its probe or watch off drops it, and only the newest 50 are kept).
+    public func isStillAllowed(by agent: Agent) -> Bool {
+        guard isRememberedAllow, let cmd = input?["command"]?.stringValue else { return false }
+        return agent.heartbeat?.approvedCommands?.contains(cmd) == true
+    }
+
+    /// The card's title once decided: "Dev watches a command", not "wants to".
+    public func decidedTitle(agentName: String?) -> String {
+        cardTitle(agentName: agentName)
+            .replacingOccurrences(of: " wants to watch a command", with: " watches a command")
+            .replacingOccurrences(of: " wants to add a heartbeat probe", with: " runs a heartbeat probe")
+    }
 
     /// A new heartbeat probe or watch command, shown in full as `$ command` so you see exactly what will run; nil for
     /// anything else.
@@ -454,6 +488,7 @@ public struct PullRequest: Codable, Identifiable, Hashable {
 /// The workflow-change warning (`pr_workflows` items, and PRs with `changes_workflows`).
 public enum WorkflowWarning {
     public static let text = "This PR changes CI workflows or actions, which run with your repo's secrets."
+    public static let pushText = "This push changes CI workflows or actions, which run with your repo's secrets."
 }
 
 public struct ServerInfo: Codable, Hashable {

@@ -121,7 +121,7 @@ struct NeedsYouRow: View {
                 .font(showsText ? .body.monospaced() : nil)
                 .textSelection(.enabled)
             if item.changesWorkflows {
-                Label(WorkflowWarning.text, systemImage: "exclamationmark.triangle.fill")
+                Label(item.workflowWarning, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.attentionInk)
                     .accessibilityIdentifier("workflowWarning")

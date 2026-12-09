@@ -448,6 +448,29 @@ public enum FixtureNeedsYou {
 }
 """#
 
+    /// `-fixture-push-workflows`: a push that changed `.github/workflows/` on a branch with no PR, as the server words it (#708).
+    public static let pushWorkflows = #"""
+{
+ "actions": [
+  { "kind": "open", "label": "See the commit", "target": { "url": "https://github.com/octo/web/commit/9f1c2ab" } },
+  { "body": {}, "kind": "dismiss", "label": "Done", "method": "POST", "path": "/api/needs-you/push_workflows%3Aocto%2Fweb%3Ak1/dismiss" }
+ ],
+ "age_seconds": 300,
+ "agent": null,
+ "created_at": "2026-11-26T09:00:00+00:00",
+ "id": "push_workflows:octo/web:k1",
+ "links": [{ "label": "Commit", "url": "https://github.com/octo/web/commit/9f1c2ab" },
+           { "label": "Actions run", "url": "https://github.com/octo/web/actions/runs/2" }],
+ "project": "web",
+ "reason": "A push changed .github/workflows/ci.yml: it may already have run with the repo's secrets.",
+ "task_id": null,
+ "text": "A workflow or action changed on a branch of the repo runs with the repo's secrets as soon as it's pushed, with or without a PR. Read the commit and its Actions run on GitHub; if it shouldn't run, cancel the runs and fix the branch.",
+ "title": "octo/web: feat/x",
+ "type": "push_workflows",
+ "urgency": 2
+}
+"""#
+
     /// `-fixture-disk-low`: under 20 GB free, as the server words it.
     public static let diskLow = #"""
 {

@@ -75,7 +75,7 @@ export function UpdateFromView({ value, saved, status, onChange }: { value: stri
   );
 }
 
-/** Settings → Preferences, above auto-update, whether it's on or off: start.sh's build failed and Loft runs the older
+/** Settings → Updates & backups, above auto-update, whether it's on or off: start.sh's build failed and Loft runs the older
  *  build on disk, until a build that works starts. */
 export function OlderBuildNotice({ build }: { build: OlderBuild }) {
   return (

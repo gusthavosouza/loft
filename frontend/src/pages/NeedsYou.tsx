@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { Check, ExternalLink, Inbox, Send } from "lucide-react";
+import { ArrowRight, Check, ExternalLink, Inbox, Send } from "lucide-react";
 import { api } from "../lib/api";
 import { useLiveConnection, useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
@@ -10,8 +10,11 @@ import { ActionButton } from "../components/ActionButton";
 import { ErrorLine } from "../components/Callout";
 import { ConfirmDialog } from "../components/Dialog";
 import { LoftFlowProposal } from "../components/LoftFlowProposal";
+import { Count, PageHeader } from "../components/PageHeader";
+import { useAgents } from "../hooks/lists";
+import { useLiveWork } from "../hooks/useLiveWork";
 import { errorText, useAction } from "../lib/useAction";
-import { answerBody, beingLookedAt, clearAll, clearTitle, closeTarget, escCloses, freshAfter, headline, itemView, reloadsOn, kindTag, shortTitle, unseenIds, urgencyOf, type NeedsYouAction, type NeedsYouItem, type NeedsYouList } from "../lib/needsYou";
+import { answerBody, beingLookedAt, clearAll, clearTitle, closeTarget, escCloses, freshAfter, headline, itemView, reloadsOn, kindTag, runningLine, shortTitle, unseenIds, urgencyOf, type NeedsYouAction, type NeedsYouItem, type NeedsYouList } from "../lib/needsYou";
 
 const TONE = { bad: "bg-bad", warn: "bg-warn", accent: "bg-accent", muted: "bg-fg-3/40" } as const;
 const TAG = { bad: "border-bad/40 text-bad", warn: "border-warn/40 text-warn", info: "border-info/40 text-info", good: "border-good/40 text-good" } as const;
@@ -171,6 +174,39 @@ export function useCloseNeedsYou(): () => void {
   }, [key, navigate]);
 }
 
+/** The title's counts: how many are new and how many in all, or that none is new. */
+function NeedsYouCounts({ total, fresh }: { total: number; fresh: number }) {
+  if (fresh === 0) return <Count>{headline(total, 0)}</Count>;
+  return (
+    <>
+      <Count tone="accent">{fresh} new</Count>
+      <Count>{total} in all</Count>
+    </>
+  );
+}
+
+/** The empty list: nothing waits, what the agents are doing instead, and a way to watch them. */
+export function NothingNeedsYou() {
+  const { items: agents, failed } = useAgents();
+  const { work, err } = useLiveWork(agents);
+  return (
+    <div className="panel flex flex-col items-center gap-2 px-5 py-12 text-center">
+      <Inbox className="size-6 text-fg-3" />
+      <p className="text-[13.5px] font-medium text-fg">Nothing needs you.</p>
+      <p className="text-[12px] text-fg-3">Questions, permissions, stalled Deliveries and anything else waiting on you show up here.</p>
+      {agents && work ? (
+        <p className="mt-2 font-mono text-[11px] text-fg-3">{runningLine(agents.filter((a) => a.running).length, work.deliveries.filter((d) => ["running", "final_review", "final_fixes"].includes(d.state)).length)}</p>
+      ) : failed || err ? null : (
+        // A failed read draws no line: it would load for ever.
+        <span className="skeleton mt-2 h-3 w-48 rounded-md" aria-label="Loading what's running" />
+      )}
+      <Link to="/live" className="inline-flex items-center gap-1.5 text-[12.5px] text-accent hover:underline">
+        See what they are doing <ArrowRight className="size-3.5" />
+      </Link>
+    </div>
+  );
+}
+
 /** Needs you: everything waiting on the user, the same list the iPhone gets, kept live. */
 export default function NeedsYouPage() {
   const live = useLiveConnection();
@@ -241,24 +277,19 @@ export default function NeedsYouPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[900px] flex-col gap-4 px-4 py-5 sm:px-5">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="whitespace-nowrap text-[20px] font-medium tracking-tight">Needs you</h1>
-          {list && list.count > 0 && (
-            <span className="font-mono text-[12px] text-fg-3" data-needs-you-headline>
-              {headline(list.count, list.items.filter((i) => fresh.has(i.id)).length)}
-            </span>
-          )}
-          <div className="ml-auto flex items-center gap-2">
-            {list && clearAll(list.items).clear > 0 && (
-              <button type="button" className="btn-ghost inline-flex items-center gap-1.5 self-center whitespace-nowrap text-[12.5px]" data-needs-you-clear-all onClick={() => setConfirming(clearAll(list.items).ids)}>
+      <div className="mx-auto flex w-full max-w-[900px] flex-col gap-4 px-4 pb-5 sm:px-5">
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="-mb-4">
+          <PageHeader
+            title="Needs you"
+            counts={list && list.count > 0 && <NeedsYouCounts total={list.count} fresh={list.items.filter((i) => fresh.has(i.id)).length} />}
+            subtitle="Questions, permissions and stalled Deliveries that wait for you. An item leaves the list when you answer it or mark it done."
+            actions={list && clearAll(list.items).clear > 0 && (
+              <button type="button" className="btn-ghost inline-flex items-center gap-1.5 whitespace-nowrap text-[12.5px] max-md:-ml-2.5" data-needs-you-clear-all onClick={() => setConfirming(clearAll(list.items).ids)}>
                 <Check className="size-3.5" /> Mark all done
               </button>
             )}
-            <button type="button" onClick={close} title="Close (Esc)" className="btn-ghost self-center text-[12.5px]">
-              Close
-            </button>
-          </div>
+          />
         </div>
         {confirming && (
           <ConfirmDialog
@@ -279,13 +310,7 @@ export default function NeedsYouPage() {
           />
         )}
         {err && <p className="text-[12.5px] text-bad">Couldn't load Needs you: {err}</p>}
-        {list && list.items.length === 0 && (
-          <div className="panel flex flex-col items-center gap-2 px-5 py-12 text-center">
-            <Inbox className="size-6 text-fg-3" />
-            <p className="text-[13.5px] text-fg-2">Nothing needs you.</p>
-            <p className="text-[12px] text-fg-3">Questions, permissions, stalled Deliveries and anything else waiting on you show up here.</p>
-          </div>
-        )}
+        {list && list.items.length === 0 && <NothingNeedsYou />}
         {list && list.items.length > 0 && (
           <ul className="flex flex-col gap-2.5">
             {list.items.map((i) =>

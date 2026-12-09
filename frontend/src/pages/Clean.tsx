@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { useLocation } from "react-router";
 import { ArrowDown, ArrowUp, ChevronRight, TriangleAlert } from "lucide-react";
 import { api, type CleanAnyway, type CleanItem, type CleanLog, type GitCheck, type LeftProcess, type MeasuredSizes, type WorkspaceSizes } from "../lib/api";
 import { fmtDuration } from "../lib/time";
@@ -12,8 +12,9 @@ import { errorText, useAction } from "../lib/useAction";
 import { relTime } from "../lib/time";
 import { CleanLogView, CopyCommands, EQUIVALENT } from "../components/CleanLog";
 import { usePoll } from "../hooks/usePoll";
+import { Count, PageHeader } from "../components/PageHeader";
 
-/** Clean: every agent's workspace items in a full-screen table at `/settings/clean`, to filter, tick and delete. */
+/** Clean: every agent's workspace items in a full-screen table at `/settings/mac/clean` (the old `/settings/clean` too), to filter, tick and delete. */
 export default function CleanPage() {
   const [s, setS] = useState<WorkspaceSizes | null>(null);
   const [left, setLeft] = useState<Record<string, LeftProcess[]>>({});
@@ -98,12 +99,16 @@ export default function CleanPage() {
   const busy = checking || shown?.running === true;
   return (
     <div className="flex h-full flex-col">
-      <div className="mx-auto flex min-h-0 w-full max-w-[1400px] flex-1 flex-col gap-3 px-4 py-5 sm:px-5">
-        {/* On a phone the status line wraps under the title instead of being cut off. */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Link to="/settings#workspaces" className="btn-ghost shrink-0 text-[12.5px]">← Settings</Link>
-          <h1 className="text-[20px] font-medium tracking-tight">Clean</h1>
-          <span role="status" className="min-w-0 text-[12.5px] text-fg-3 max-sm:basis-full sm:ml-auto sm:truncate">{[cleanProgress(checking, s ? s.agents.length : null, git), sizesAge(sizes)].filter(Boolean).join(" · ")}</span>
+      <div className="mx-auto flex min-h-0 w-full max-w-[1400px] flex-1 flex-col gap-3 px-4 pb-5 sm:px-5">
+        {/* The header keeps its own space under it: no gap after it. */}
+        <div className="-mb-3">
+          <PageHeader
+            back={{ to: "/settings/mac#workspaces", label: "Settings · This Mac" }}
+            title="Clean up"
+            counts={s && <Count>{s.agents.length} workspaces · {fmtBytes(s.agents.reduce((n, a) => n + a.bytes, 0))}</Count>}
+            subtitle="What each agent keeps on disk and what can go. Loft never deletes work that isn't pushed."
+            actions={<span role="status" className="min-w-0 text-[12.5px] text-fg-3">{[cleanProgress(checking, s ? s.agents.length : null, git), sizesAge(sizes)].filter(Boolean).join(" · ")}</span>}
+          />
         </div>
         {err && (table ? <Callout tone="bad" icon={<TriangleAlert />}>{err}</Callout> : <ErrorLine error={`Couldn't measure the workspaces: ${err}`} onRetry={checkSpace} />)}
         {!table && checking && <CleanSkeleton />}

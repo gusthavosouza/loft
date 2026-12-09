@@ -142,6 +142,10 @@ public protocol LoftAPI: Sendable {
     func settingsView() async throws -> JSONValue
     /// Restarts Loft to apply restart-only settings; refused (409) while agents run.
     func restart() async throws
+    /// Loft's own auto-update (`GET /api/update`).
+    func update() async throws -> LoftUpdate
+    /// "Update to <sha>" (`POST /api/update/install`): installs the commit an update that asks offers, by its full sha.
+    func installUpdate(sha: String) async throws
     /// What's left of GitHub's hourly limit and where Loft's requests went (`GET /api/github/budget`).
     func githubBudget() async throws -> JSONValue
     /// Whether macOS lets the agents into the folders it guards (`POST /api/system/mac-access`).
@@ -540,6 +544,8 @@ public struct LiveLoftAPI: LoftAPI {
     public func agentsTotals() async throws -> AgentsTotals { try await get("/agents/summary", query: [URLQueryItem(name: "totals", value: "true")]) }
     public func settingsView() async throws -> JSONValue { try await get("/settings") }
     public func restart() async throws { _ = try await send("POST", "/restart", body: [:]) }
+    public func update() async throws -> LoftUpdate { try await get("/update") }
+    public func installUpdate(sha: String) async throws { _ = try await send("POST", "/update/install", body: ["sha": .string(sha)]) }
     public func githubBudget() async throws -> JSONValue { try await get("/github/budget") }
     public func macAccess() async throws -> JSONValue { try decode(JSONValue.self, try await send("POST", "/system/mac-access", body: [:], timeout: 60)) }
     public func repoCommits(name: String) async throws -> [RepoCommit] {
@@ -676,6 +682,8 @@ extension LoftAPI {
     public func agentsTotals() async throws -> AgentsTotals { throw APIError.unsupported("Spend") }
     public func settingsView() async throws -> JSONValue { throw APIError.unsupported("Server settings") }
     public func restart() async throws { throw APIError.unsupported("Restart") }
+    public func update() async throws -> LoftUpdate { throw APIError.unsupported("Update status") }
+    public func installUpdate(sha: String) async throws { throw APIError.unsupported("Update to") }
     public func githubBudget() async throws -> JSONValue { throw APIError.unsupported("GitHub API") }
     public func macAccess() async throws -> JSONValue { throw APIError.unsupported("Mac access") }
     public func repoCommits(name: String) async throws -> [RepoCommit] { throw APIError.unsupported("Repos") }

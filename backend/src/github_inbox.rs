@@ -84,6 +84,17 @@ fn workspace_repos(root: &Path) -> Vec<String> {
 
 /// The git clones under `root` (three folders deep at most) whose `origin` is on GitHub: (folder, owner/repo).
 pub(crate) fn workspace_clones(root: &Path) -> Vec<(std::path::PathBuf, String)> {
+    git_clones(root)
+        .into_iter()
+        .filter_map(|(p, cfg)| {
+            let origin = cfg.split("[remote \"origin\"]").nth(1).unwrap_or("");
+            Some((p, origin.lines().find_map(|l| l.trim().strip_prefix("url = ")).and_then(|url| crate::repos::github_slug(url.trim()))?))
+        })
+        .collect()
+}
+
+/// Every git clone under `root` (three folders deep at most), wherever its remotes are: (folder, its git config).
+pub(crate) fn git_clones(root: &Path) -> Vec<(std::path::PathBuf, String)> {
     fn walk(dir: &Path, depth: usize, out: &mut Vec<(std::path::PathBuf, String)>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for p in rd.filter_map(|e| e.ok()).map(|e| e.path()) {
@@ -92,10 +103,7 @@ pub(crate) fn workspace_clones(root: &Path) -> Vec<(std::path::PathBuf, String)>
                 continue;
             }
             if let Ok(cfg) = std::fs::read_to_string(p.join(".git").join("config")) {
-                let origin = cfg.split("[remote \"origin\"]").nth(1).unwrap_or("");
-                if let Some(slug) = origin.lines().find_map(|l| l.trim().strip_prefix("url = ")).and_then(|url| crate::repos::github_slug(url.trim())) {
-                    out.push((p.clone(), slug));
-                }
+                out.push((p, cfg));
             } else if depth < 3 {
                 walk(&p, depth + 1, out);
             }

@@ -142,6 +142,10 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
         agentList[3].intervalMinutes = 30
         agentList[3].nextRunAt = now.addingTimeInterval(12 * 60)
         agentList[3].quietHours = [QuietWindow(days: [0, 1, 2, 3, 4], start: "22:00", end: "07:00")]
+        // `-fixture-agent-wake`: QA Agent set its own wake in 5 minutes, before its heartbeat (#1042).
+        if args.contains("-fixture-agent-wake") {
+            agentList[3].wakes = [AgentWake(id: "w1", at: now.addingTimeInterval(5 * 60))]
+        }
         // `-fixture-loop`: QA Agent also repeats a prompt every 2 hours (the chat's loop bar).
         if args.contains("-fixture-loop") {
             agentList[3].loop = AgentLoop(prompt: "Run the smoke tests", intervalMinutes: 120, nextAt: now.addingTimeInterval(45 * 60))
@@ -197,6 +201,11 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
                 DeliverySummary(state: "ready", agentName: nil, repo: "octo/loft", spec: 51, specId: nil, local: false, pr: 55, current: nil,
                                 tickets: [ticket(60, "Gallery grid", "closed"), ticket(61, "Gallery detail", "closed"), ticket(62, "Gallery tests", "closed")]),
             ]
+            // `-fixture-local-planned`: Garden notes, kept in Loft, hasn't started (its card says Not started once, #1042).
+            if ProcessInfo.processInfo.arguments.contains("-fixture-local-planned"), let i = deliveryList.firstIndex(where: { $0.specId == "s6" }) {
+                deliveryList[i].state = "planned"
+                deliveryList[i].tickets = [ticket(1, "Notes list", "open")]
+            }
             // Offline mode (#50) and the end card's Pricing page (octo/site#40), not started, each with a ticket waiting
             // on an open ticket of octo/api's Billing API spec (#7), which hasn't started either.
             let waits = [WaitsOn(blocker: "octo/api#8", delivery: .init(repo: "octo/api", spec: 7, started: false, issueId: "api7"))]
@@ -332,8 +341,10 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
             // A new watch: Allow (remembered for the agent, #1003) and Deny only, its whole command in the card (#620), titled by Loft (#1002).
             perms.append(PermissionRequest(id: "pr1", agentId: "be", source: "prompt", toolName: "Probe",
                                            input: ["command": "gh pr checks 619 --repo get-loft/loft --json state,name --jq '.[] | select(.state != \"SUCCESS\") | .name'", "description": "watch, every 5 min until its wake"],
-                                           reason: "Allow remembers this exact command for Backend Agent; remove it in its Autonomy tab. Backend Agent wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.",
+                                           reason: "Allow remembers this exact command for Backend Agent; remove it from its Allowed commands. Backend Agent wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.",
                                            said: "Wake me when CI on #619 settles.", title: "Backend Agent wants to watch a command", rule: "", status: "pending", createdAt: ago(1)))
+            // Its place in the chat: once allowed, the card stays there as Allowed (#1042).
+            msgs["be", default: []].append(m(40, "be", "system", "permission", "Probe", 1, meta: ["request_id": "pr1"]))
         }
         if args.contains("-fixture-said-permission") {
             // A group change: Loft's sentence, with the agent's own words quoted under it (#629).
@@ -1095,6 +1106,9 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
         if ProcessInfo.processInfo.arguments.contains("-fixture-pr-workflows") {
             list.items.insert(try JSONCoding.decoder.decode(NeedsYouItem.self, from: Data(FixtureNeedsYou.prWorkflows.utf8)), at: 0)
         }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-push-workflows") {
+            list.items.insert(try JSONCoding.decoder.decode(NeedsYouItem.self, from: Data(FixtureNeedsYou.pushWorkflows.utf8)), at: 0)
+        }
         if ProcessInfo.processInfo.arguments.contains("-fixture-backup-failed") {
             list.items.insert(try JSONCoding.decoder.decode(NeedsYouItem.self, from: Data(FixtureNeedsYou.backupFailed.utf8)), at: 0)
         }
@@ -1112,12 +1126,22 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
                              project: q.project, pr: nil)
             list.items.insert(q, at: 0)
         }
+        // `-fixture-loftflow`: a Lead's proposed LoftFlow, reviewed on the web (#1042 names its project and Lead).
+        if ProcessInfo.processInfo.arguments.contains("-fixture-loftflow") {
+            list.items.insert(NeedsYouItem(id: "loftflow:1", type: "loftflow", urgency: 2, agent: .init(id: "orch", name: "Orchestrator"), taskId: nil,
+                                           title: "Add a Security review before the final review",
+                                           reason: "Two of the last five PRs needed a security fix after merge.",
+                                           text: "Two of the last five PRs needed a security fix after merge.", createdAt: Date().addingTimeInterval(-300),
+                                           ageSeconds: 300, links: [], actions: [
+                                            NeedsYouAction(kind: "open", label: "Review in Loft", target: .init(url: "http://loft.local:7777/needs-you"))],
+                                           project: "loft", pr: nil), at: 0)
+        }
         // `-fixture-probe-permission`: the probe's item, with its command in its own field (#620).
         if ProcessInfo.processInfo.arguments.contains("-fixture-probe-permission"), let p = list.items.first(where: { $0.id == "permission:p1" }) {
             let cmd = "gh pr checks 619 --repo get-loft/loft --json state,name --jq '.[] | select(.state != \"SUCCESS\") | .name'"
             var q = NeedsYouItem(id: "permission:pr1", type: "permission", urgency: 3, agent: .init(id: "be", name: "Backend Agent"), taskId: nil,
                                  title: "Backend Agent wants to watch a command",
-                                 reason: "Allow remembers this exact command for Backend Agent; remove it in its Autonomy tab. Backend Agent wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.\n“Wake me when CI on #619 settles.”",
+                                 reason: "Allow remembers this exact command for Backend Agent; remove it from its Allowed commands. Backend Agent wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.\n“Wake me when CI on #619 settles.”",
                                  text: "$ \(cmd)", createdAt: p.createdAt, ageSeconds: p.ageSeconds, links: [], actions: [
                                     NeedsYouAction(kind: "approve", label: "Allow", method: "POST", path: "/api/permissions/pr1", body: ["decision": "allow_once"]),
                                     NeedsYouAction(kind: "deny", label: "Deny", method: "POST", path: "/api/permissions/pr1", body: ["decision": "deny"]),
@@ -1151,6 +1175,15 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
     /// Any action resolves its item, as the real server's next list would show.
     public func needsYouRequest(method: String, path: String, body: JSONValue?) async throws {
         try check()
+        if path.hasSuffix("/approved-commands"), let cmd = body?["command"]?.stringValue {
+            // As on the server: a command the agent doesn't have (any more) is a 404.
+            try locked {
+                guard let i = agentList.firstIndex(where: { path == "/api/agents/\($0.id)/approved-commands" }),
+                      agentList[i].heartbeat?.approvedCommands?.contains(cmd) == true else { throw APIError.server(status: 404, message: "not found") }
+                agentList[i].heartbeat?.approvedCommands?.removeAll { $0 == cmd }
+            }
+            return
+        }
         if path == "/api/backups" { _ = try await backUpNow(); return }
         if path == "/api/needs-you/seen" {
             guard case .array(let a)? = body?["ids"] else { return }
@@ -1379,7 +1412,14 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
 
     public func decidePermission(id: String, decision: String, answers: [String: String]?) async throws {
         try check()
-        locked { if let i = perms.firstIndex(where: { $0.id == id }) { perms[i].status = decision == "deny" ? "denied" : "allowed_once" } }
+        locked {
+            guard let i = perms.firstIndex(where: { $0.id == id }) else { return }
+            perms[i].status = decision == "deny" ? "denied" : "allowed_once"
+            // An allowed probe or watch command is remembered for the agent, as on the server.
+            guard decision != "deny", perms[i].remembersAllow, let cmd = perms[i].input?["command"]?.stringValue,
+                  let a = agentList.firstIndex(where: { $0.id == perms[i].agentId }) else { return }
+            agentList[a].heartbeat = AgentHeartbeat(approvedCommands: (agentList[a].heartbeat?.approvedCommands ?? []) + [cmd])
+        }
     }
 
     public func pullRequests() async throws -> [PullRequest] {
@@ -1480,7 +1520,7 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
 
     /// `/api/settings`'s object as the server keeps it, with an empty `github_token` as it sends it.
     private var settings: JSONValue = ["comment_approval_default": "ask", "auto_publish_all": false, "github_token": "",
-                                       "auto_update": true, "messaging_rules": true, "idle_timeout_hours": .number(4),
+                                       "auto_update": true, "update_from": "", "messaging_rules": true, "idle_timeout_hours": .number(4),
                                        "projects_dir": "/Users/me/dev", "claude_bin": "claude", "ssh_host": "", "show_simulator": false,
                                        "backup_dir": .string(ProcessInfo.processInfo.arguments.contains("-fixture-backup-failed") ? "/Volumes/Backup/Loft backups" : "")]
     /// Settings PUT so far, for tests to check what went to the server.
@@ -1549,8 +1589,11 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
     /// Settings as `GET /api/settings` sends them: a saved token, and nothing waiting for a restart until the projects
     /// folder changes.
     private var savedProjectsDir = "/Users/me/dev"
+    /// After Restart now, Loft is down for 2 s, like the real restart.
+    private var downUntil = Date.distantPast
     public func settingsView() async throws -> JSONValue {
         _ = try await serverSettings()
+        if locked({ Date() < downUntil }) { throw APIError.offline }
         return locked {
             let pending: [JSONValue] = settings["projects_dir"]?.stringValue == savedProjectsDir ? [] : ["projects_dir"]
             return ["settings": settings, "github_token_set": true, "restart_fields": .array(["projects_dir"]), "pending_restart": .array(pending),
@@ -1560,7 +1603,45 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
 
     public func restart() async throws {
         try check()
-        locked { savedProjectsDir = settings["projects_dir"]?.stringValue ?? savedProjectsDir }
+        locked {
+            savedProjectsDir = settings["projects_dir"]?.stringValue ?? savedProjectsDir
+            downUntil = Date(timeIntervalSinceNow: 2)
+        }
+    }
+
+    /// Loft's update as `GET /api/update` sends it: up to date on main, or the phase `-fixture-update <phase>` names.
+    public var updateStatus = FixtureAPI.update(FixtureAPI.launchText("fixture-update") ?? "up_to_date")
+    public private(set) var updateInstalls: [String] = []
+
+    public static func update(_ phase: String) -> LoftUpdate {
+        switch phase {
+        case "available":
+            LoftUpdate(phase: phase, current: "f576364", branch: "develop", latest: "9c1e2a7", latestSha: "9c1e2a7b4d5e6f708192a3b4c5d6e7f8091a2b3c",
+                       subject: "Mac app: update status in Settings", asks: true, defaultBranch: "main")
+        case "waiting": LoftUpdate(phase: phase, current: "f576364", branch: "main", latest: "9c1e2a7", runningAgents: 2)
+        case "updating": LoftUpdate(phase: phase, current: "f576364", branch: "main", latest: "9c1e2a7")
+        case "restart": LoftUpdate(phase: phase, current: "f576364", branch: "main", latest: "9c1e2a7", why: "A newer build is on disk than the one running.")
+        case "error": LoftUpdate(phase: phase, current: "f576364", branch: "main", latest: "9c1e2a7", error: "cargo build failed:\nerror[E0425]: cannot find value `step` in this scope")
+        case "blocked": LoftUpdate(phase: phase, current: "f576364", branch: "main", why: "Loft's checkout has changes that aren't committed: commit or discard them to update.")
+        default: LoftUpdate(phase: phase, current: "f576364", branch: "main", asks: false, defaultBranch: "main")
+        }
+    }
+
+    public func update() async throws -> LoftUpdate {
+        try check()
+        return locked { updateStatus }
+    }
+
+    public func installUpdate(sha: String) async throws {
+        try check()
+        try locked {
+            guard updateStatus.phase == "available" else { throw APIError.server(status: 409, message: "No update waits for a click.") }
+            guard sha == updateStatus.latestSha else {
+                throw APIError.server(status: 409, message: "The branch moved on: Loft now offers \(updateStatus.latest ?? "").")
+            }
+            updateInstalls.append(sha)
+            updateStatus.phase = "updating"
+        }
     }
 
     public func githubBudget() async throws -> JSONValue {
@@ -1615,6 +1696,10 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
 
     public func putServerSettings(_ s: JSONValue) async throws -> JSONValue {
         try check()
+        // As the server: a branch origin doesn't have is refused, and nothing is saved.
+        if let to = s["update_from"]?.stringValue?.trimmingCharacters(in: .whitespaces), !to.isEmpty, !LoftUpdate.branches.contains(to) {
+            throw APIError.server(status: 400, message: "There's no branch \(to) on origin.")
+        }
         return locked {
             settingsPut.append(s)
             // As the server: keys left out (`github_token` too) keep their saved value.

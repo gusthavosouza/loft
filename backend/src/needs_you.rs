@@ -203,8 +203,19 @@ fn dismiss(id: &str) -> Value {
     action("dismiss", "Done", "POST", format!("/api/needs-you/{}/dismiss", urlencode(id)), json!({}))
 }
 
+/// Percent-encodes the UTF-8 bytes, so a non-ASCII branch in an id (`café`) decodes back to the same id (#1071).
 fn urlencode(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c.to_string() } else { format!("%{:02X}", c as u32) }).collect()
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// What a flagged push changed against the branch it was compared with, as GitHub shows it; just the commit for a
+/// push checked before its base was kept.
+fn change_url(repo: &str, f: &crate::workflow_pushes::Flagged) -> String {
+    if f.checked.base.is_empty() {
+        format!("https://github.com/{repo}/commit/{}", f.sha)
+    } else {
+        format!("https://github.com/{repo}/compare/{}...{}", f.checked.base, f.sha)
+    }
 }
 
 /// What a permission prompt is asking to run, in words a person can check. A command comes before the agent's own
@@ -965,6 +976,7 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
     // Open PRs that changed a GitHub Actions workflow or action: pushed to a branch of the repo, it runs with the repo's
     // secrets, so the user checks it (#701). One item per PR and change: a later revert doesn't hide it, and a dismissed
     // one comes back when the workflows change again.
+    let dismissed: HashSet<String> = state.db.dismissed_needs_you().map_err(e)?.into_iter().collect();
     let pushed = crate::workflow_pushes::flagged(state);
     // A push's commit and Actions run (#708): read from the pushes Loft checked, since the PR's files only show its
     // current head.
@@ -974,7 +986,7 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
         } else {
             json!({ "label": "Actions run", "url": f.checked.run_url })
         };
-        [json!({ "label": "Commit", "url": format!("https://github.com/{repo}/commit/{}", f.sha) }), run]
+        [json!({ "label": "Commit", "url": change_url(repo, f) }), run]
     };
     let open_prs: Vec<_> = prs.iter().filter(|p| p.state == "open" && !p.gone && p.changes_workflows == Some(true)).collect();
     for p in &open_prs {
@@ -1004,16 +1016,26 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
         });
     }
     // Pushes by agents that changed a workflow or action, on a branch with no PR or on a head since replaced (#708):
-    // one item per repo and change, unless an open PR's item already shows that change.
-    for f in pushed.iter().filter(|f| !open_prs.iter().any(|p| p.slug.eq_ignore_ascii_case(&f.repo) && p.workflows_key == f.checked.key)) {
+    // one item per repo and change, unless an open PR's item shows that change or the user dismissed a PR's item for
+    // it. A PR that closed or merged before the user saw its item leaves the push's item showing (#1069).
+    let shown_by_pr = |f: &crate::workflow_pushes::Flagged| {
+        prs.iter().filter(|p| p.slug.eq_ignore_ascii_case(&f.repo) && p.workflows_key == f.checked.key).any(|p| {
+            open_prs.iter().any(|o| o.id == p.id) || dismissed.contains(&format!("pr_workflows:{}:{}", p.id, p.workflows_key))
+        })
+    };
+    for f in pushed.iter().filter(|f| !shown_by_pr(f)) {
         let id = format!("push_workflows:{}:{}", f.repo, f.checked.key);
         let changed = f.checked.files.join(", ");
-        let commit = format!("https://github.com/{}/commit/{}", f.repo, f.sha);
+        let commit = change_url(&f.repo, f);
         items.push(Item {
             kind: "push_workflows",
             urgency: 2,
             title: text(&format!("{}: {}", f.repo, f.checked.branch), MAX_TITLE),
-            reason: text(&format!("A push changed {changed}: it may already have run with the repo's secrets."), MAX_REASON),
+            reason: text(&match (f.checked.many, changed.is_empty()) {
+                (true, true) => "A push changed more files than GitHub lists, so a workflow or action may have changed unseen: it may already have run with the repo's secrets.".to_string(),
+                (true, false) => format!("A push changed {changed} and more files than GitHub lists: it may already have run with the repo's secrets."),
+                (false, _) => format!("A push changed {changed}: it may already have run with the repo's secrets."),
+            }, MAX_REASON),
             text: text("A workflow or action changed on a branch of the repo runs with the repo's secrets as soon as it's pushed, with or without a PR. Read the commit and its Actions run on GitHub; if it shouldn't run, cancel the runs and fix the branch.", MAX_TEXT),
             agent: None,
             task_id: None,
@@ -1218,9 +1240,9 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
             task_id: None,
             title: text(&title, MAX_TITLE),
             reason: text(&reason, MAX_REASON),
-            text: text(&format!("{} of {} minutes this month ({source}). {what} Settings → GitHub API shows each repo's minutes and changes the plan; a project's CI mode `at the end` (Project settings) runs the CI only when the spec PR is ready.{estimate}", w.minutes, w.included), MAX_TEXT),
+            text: text(&format!("{} of {} minutes this month ({source}). {what} Settings → Accounts shows each repo's minutes and changes the plan; a project's CI mode `at the end` (Project settings) runs the CI only when the spec PR is ready.{estimate}", w.minutes, w.included), MAX_TEXT),
             created_at: w.at.clone(),
-            links: vec![json!({ "label": "Billing on GitHub", "url": w.billing_url }), json!({ "label": "Settings → GitHub API", "path": "/settings#github" })],
+            links: vec![json!({ "label": "Billing on GitHub", "url": w.billing_url }), json!({ "label": "Settings → Accounts", "path": "/settings/accounts#github" })],
             actions,
             push: (push, format!("{} of {} minutes this month", w.minutes, w.included)),
             project: None,
@@ -1360,7 +1382,7 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
         let id = format!("older_build:{}:{}", o.running, o.head);
         let mut actions = vec![];
         if let Some(web) = crate::tailnet::web_url(state.cfg.port) {
-            actions.push(json!({ "kind": "open", "label": "Open Settings", "target": { "url": format!("{web}/settings#preferences") } }));
+            actions.push(json!({ "kind": "open", "label": "Open Settings", "target": { "url": format!("{web}/settings/updates") } }));
         }
         actions.push(dismiss(&id));
         let title = "Loft is running an older build: the last build failed";
@@ -1374,7 +1396,7 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
             reason: text(&reason, MAX_REASON),
             text: older_build_text(o),
             created_at: o.since.clone(),
-            links: vec![json!({ "label": "Settings → Preferences", "path": "/settings#preferences" })],
+            links: vec![json!({ "label": "Settings → Updates & backups", "path": "/settings/updates" })],
             actions,
             push: (title.to_string(), reason),
             project: None,
@@ -1386,7 +1408,6 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
         });
     }
 
-    let dismissed: HashSet<String> = state.db.dismissed_needs_you().map_err(e)?.into_iter().collect();
     items.retain(|i| !dismissed.contains(&i.id));
     // Most urgent first; within the same urgency, the newest first.
     items.sort_by(|a, b| b.urgency.cmp(&a.urgency).then_with(|| b.created_at.cmp(&a.created_at)));
@@ -2057,7 +2078,7 @@ mod tests {
         assert_eq!(labels("p"), ["Allow", "Deny", "Open chat"]);
         assert_eq!(labels("b")[0], "Allow once");
         // Its whole sentence and the agent's words fit on the card.
-        let sentence = "Allow remembers this exact command for Loft Lead; remove it in its Autonomy tab. Loft Lead wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.";
+        let sentence = "Allow remembers this exact command for Loft Lead; remove it from its Allowed commands. Loft Lead wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.";
         st.db.save_permission(&PermissionRequest { reason: sentence.into(), said: "Look at CI on #1003 and fix it if it fails".into(), ..st.db.get_permission("p").unwrap().unwrap() }).unwrap();
         let item = collect(&st).unwrap().into_iter().find(|i| i.id == "permission:p").unwrap();
         assert_eq!(item.reason, format!("{sentence}\n“Look at CI on #1003 and fix it if it fails”"));
@@ -2067,7 +2088,7 @@ mod tests {
     async fn an_agents_words_cut_on_needs_you_still_close_their_quote() {
         let st = state();
         let dev = agent(&st, "Dev");
-        let sentence = "Allow remembers this exact command for Dev; remove it in its Autonomy tab. Dev wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.";
+        let sentence = "Allow remembers this exact command for Dev; remove it from its Allowed commands. Dev wants Loft to run this command in its workspace, as its watch, every 5 min until its wake.";
         let said = format!("Look at CI on #1003 {}", "and fix what fails ".repeat(25));
         for (id, source, reason, said) in [("long", "prompt", sentence.to_string(), said.clone()), ("asked", "request", format!("I need it: {}", "really ".repeat(80)), String::new()), ("short", "prompt", sentence.to_string(), "Look at CI".to_string())] {
             st.db.save_permission(&PermissionRequest {

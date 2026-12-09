@@ -50,7 +50,8 @@ struct SpecDeliverySection: View {
                                 Text(waiting).font(.subheadline).foregroundStyle(Theme.attentionInk).accessibilityIdentifier("deliveryWaiting")
                             }
                         } else {
-                            Text("Not started: no ticket has been handed to an agent yet.").font(.subheadline).foregroundStyle(.secondary)
+                            // The badge above already says Not started.
+                            Text("No ticket has been handed to an agent yet.").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     if let p = SpecViews.progress(of: spec, d, tasks: store.tasks) {

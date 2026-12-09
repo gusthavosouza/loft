@@ -239,7 +239,7 @@ async fn approve(state: &AppState, me: &Agent, command: &str, what: &str, said: 
     }
     let input = json!({ "command": command, "description": what });
     // What Allow remembers goes first: it's what the button does, and the start of a long reason is what shows.
-    let reason = format!("Allow remembers this exact command for {0}; remove it in its Autonomy tab. {0} wants Loft to run this command in its workspace, as its {what}.", me.name);
+    let reason = format!("Allow remembers this exact command for {0}; remove it from its Allowed commands. {0} wants Loft to run this command in its workspace, as its {what}.", me.name);
     let d = agents::ask_permission_for(state, &me.id, "prompt", PROBE_TOOL, input, &reason, said, String::new(), ASK_TIMEOUT).await;
     if d.allow {
         if let Ok(Some(a)) = state.db.update_agent(&me.id, |a| {
@@ -1161,7 +1161,7 @@ mod tests {
         r.unwrap();
         assert_eq!(asked.len(), 1);
         // The card says so first, in words true before the user answers and after a denial or expiry.
-        assert!(asked[0].reason.starts_with("Allow remembers this exact command for Beater; remove it in its Autonomy tab. Beater wants Loft to run"), "{}", asked[0].reason);
+        assert!(asked[0].reason.starts_with("Allow remembers this exact command for Beater; remove it from its Allowed commands. Beater wants Loft to run"), "{}", asked[0].reason);
         assert_eq!(remembered(&st, &a.id), vec!["touch again"]);
         // The same watch again, then as a probe: no card, and it runs.
         std::fs::remove_file(ws.join("again")).unwrap();
@@ -1266,7 +1266,7 @@ mod tests {
         let shown = shown.lock().unwrap();
         assert_eq!(shown.len(), 2);
         for r in shown.iter() {
-            let start = format!("Allow remembers this exact command for {name}; remove it in its Autonomy tab.");
+            let start = format!("Allow remembers this exact command for {name}; remove it from its Allowed commands.");
             assert!(start.chars().count() < 160 && r.starts_with(&start), "{r}");
             assert!(r.ends_with(".\n“x”") || r.ends_with(".\n“P: x”"), "the agent's words, whole: {r}");
         }

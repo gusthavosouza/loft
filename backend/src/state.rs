@@ -127,6 +127,8 @@ pub struct Subagent {
 
 #[derive(Default)]
 pub struct Runtime {
+    /// Agents' pushes (repo, sha) whose workflow compare failed for now (workflow_pushes.rs): tried after the others.
+    pub push_compares_tried: std::collections::HashSet<(String, String)>,
     /// The commit an update from another branch offers, and the one the user clicked or picked in Update from (updater.rs).
     pub update_click: crate::updater::Click,
     /// Agents whose memory is being consolidated now (a dream, memory.rs).

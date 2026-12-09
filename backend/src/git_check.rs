@@ -929,7 +929,7 @@ fn remote_at(repo: &Path, url: &str, goes: &Path) -> Remote {
 
 /// Each `remote.<name>.url` a git config file sets, as (name, url), in either section form (`[remote "a"]` or the
 /// old `[remote.a]`). Read after [`keys`] found only plain keys.
-fn remote_urls(text: &str) -> Vec<(String, String)> {
+pub(crate) fn remote_urls(text: &str) -> Vec<(String, String)> {
     let mut remote = None;
     let mut out = vec![];
     for line in text.lines() {

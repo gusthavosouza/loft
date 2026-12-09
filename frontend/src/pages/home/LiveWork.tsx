@@ -5,7 +5,6 @@ import { api, type Agent } from "../../lib/api";
 import { cx } from "../../lib/format";
 import { relTimeShort } from "../../lib/time";
 import { useAgents } from "../../hooks/lists";
-import { useNavSetting } from "../../hooks/useNavSetting";
 import { useLiveWork } from "../../hooks/useLiveWork";
 import { useNow } from "../../lib/useNow";
 import { useAction } from "../../lib/useAction";
@@ -23,7 +22,6 @@ const SEGMENT: Record<Segment, string> = { done: "bg-good", active: "bg-accent",
  *  who is on which ticket and since when; below, the agents running outside a Delivery and the idle ones, folded.
  *  Kept live by `useLiveWork`. */
 export function LiveWork({ className, style }: { className?: string; style?: CSSProperties }) {
-  const showLiveView = useNavSetting("show_live_view");
   const agents = useAgents().items;
   const { work, err, load } = useLiveWork(agents);
   const agentById = useMemo(() => new Map((agents ?? []).map((a) => [a.id, a])), [agents]);
@@ -39,7 +37,7 @@ export function LiveWork({ className, style }: { className?: string; style?: CSS
               {count} {count === 1 ? "Delivery" : "Deliveries"}
             </span>
           )}
-          {showLiveView && <Link to="/live" className="btn-ghost -my-1.5 text-[12.5px]">Open live view</Link>}
+          <Link to="/live" className="btn-ghost -my-1.5 text-[12.5px]">Open live view</Link>
         </span>
       </div>
       {!work && !err && (
