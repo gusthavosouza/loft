@@ -107,7 +107,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("skill-doctor", "Check the skills for problems."),
     ("goal", "Set a goal the agent keeps working toward."),
     ("list-agents", "List the running agents."),
-    ("send-to-project", "Send a message or this session's work to a Claude Project."),
+    ("send-to-project", "Send a message from this session to a Claude Project."),
     ("team-onboarding", "Write an onboarding guide for the team."),
 ];
 
