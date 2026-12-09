@@ -62,6 +62,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("doctor", "Check the Claude Code installation."),
     ("security-review", "Review the pending changes for security problems."),
     ("code-review", "Review the current diff or a pull request."),
+    ("ultrareview", "Find and verify bugs in the branch with a cloud agent. Billed; the same as /code-review ultra."),
     ("simplify", "Clean up the changed code."),
     ("debug", "Look into a problem in the project."),
     ("usage", "Show plan usage."),
@@ -80,6 +81,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("batch", "Run one change across many files in parallel."),
     ("fewer-permission-prompts", "Allow the safe commands you keep approving, so it asks less."),
     ("claude-api", "Help with building on the Claude API."),
+    ("claude-approvals", "Set up or explain a Claude Approvals policy (.claude/approvals.yml) and its classifiers."),
     ("workflow-authoring", "Write a multi-agent workflow script."),
     ("run", "Start the project's app to see a change working."),
     ("run-skill-generator", "Write a skill that knows how to launch this project."),
@@ -105,6 +107,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("skill-doctor", "Check the skills for problems."),
     ("goal", "Set a goal the agent keeps working toward."),
     ("list-agents", "List the running agents."),
+    ("send-to-project", "Send a message or this session's work to a Claude Project."),
     ("team-onboarding", "Write an onboarding guide for the team."),
 ];
 
@@ -331,6 +334,16 @@ mod tests {
         assert_eq!(list.iter().find(|c| c.name == "/ship").unwrap().description, "Ship the branch", "a user's command is described by its file");
         assert!(list.iter().find(|c| c.name == "/review").unwrap().reason.is_none());
         assert!(list.iter().all(|c| !c.description.is_empty()), "no row is left without a description");
+    }
+
+    #[test]
+    fn the_clis_approvals_send_to_project_and_ultrareview_have_their_own_descriptions() {
+        let r = Reported { commands: vec!["claude-approvals".into(), "send-to-project".into(), "ultrareview".into()], terminal: vec![] };
+        let list = merged(&r, &dir("described"));
+        assert_eq!(list.len(), LOFT.len() + 3);
+        for c in &list[LOFT.len()..] {
+            assert_ne!(c.description, "A Claude Code command or skill.", "{} falls back to the generic text", c.name);
+        }
     }
 
     #[test]
