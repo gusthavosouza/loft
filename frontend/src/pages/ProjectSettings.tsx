@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Link, Navigate, useParams } from "react-router";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useParams } from "react-router";
 import { GitPullRequest, Package, Users, Wrench, type LucideIcon } from "lucide-react";
 import { api, TEAM_SETTINGS, type ProjectActions, type ProjectBranches, type ProjectMergeMethods, type ProjectSetting, type ProjectSettingsView } from "../lib/api";
 import { SettingsCard } from "../components/SettingsCard";
@@ -29,9 +29,15 @@ export default function ProjectSettingsPage() {
   const { name = "", page: id } = useParams();
   const page = PROJECT_SETTINGS_PAGES.find((p) => p.id === id);
   const slug = useRepos().items?.find((r) => r.name === name)?.github;
+  // The route keeps its scroller across pages: another page opens at its top, unless a #card link scrolls to the card.
+  const scroller = useRef<HTMLDivElement>(null);
+  const { hash } = useLocation();
+  useLayoutEffect(() => {
+    if (!hash && scroller.current) scroller.current.scrollTop = 0;
+  }, [page?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!page) return <Navigate to={projectSettingsHref(name)} replace />;
   return (
-    <div className="motion-calm h-full overflow-y-auto">
+    <div ref={scroller} className="motion-calm h-full overflow-y-auto">
       <div className="mx-auto max-w-[1600px] px-4 pb-28 sm:px-5">
         <PageHeader
           back={{ to: projectHref(name), label: name }}

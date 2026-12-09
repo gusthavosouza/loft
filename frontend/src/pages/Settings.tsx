@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { CircleUser, Download, Keyboard, Monitor, RotateCw, SlidersHorizontal, Smartphone, TriangleAlert, type LucideIcon } from "lucide-react";
 import { api, type ActionsAccount, type ActionsAccounts, type AgentsSummary, type BackupStatus, type GithubBudget, type Settings, type SettingsView } from "../lib/api";
@@ -467,6 +467,12 @@ export default function SettingsPage() {
   const [confirming, setConfirming] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const restartAsk = useAction();
+  // The route keeps its scroller across pages: another page opens at its top, unless a #card link scrolls to the card.
+  const scroller = useRef<HTMLDivElement>(null);
+  const { hash } = useLocation();
+  useLayoutEffect(() => {
+    if (!hash && scroller.current) scroller.current.scrollTop = 0;
+  }, [page?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(() => api.settings().then((v) => {
     setView(v);
@@ -671,7 +677,7 @@ export default function SettingsPage() {
   const pending = view?.pending_restart ?? [];
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div ref={scroller} className="h-full overflow-y-auto">
       <div className="mx-auto max-w-5xl px-5 pb-28 max-md:px-4">
         <PageHeader title="Settings" subtitle="How Loft runs on this Mac. Each project and each agent keeps its own settings." />
         <div className="grid grid-cols-1 items-start gap-8 max-md:gap-4 md:grid-cols-[210px_minmax(0,1fr)]">

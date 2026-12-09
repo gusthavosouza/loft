@@ -144,3 +144,14 @@ test("the controls save the setting as before, and the row then says you set it"
   await act(async () => new Promise((r) => setTimeout(r, 10)));
   assert.deepEqual(saved, [["harbor", "comment_approval", "all"]]);
 });
+
+test("another page of the list opens at its top", async () => {
+  const div = await render("/projects/harbor/settings/delivery");
+  const scroller = div.querySelector<HTMLElement>(".overflow-y-auto")!;
+  // jsdom has no layout, so `scrollTop` is always 0: a writable one stands in for the browser's.
+  Object.defineProperty(scroller, "scrollTop", { value: 400, writable: true, configurable: true });
+  await act(async () => div.querySelector<HTMLElement>('nav[aria-label="Project settings"] a[href="/projects/harbor/settings/github"]')!.click());
+  await act(async () => new Promise((r) => setTimeout(r, 20)));
+  assert.equal(where(div), "/projects/harbor/settings/github");
+  assert.equal(scroller.scrollTop, 0);
+});

@@ -49,6 +49,7 @@ async function render(at: string) {
         h(Where),
         h(Link, { id: "to-accounts", to: "/settings/accounts" }, "accounts"),
         h(Link, { id: "to-general", to: "/settings/general" }, "general"),
+        h(Link, { id: "to-push", to: "/settings/devices#push" }, "push"),
         h(Routes, null,
           h(Route, { path: "/settings", element: h(OldSettings) }),
           h(Route, { path: "/settings/:page", element: h(SettingsPage) }),
@@ -182,5 +183,26 @@ test("the readings' Bar/Menu control starts on Menu, and a change is kept on ano
   assert.equal(sent.at(-1).readings_in_bar, true);
   await act(async () => (div.querySelector("#to-general") as HTMLElement).click());
   assert.deepEqual(pressed(), ["Bar"]);
+  unmount();
+});
+
+/** jsdom has no layout, so `scrollTop` is always 0: a writable one on the page's scroller stands in for the browser's. */
+function scrolled(el: HTMLElement, top: number) {
+  Object.defineProperty(el, "scrollTop", { value: top, writable: true, configurable: true });
+}
+
+test("another page opens at its top, unless a #card link names the card to scroll to", async () => {
+  const { div, unmount } = await render("/settings/general");
+  const scroller = div.querySelector<HTMLElement>(".overflow-y-auto")!;
+  scrolled(scroller, 400);
+  await act(async () => (div.querySelector("#to-accounts") as HTMLElement).click());
+  await flush();
+  assert.equal(div.querySelector("#settings-page")!.textContent, "Accounts");
+  assert.equal(scroller.scrollTop, 0, "the new page opens at its top");
+  scrolled(scroller, 400);
+  await act(async () => (div.querySelector("#to-push") as HTMLElement).click());
+  await flush();
+  assert.equal(div.querySelector("#settings-page")!.textContent, "Other devices");
+  assert.equal(scroller.scrollTop, 400, "a #card link leaves the scroll to the card");
   unmount();
 });
