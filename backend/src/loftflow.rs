@@ -172,18 +172,43 @@ fn view(state: &AppState, project: &str) -> Value {
     json!({ "project": project, "flow": flow(state, project), "default": !edited, "log": log, "roles": roles(state, project), "lead": lead })
 }
 
-/// Every role a step can have, as the user sees it, with the team's agents in it (none: a step skips it): the
-/// first one's face, every one's name and every one's id (Live finds a run's role by its agent).
+/// Every role a step can have, as the user sees it, with the agents a Delivery of the project wakes in it, by the
+/// team rule as Project settings show them (none: a step skips it): the first one's face, every one's name and every
+/// one's id (Live finds a run's role by its agent). When they depend on the group delivering, `agent` has every
+/// group's, each name with its group, and `groups` each group's.
 fn roles(state: &AppState, project: &str) -> Vec<Value> {
+    let agents = state.db.list_agents().unwrap_or_default();
     std::iter::once("dev")
         .chain(crate::project_settings::REVIEWER_ROLES.iter().map(|(k, _)| *k))
         .map(|r| {
-            let all = state.db.agents_with_role(project, r).unwrap_or_default();
-            let names = all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-            let agent = all.first().map(|a| json!({ "id": a.id, "ids": all.iter().map(|a| &a.id).collect::<Vec<_>>(), "name": names, "avatar": a.avatar }));
-            json!({ "role": r, "label": crate::planning::role_label(r), "agent": agent })
+            let (agent, groups) = match crate::project_settings::role_agents(&agents, project, r) {
+                Ok(a) => (a, None),
+                Err(each) => (any_group(&each), Some(each)),
+            };
+            json!({ "role": r, "label": crate::planning::role_label(r), "agent": agent, "groups": groups })
         })
         .collect()
+}
+
+/// One role's agents across the groups `each` lists ([`crate::project_settings::role_agents`]): the first one's face,
+/// every one's name with its group and every one's id, once each. None when no group has one.
+fn any_group(each: &[Value]) -> Option<Value> {
+    let (mut ids, mut names): (Vec<Value>, Vec<String>) = (vec![], vec![]);
+    let mut first: Option<&Value> = None;
+    for g in each {
+        let a = &g["agent"];
+        if a.is_null() {
+            continue;
+        }
+        first.get_or_insert(a);
+        for id in a["ids"].as_array().into_iter().flatten() {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        names.push(format!("{} ({})", a["name"].as_str().unwrap_or(""), g["group"].as_str().unwrap_or("")));
+    }
+    first.map(|a| json!({ "id": a["id"], "ids": ids, "name": names.join(", "), "avatar": a["avatar"] }))
 }
 
 fn project_of(raw: &str) -> Result<String, crate::api::ApiError> {

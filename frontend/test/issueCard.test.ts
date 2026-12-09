@@ -24,13 +24,21 @@ const planned = (n: number) => ({ number: n, title: `t${n}`, state: "open", skip
 // A Loft-only spec: two open tickets and a cancelled one.
 const LOCAL = task("spec-3", { title: "Local spec", labels: ["spec"] });
 const KIDS = ["a", "b", "c"].map((k, i) => task(`kid-${k}`, { labels: ["ticket"], parent_id: "spec-3", status: i === 2 ? "cancelled" : "todo" }));
+// A spec nobody planned in a project of two groups (#655), and one whose tickets wait on it.
+const GROUPS = ["far ✨", "near"];
+const PICK = task("spec-4", { title: "Pick a group", labels: ["spec"], project: "demo", github: { repo: "octo/demo", number: 20, url: "", state: "open", updated_at: "", sub_total: 1 } });
+const AFTER = task("spec-5", { title: "After it", labels: ["spec"], project: "demo", github: { repo: "octo/demo", number: 30, url: "", state: "open", updated_at: "", sub_total: 1 } });
+const waitsOnPick = [{ blocker: "octo/demo#21", delivery: { repo: "octo/demo", spec: 20, project: "demo", started: false, issue_id: "spec-4", groups: GROUPS } }];
 
 let calls: { method: string; url: string }[] = [];
 let started = false;
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const method = init?.method ?? "GET";
   calls.push({ method, url });
-  const body = url.endsWith("/api/issues") ? [SPEC, TICKET, FRESH, LOCAL, ...KIDS]
+  const body = url.endsWith("/api/issues") ? [SPEC, TICKET, FRESH, LOCAL, ...KIDS, PICK, AFTER]
+    : url.endsWith("/spec-4/delivery") ? { state: "planned", started: false, groups: GROUPS }
+    : url.endsWith("/spec-5/delivery") ? { state: "planned", started: false, waits_on: waitsOnPick }
+    : url.includes("/start-delivery?group=") ? { ok: true, duplicate: false, ticket: 21, state: "running", started: true }
     : url.endsWith("/spec-2/delivery") ? { state: "planned", started: false, tickets: [{ ...planned(11), state: "closed" }, planned(12), planned(13)] }
     : url.endsWith("/spec-1/start-delivery") ? ((started = true), { ok: true, duplicate: false, ticket: 801, state: "running", started: true })
     : url.endsWith("/spec-1/delivery") ? (started ? { state: "running", started: true } : null)
@@ -156,6 +164,55 @@ test("a spec waiting for its Delivery shows its fields and Start delivery, which
   await settle();
   assert.ok(calls.some((c) => c.method === "POST" && c.url.endsWith("/issues/spec-1/start-delivery")), JSON.stringify(calls));
   assert.ok(![...card.querySelectorAll("button")].some((b) => b.textContent === "Start delivery"), "gone once it started");
+  unmount();
+});
+
+const button = (el: Element, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === text) as HTMLButtonElement | undefined;
+const posts = () => calls.filter((c) => c.method === "POST").map((c) => c.url);
+
+test("in a project of two groups, the card's Start delivery asks which group delivers the spec before it starts", async () => {
+  const { div, unmount } = await message("Start [it](/issues/spec-4).");
+  const card = div.querySelector('[data-issue-card="spec-4"]')!;
+  act(() => button(card, "Start delivery")!.click());
+  await settle();
+  assert.deepEqual(posts(), [], "nothing starts before the pick");
+  const choice = card.querySelector("[data-group-choice]")!;
+  assert.ok(choice.textContent!.includes("Agents of 2 groups work in demo. Which one delivers this spec?"), choice.textContent!);
+  assert.equal(document.activeElement, choice.querySelector('[data-group="far ✨"]'), "focus on the first group");
+  assert.ok(!button(card, "Start delivery"), "the choice stands for Start");
+  // Cancel brings Start back, focused.
+  act(() => button(choice, "Cancel")!.click());
+  await settle();
+  assert.equal(card.querySelector("[data-group-choice]"), null);
+  assert.equal(document.activeElement, button(card, "Start delivery"));
+  act(() => button(card, "Start delivery")!.click());
+  await settle();
+  act(() => (card.querySelector('[data-group="far ✨"]') as HTMLButtonElement).click());
+  await settle();
+  assert.deepEqual(posts(), ["/api/issues/spec-4/start-delivery?group=far%20%E2%9C%A8"]);
+  assert.equal(card.querySelector("[data-group-choice]"), null);
+  assert.ok(!button(card, "Start delivery"), "gone once it started");
+  unmount();
+});
+
+test("Start … first on the waits-on warning asks the other spec's group when its Start does", async () => {
+  const { div, unmount } = await message("Start [it](/issues/spec-5).");
+  const card = div.querySelector('[data-issue-card="spec-5"]')!;
+  act(() => button(card, "Start delivery")!.click());
+  await settle();
+  act(() => button(card, "Start octo/demo#20 first")!.click());
+  await settle();
+  assert.deepEqual(posts(), []);
+  const choice = card.querySelector("[data-group-choice]")!;
+  assert.ok(choice.textContent!.includes("work in demo"), choice.textContent!);
+  act(() => button(choice, "Cancel")!.click());
+  await settle();
+  assert.equal(document.activeElement, button(card, "Start octo/demo#20 first"), "focus back on its button");
+  act(() => button(card, "Start octo/demo#20 first")!.click());
+  await settle();
+  act(() => (card.querySelector('[data-group="near"]') as HTMLButtonElement).click());
+  await settle();
+  assert.deepEqual(posts(), ["/api/issues/spec-4/start-delivery?group=near"]);
   unmount();
 });
 

@@ -227,6 +227,8 @@ pub async fn sync_project(state: &AppState, project: &str, full: bool) -> Option
             }
         }
         crate::planning::retry_ready(state, &repo, full).await;
+        // A spec that has another Owner now: its Delivery here pauses and frees its tickets (ADR 0008).
+        crate::delivery::pause_if_owner_lost(state, &repo).await;
     }
     // Takes the lock itself.
     crate::delivery::retry(state, &repo).await;
@@ -612,6 +614,18 @@ pub(crate) async fn write_body(state: &AppState, repo: &str, n: i64, body: &str)
     let cursor = state.mirror.cursor(repo);
     let _held = cursor.lock().await;
     let v = crate::github::request(state, reqwest::Method::PATCH, &format!("/repos/{repo}/issues/{n}"), Some(json!({ "body": body }))).await?;
+    if let Some(t) = linked(state, repo).into_iter().find(|t| t.github.as_ref().is_some_and(|g| g.number == n)) {
+        apply(state, &t.project, repo, &v, &mut Report::default());
+    }
+    Ok(())
+}
+
+/// Makes `login` the Owner (only assignee) of GitHub issue #n of `repo`, and of the Loft issue that mirrors it, if
+/// one does (a spec's Start claiming it, ADR 0008). Held like a write-through, as [`write_body`] is.
+pub(crate) async fn write_owner(state: &AppState, repo: &str, n: i64, login: &str) -> anyhow::Result<()> {
+    let cursor = state.mirror.cursor(repo);
+    let _held = cursor.lock().await;
+    let v = crate::github::request(state, reqwest::Method::PATCH, &format!("/repos/{repo}/issues/{n}"), Some(json!({ "assignees": [login] }))).await?;
     if let Some(t) = linked(state, repo).into_iter().find(|t| t.github.as_ref().is_some_and(|g| g.number == n)) {
         apply(state, &t.project, repo, &v, &mut Report::default());
     }

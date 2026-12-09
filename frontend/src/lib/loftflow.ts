@@ -5,9 +5,11 @@ import type { Avatar } from "./api";
 export type StepKind = "design" | "build" | "check" | "final_review";
 export type StepRole = { role: string; label?: string };
 export type FlowStep = { kind: StepKind; roles: StepRole[]; on: boolean };
-/** A role a step can have, as the user sees it, with the team's agents in it (null: a step skips it): the first one's
- *  `id` and face, every one's name and every one's id in `ids`. */
-export type FlowRole = { role: string; label: string; agent: { id: string; ids: string[]; name: string; avatar: Avatar } | null };
+/** A role a step can have, as the user sees it, with the agents a Delivery wakes in it by the team rule (null: a step
+ *  skips it): the first one's `id` and face, every one's name and every one's id in `ids`. When they depend on the
+ *  group delivering, `agent` has every group's (each name with its group) and `groups` each group's. */
+export type FlowAgent = { id: string; ids: string[]; name: string; avatar: Avatar };
+export type FlowRole = { role: string; label: string; agent: FlowAgent | null; groups?: { group: string; agent: FlowAgent | null }[] | null };
 /** `note`: an approved Lead's proposal's reason (`by` is "lead"). */
 export type FlowLogEntry = { at: string; by: string; before: { steps: FlowStep[] } | null; after: { steps: FlowStep[] } | null; note?: string };
 /** `lead`: the project's Lead, who drafts a flow from a description (none: the describe box says so). */

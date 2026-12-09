@@ -1179,7 +1179,7 @@ async fn ui_issue(state: &AppState, repo: &str, n: i64) -> Result<(GrillSpec, &'
     let link = |i: &Value, n: i64| (i["title"].as_str().unwrap_or("").to_string(), i["html_url"].as_str().map_or_else(|| format!("https://github.com/{repo}/issues/{n}"), String::from));
     let lang = |i: &Value| guess_lang(&format!("{} {}", i["title"].as_str().unwrap_or(""), i["body"].as_str().unwrap_or("")));
     // Labelled `in-progress`: someone builds it, in this Delivery or outside it.
-    let building = |i: &Value| i["labels"].as_array().into_iter().flatten().any(|l| l["name"].as_str().is_some_and(|l| l.eq_ignore_ascii_case("in-progress")));
+    let building = |i: &Value| crate::delivery::issue_has_label(i, "in-progress");
     let closed = |what: &str| bad(format!("{what} is closed, so there is nothing left to design. For a new UI change, start one on a free topic: /grill-ui <what to change>."));
     if let Some(d) = state.db.get_delivery(repo, n)? {
         let what = if d.standalone { format!("Ticket #{n}") } else { format!("Spec #{n}") };

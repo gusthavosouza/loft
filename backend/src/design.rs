@@ -285,6 +285,11 @@ pub(crate) fn with_section(body: &str, text: &str) -> String {
     out.join("\n\n")
 }
 
+/// Whether `body` has a UI section (`## UI` outside a code block): a UI grill wrote it there with `attach_design`.
+pub(crate) fn has_section(body: &str) -> bool {
+    headings(body).0.iter().any(|(line, heading)| *heading && line.trim() == HEADING)
+}
+
 /// A mockup's name in the folder: the file's own name, with the extension its bytes call for. Letters and digits of
 /// any script stay (`Início vazio.png` is `Início-vazio.png`, as a section written in Portuguese names it), and so do
 /// other non-ASCII characters, such as the accents of a name in decomposed form; spaces, controls, invisible

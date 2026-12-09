@@ -19,7 +19,8 @@ import { Sticker } from "../components/Sticker";
 import { useNow } from "../lib/useNow";
 import { useServerEvents, type ServerEvent } from "../lib/events";
 import { latestOnly } from "../lib/latest";
-import { startDeliveryLabel } from "../lib/startDelivery";
+import { startDeliveryLabel, startGroups } from "../lib/startDelivery";
+import { GroupChoice } from "../components/GroupChoice";
 import { useAction } from "../lib/useAction";
 import { uiGrillHold } from "../lib/uiGrill";
 import { DesignWait } from "../components/DesignWait";
@@ -249,11 +250,16 @@ export function SaidLine({ said }: { said: string | null }) {
   if (!said) return null;
   const { head, rest } = firstSentence(said);
   return (
-    <div role="status" className="flex flex-wrap items-baseline gap-1.5 text-[12.5px] text-fg-2">
-      <Check className="size-3 shrink-0 self-center text-good" />
-      <span>{head}</span>
-      {rest && <Disclosure open={open} onToggle={() => setOpen(!open)} controls={id}>More</Disclosure>}
-      {rest && <span id={id} hidden={!open} className="basis-full pl-[18px] text-[12px] text-fg-3 [overflow-wrap:anywhere]">{rest}</span>}
+    <div role="status" className="grid gap-1 text-[12.5px] text-fg-2">
+      {/* The check stays beside the sentence however long it is; More follows the sentence, on its last line. */}
+      <div className="flex items-baseline gap-1.5">
+        <Check className="size-3 shrink-0 translate-y-[1px] text-good" />
+        <span className="min-w-0 flex-1">
+          {head}
+          {rest && <span className="ml-1.5 inline-block"><Disclosure open={open} onToggle={() => setOpen(!open)} controls={id}>More</Disclosure></span>}
+        </span>
+      </div>
+      {rest && <span id={id} hidden={!open} className="pl-[18px] text-[12px] text-fg-3 [overflow-wrap:anywhere]">{rest}</span>}
     </div>
   );
 }
@@ -338,9 +344,17 @@ export function DeliveryButtons({ d, a, secondary = false }: { d: Parameters<typ
 
 
 /** On a standalone ticket: Start delivery, which makes its branch (and on GitHub its draft PR) and hands it to the
- *  team's Dev. Once started, the card says where it stands, who has it, its PR and the Actions minutes. */
+ *  team's Dev, after asking which group delivers it when agents of more than one group work in its project and nobody
+ *  planned it. Once started, the card says where it stands, who has it, its PR and the Actions minutes. */
 export function DeliveryCard({ task: t, agentById }: { task: Task; agentById?: Map<string, Agent> }) {
   const start = useAction();
+  const [asking, setAsking] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  const startRef = useRef<HTMLButtonElement>(null);
+  const [refocus, setRefocus] = useState(0);
+  useEffect(() => {
+    if (refocus) startRef.current?.focus();
+  }, [refocus]);
   // Started before (here, on another device or from the end-of-planning card): say who has it.
   const [d, setD] = useIssueDelivery(t);
   const r = useDeliveryActions(t, setD);
@@ -367,6 +381,14 @@ export function DeliveryCard({ task: t, agentById }: { task: Task; agentById?: M
   }
   // Its UI grill (`/grill-ui #N`) still running: Start delivery waits for it.
   const hold = uiGrillHold(d);
+  const groups = startGroups(d);
+  const run = (group?: string) => {
+    setPicked(group ?? null);
+    start.run(async () => {
+      setD(await api.startIssueDelivery(t.id, group));
+      setAsking(false);
+    });
+  };
   return (
     <section className="rounded-2xl border border-accent/25 bg-accent/[0.05] p-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -379,13 +401,29 @@ export function DeliveryCard({ task: t, agentById }: { task: Task; agentById?: M
               : `Loft opens a ticket/${n} branch and a draft PR that closes #${n}, then has the team's Dev build it and QA, Security and Code Review check it.`}
           </div>
         </div>
-        {!d?.cannot_start && (
-          <ActionButton icon={<Play className="size-3.5" />} pending={start.busy} pendingLabel={startDeliveryLabel(true)} disabled={!!hold} title={hold?.title} onClick={() => start.run(async () => setD(await api.startIssueDelivery(t.id)))}>
+        {!d?.cannot_start && !asking && (
+          <ActionButton ref={startRef} icon={<Play className="size-3.5" />} pending={start.busy} pendingLabel={startDeliveryLabel(true)} disabled={!!hold} title={hold?.title} onClick={() => (groups ? setAsking(true) : run())}>
             {startDeliveryLabel(false)}
           </ActionButton>
         )}
       </div>
       {d?.design_wait && <DesignWait wait={d.design_wait} spec={n} started={false} standalone className="mt-2" />}
+      {asking && groups && (
+        <div className="mt-3">
+          <GroupChoice
+            project={t.project}
+            groups={groups}
+            what="ticket"
+            picked={picked}
+            pending={start.busy}
+            onPick={run}
+            onCancel={() => {
+              setAsking(false);
+              setRefocus((n) => n + 1);
+            }}
+          />
+        </div>
+      )}
       {hold && (
         <Link to={`/agents/${hold.agent_id}`} title={hold.title} className="mt-2 inline-block text-[12.5px] text-accent hover:underline" data-ui-grill-hold>
           {hold.label}
