@@ -258,6 +258,11 @@ test("while an update builds, the pill names its step and the menu's Update row 
     ({ div, done } = await render());
     try {
       assert.equal(pill(div).textContent, "live·failed building web");
+      // A long step truncates in place of pushing the bar off screen: the pill, its box and the label may shrink.
+      const label = pill(div).querySelector("[data-pill-label]")!;
+      assert.ok(label.classList.contains("truncate") && label.classList.contains("min-w-0"));
+      assert.ok(pill(div).classList.contains("min-w-0") && pill(div).classList.contains("max-w-full"));
+      assert.ok(pill(div).parentElement!.classList.contains("min-w-0"));
     } finally {
       done();
     }

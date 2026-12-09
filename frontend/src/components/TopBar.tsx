@@ -145,7 +145,9 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
   const liveDot = cx("size-1.5 shrink-0 rounded-full", live ? "bg-good animate-pulse-soft" : "bg-bad");
   const short = inBar ? "max-[90rem]:hidden" : "max-xl:hidden";
   return (
-    <div ref={box} className="relative max-md:hidden">
+    // A long step ("failed building voice transcriber") truncates rather than push the bar off screen: its
+    // first words, which say the most, stay; the tooltip has it all.
+    <div ref={box} className="relative min-w-0 max-md:hidden">
       <button
         ref={btn}
         type="button"
@@ -155,7 +157,7 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
         title={notice?.title}
         onClick={() => setOpen(!open)}
         className={cx(
-          "flex h-[30px] items-center gap-[7px] whitespace-nowrap rounded-full border px-[11px] font-mono text-[11px] transition-colors hover:border-line-strong hover:bg-ink-900 hover:text-fg-2",
+          "flex h-[30px] min-w-0 max-w-full items-center gap-[7px] whitespace-nowrap rounded-full border px-[11px] font-mono text-[11px] transition-colors hover:border-line-strong hover:bg-ink-900 hover:text-fg-2",
           open ? "border-line-strong bg-ink-900 text-fg-2" : "border-line text-fg-3",
         )}
       >
@@ -165,7 +167,7 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
           <>
             <span className={short} aria-hidden="true">·</span>
             <span className={cx("size-1.5 shrink-0 rounded-full", notice.dot)} />
-            <span className={short}>{notice.label}</span>
+            <span className={cx("min-w-0 truncate", short)} data-pill-label>{notice.label}</span>
           </>
         )}
       </button>
