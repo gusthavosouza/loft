@@ -15600,4 +15600,38 @@ pub(crate) mod tests {
             assert!(fake.seen(&format!("/repos/{slug}/issues/{n}")).is_empty(), "#{n} isn't touched");
         }
     }
+
+    #[tokio::test]
+    async fn a_start_held_only_by_the_design_claims_the_spec_and_records_the_group_picked() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/dsg-claim";
+        // Two groups work in the project; nobody planned the spec; its one ticket is a UI ticket; the Design step is on.
+        planner_on(&st, "dsg-claim", Some(&format!("git@github.com:{slug}.git")));
+        spec_pr_on(&fake, slug);
+        let near = grouped(&st, "Near Dev", "dsg-claim", "dsg-claim", "dev");
+        let far = grouped(&st, "Far Dev", "far", "dsg-claim", "dev");
+        grouped(&st, "Far Iris", "far", "dsg-claim", "designer");
+        let mut ui = gh_ticket(slug, 41, "open", "x");
+        ui["labels"] = json!([{ "name": "ready-for-agent" }, { "name": "ui" }]);
+        let spec = spec_40_on(&st, &fake, "dsg-claim", slug, json!([ui]));
+        let mut flow = serde_json::to_value(crate::loftflow::default_flow(&st, "dsg-claim")).unwrap();
+        assert_eq!(flow["steps"][0]["kind"], "design", "{flow}");
+        flow["steps"][0]["on"] = json!(true);
+        crate::loftflow::put_route(State(st.clone()), Json(json!({ "project": "dsg-claim", "steps": flow["steps"] }))).await.ok().unwrap();
+        // The spec has no Owner on GitHub: Start makes the user its Owner.
+        owned_by(&fake, slug, &[]);
+        for n in [40, 41] {
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, json!({ "number": n, "assignees": [{ "login": "octo-me" }] }));
+        }
+
+        let v = start_as(&st, &spec.id, Some("far")).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.group.as_str()), ("running", "far"), "{v}");
+        assert_eq!(crate::delivery::waiting_for_design(&st, &d), ["#41"], "held only by the design");
+        let claimed: Vec<String> = owner_writes(&fake, slug).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(claimed, ["41", "40"], "the spec and its ticket are claimed, as a Start with a ready ticket claims them");
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty(), "#41 isn't handed out before the design");
+        assert!(woken(&st, &far).is_empty() && woken(&st, &near).is_empty());
+    }
 }
