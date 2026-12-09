@@ -5580,9 +5580,14 @@ async fn final_review(state: &AppState, me: &crate::db::Agent, args: &Value, ver
 }
 
 /// A plan kept in Loft whose last review passed: ready for the user's Merge, which Needs you and the
-/// end-of-planning card offer. The line for the reply.
+/// end-of-planning card offer. A standalone ticket's Loft issue is ready with no agent meanwhile, so the user can
+/// edit or send it and Live work doesn't list it as active; Merge marks it done. The line for the reply.
 pub(crate) fn local_ready(state: &AppState, d: &Delivery) -> String {
     update(state, &d.repo, d.spec, |d| d.state = "ready".into());
+    if let Some(mut x) = state.db.get_task(&d.spec_id).ok().flatten().filter(|x| d.standalone && x.state() == "open") {
+        x.agent_id = None;
+        crate::tasks::set_status(state, &mut x, "ready", "loft", Some("Passed its reviews: waits for your Merge"));
+    }
     done(state, &d.repo, d.spec);
     format!(" The {} `{}` is ready to merge into {}: the user is offered Merge.", branch_name(d), d.branch, merge_into(d))
 }
