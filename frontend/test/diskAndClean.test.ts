@@ -154,7 +154,7 @@ test("The inspector's Clean workspace button opens Clean filtered to that agent"
   const { WorkspaceSize } = await vite.ssrLoadModule("/src/pages/agents/Inspector.tsx");
   const { div, unmount } = await render(h(WorkspaceSize, { id: "agent 1" }));
   await flush();
-  assert.match(div.textContent!, /Workspace 21 GB/);
+  assert.match(div.textContent!, /Takes 21 GB on this Mac\./);
   const link = [...div.querySelectorAll("a")].find((a) => a.textContent === "Clean workspace")!;
   assert.equal(link.getAttribute("href"), "/settings/mac/clean?agent=agent%201");
   unmount();

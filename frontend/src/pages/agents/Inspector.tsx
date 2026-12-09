@@ -299,7 +299,20 @@ function ConfigTab({ agent, groups, projects, lastOfTeam, onCleared }: { agent: 
         </div>
       </Field>
 
-      <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center gap-2 border-t border-line bg-ink-900/95 px-5 py-3 backdrop-blur">
+      <WorkspaceSize id={agent.id} />
+
+      <div className="space-y-1.5">
+        <div className="eyebrow">Export</div>
+        <button className="btn" onClick={() => exportAgent(agent)}>
+          <Download className="size-3.5" /> Export agent
+        </button>
+        <p className="text-[11.5px] text-fg-3">Its definition only: no memories, chat, files, projects or permissions.</p>
+      </div>
+
+      <DangerZone agent={agent} lastOfTeam={lastOfTeam} onCleared={onCleared} />
+
+      {/* Last, so it is the panel's footer: sticky on the panel's bottom edge at any scroll position. */}
+      <div className="sticky bottom-0 -mx-5 -mb-5 flex flex-wrap items-center gap-2 border-t border-line bg-ink-900/95 px-5 py-3 backdrop-blur">
         <ActionButton icon={<Save className="size-3.5" />} pending={saving.busy} pendingLabel="Saving…" disabled={!dirty} onClick={save}>
           Save changes
         </ActionButton>
@@ -307,17 +320,6 @@ function ConfigTab({ agent, groups, projects, lastOfTeam, onCleared }: { agent: 
         <ErrorLine error={saving.error} className="min-w-0 basis-full break-words" />
         {notice && !saving.error && <span className="text-[12px] text-fg-2">{notice}</span>}
       </div>
-
-      <WorkspaceSize id={agent.id} />
-
-      <div className="space-y-1.5">
-        <button className="btn text-[12.5px]" onClick={() => exportAgent(agent)}>
-          <Download className="size-3.5" /> Export agent
-        </button>
-        <p className="text-[11.5px] text-fg-3">Its definition only: no memories, chat, files, projects or permissions.</p>
-      </div>
-
-      <DangerZone agent={agent} lastOfTeam={lastOfTeam} onCleared={onCleared} />
     </div>
   );
 }
@@ -340,13 +342,14 @@ export function WorkspaceSize({ id }: { id: string }) {
   }, [id]);
   useEffect(load, [load]);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <div className="space-y-1.5">
+      <div className="eyebrow">Workspace</div>
+      <Link to={`/settings/mac/clean?agent=${encodeURIComponent(id)}`} className="btn">Clean workspace</Link>
       {failed ? (
         <ErrorLine error={failed} onRetry={load} className="min-w-0" />
       ) : (
-        <span className="text-[12.5px] text-fg-3">Workspace {bytes === null ? "…" : fmtBytes(bytes)}</span>
+        <p className="text-[11.5px] text-fg-3">Takes {bytes === null ? "…" : fmtBytes(bytes)} on this Mac.</p>
       )}
-      <Link to={`/settings/mac/clean?agent=${encodeURIComponent(id)}`} className="btn shrink-0 text-[12.5px]">Clean workspace</Link>
     </div>
   );
 }

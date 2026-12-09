@@ -158,7 +158,7 @@ test("Inspector: a failed workspace size says so with Try again, not '…' forev
   // No flex-1 around the error, so on a wide screen Try again sits next to it, not across a gap.
   assert.ok(!div.querySelector('[role="alert"]')!.parentElement!.classList.contains("flex-1"));
   await triesAgain(div, /Couldn't load the workspace size/, () => size.calls);
-  assert.match(div.textContent!, /Workspace 2(\.0)? KB/);
+  assert.match(div.textContent!, /Takes 2(\.0)? KB on this Mac\./);
   unmount();
 });
 

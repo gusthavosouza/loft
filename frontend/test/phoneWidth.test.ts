@@ -244,6 +244,25 @@ test("the agent panel's tabs are a tablist that says which tab is open, and Acce
   assert.ok(tabs.every((t) => t.classList.contains("hit-44")), "every tab gets a 44px hit area on a phone");
 });
 
+test("the Config tab's bottom: Workspace, Export and Danger zone under eyebrows, one button size, Save bar last (#1113)", async () => {
+  stub({ workspaceSize: { bytes: 1.8e9 } });
+  const { Inspector } = await vite.ssrLoadModule("/src/pages/agents/Inspector.tsx");
+  const { MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts");
+  const div = await renderEl(h(MemoryRouter, null, h(Inspector, { agent: { ...agent, avatar: { svg: "<svg></svg>" }, prompt: "", personality: "", model: "opus", effort: "", role: "custom", projects: [] }, groups: [], projects: [], perms: [], onCleared: () => {} })));
+  const save = [...div.querySelectorAll("button")].find((b) => b.textContent === "Save changes")!;
+  const bar = save.closest(".sticky")!;
+  const stack = bar.parentElement!;
+  assert.ok(stack.classList.contains("space-y-6"), "every group sits in the one space-y-6 stack");
+  assert.ok(stack.lastElementChild === bar, "the Save bar is the panel's footer");
+  for (const c of ["bottom-0", "-mx-5", "-mb-5"]) assert.ok(bar.classList.contains(c), c);
+  const groups = [...stack.children].map((g) => g.querySelector(".eyebrow")?.textContent);
+  assert.deepEqual(groups.slice(-5, -1), ["Permission mode", "Workspace", "Export", "Danger zone"]);
+  assert.match(div.textContent!, /Takes 1\.8 GB on this Mac\./);
+  const bottom = [...stack.children].slice(-4, -1).flatMap((g) => [...g.querySelectorAll("a.btn, button.btn")]);
+  assert.deepEqual(bottom.map((b) => b.textContent!.trim()), ["Clean workspace", "Export agent", "Clear chat history", "Delete agent"]);
+  assert.ok(bottom.every((b) => ![...b.classList].some((c) => c.startsWith("text-["))), "one button size: plain btn");
+});
+
 test("the Import dialog's notes wrap a long name with no spaces, so the dialog can't scroll sideways on a phone", async () => {
   stub({});
   const { ImportAgentDialog } = await vite.ssrLoadModule("/src/pages/agents/ImportAgentDialog.tsx");
