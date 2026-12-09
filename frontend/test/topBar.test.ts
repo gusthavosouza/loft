@@ -226,8 +226,13 @@ test("an update that waits for the click: the pill says so (its dot below 1280),
     await act(async () => p.click());
     const row = menu(div)!.querySelector("[data-update]")!;
     assert.equal(row.querySelector("[data-update-label]")!.textContent, "Available");
-    assert.equal(row.querySelector("[data-subject]")!.textContent, "Fix the Needs you count");
+    const subject = row.querySelector("[data-subject]")!;
+    assert.equal(subject.textContent, "Fix the Needs you count");
+    assert.ok(subject.classList.contains("line-clamp-2") && !subject.classList.contains("truncate"), "two lines: a phone has no hover title");
     assert.equal(row.querySelector("[data-branch]")!.textContent, "develop");
+    // It installs on the click only, not when the agents are idle.
+    assert.match(menu(div)!.textContent!, /This update waits for your click\.Settings$/);
+    assert.doesNotMatch(menu(div)!.textContent!, /Updates install when the agents are idle/);
     const button = [...row.querySelectorAll("button")].find((b) => b.textContent === "Update to abc1234")!;
     assert.ok(button, "Update to <sha>");
     assert.equal(button.title, `${sha}\nFix the Needs you count`);
@@ -269,6 +274,18 @@ test("below 768 px, where the pill hides, Help carries the update's dot and its 
     assert.ok([...row.querySelectorAll("button")].some((b) => b.textContent === "Update to abc1234"));
   } finally {
     done();
+    update = waiting;
+  }
+  // A build waiting for its restart: Help's menu offers Restart, with the same 44 px hit area as Update to.
+  update = { ...waiting, phase: "restart" };
+  const r = await render();
+  try {
+    await act(async () => r.div.querySelector<HTMLButtonElement>('button[aria-label^="Help"]')!.click());
+    const restart = [...r.div.querySelectorAll('[role=menu][aria-label="Help"] [data-update] button')].find((b) => b.textContent === "Restart")!;
+    assert.ok(restart, "Restart in Help's menu");
+    assert.ok(restart.classList.contains("hit-44"), "Restart: 44 px hit area");
+  } finally {
+    r.done();
     update = waiting;
   }
   // Up to date: no dot on Help.

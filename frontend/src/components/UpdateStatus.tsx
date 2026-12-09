@@ -72,13 +72,14 @@ export function UpdateRow({ s }: { s: Status }) {
           <span data-update-label className="min-w-0 whitespace-normal">{view.state}</span>
           {s.phase === "available" && <UpdateToButton s={s} bar />}
           {restarting && (
-            <ActionButton type="button" variant="link" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
+            <ActionButton type="button" variant="link" className="hit-44" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
               Restart
             </ActionButton>
           )}
         </span>
       )}
-      {s.phase === "available" && s.subject && <span data-subject className="col-start-2 truncate text-[11px] text-fg-2">{s.subject}</span>}
+      {/* Two lines, not one: it's what to read before the click, and a phone has no hover title. */}
+      {s.phase === "available" && s.subject && <span data-subject className="col-start-2 line-clamp-2 text-[11px] text-fg-2">{s.subject}</span>}
       {s.branch && <span data-branch className="col-start-2 truncate font-mono text-[11px] text-fg-2">{s.branch}</span>}
       <ErrorLine error={ask.error && `Couldn't restart: ${ask.error}`} className="col-span-2 text-[11px]" />
     </div>

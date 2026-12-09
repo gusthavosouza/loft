@@ -176,7 +176,8 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
             {update && view && (update.phase === "error" || update.phase === "blocked") ? (
               <span data-update-reason className="line-clamp-2 min-w-0 whitespace-normal text-fg-2">{view.title}</span>
             ) : (
-              <span>{view && "Updates install when the agents are idle."}</span>
+              // An available update installs only on the click, not when the agents are idle.
+              <span>{view && (update?.phase === "available" ? "This update waits for your click." : "Updates install when the agents are idle.")}</span>
             )}
             <Link to="/settings/general#top-bar" onClick={() => setOpen(false)} className="text-accent hover:underline">
               Settings
