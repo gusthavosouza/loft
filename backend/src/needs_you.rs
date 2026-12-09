@@ -1350,6 +1350,37 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
         });
     }
 
+    // start.sh's build failed and Loft runs the older build on disk (updater.rs): one item until a build that works starts.
+    if let Some(o) = crate::updater::older_build() {
+        let id = format!("older_build:{}:{}", o.running, o.head);
+        let mut actions = vec![];
+        if let Some(web) = crate::tailnet::web_url(state.cfg.port) {
+            actions.push(json!({ "kind": "open", "label": "Open Settings", "target": { "url": format!("{web}/settings#preferences") } }));
+        }
+        actions.push(dismiss(&id));
+        let title = "Loft is running an older build: the last build failed";
+        let reason = format!("It runs {}; the checkout is at {}.", o.running, o.head);
+        items.push(Item {
+            kind: "older_build",
+            urgency: 1,
+            agent: None,
+            task_id: None,
+            title: text(title, MAX_TITLE),
+            reason: text(&reason, MAX_REASON),
+            text: text(&format!("{}\n\n{}", o.error, o.fix), MAX_TEXT),
+            created_at: o.since.clone(),
+            links: vec![json!({ "label": "Settings → Preferences", "path": "/settings#preferences" })],
+            actions,
+            push: (title.to_string(), reason),
+            project: None,
+            pr: None,
+            loftflow: None,
+            command: None,
+            tool: None,
+            id,
+        });
+    }
+
     let dismissed: HashSet<String> = state.db.dismissed_needs_you().map_err(e)?.into_iter().collect();
     items.retain(|i| !dismissed.contains(&i.id));
     // Most urgent first; within the same urgency, the newest first.

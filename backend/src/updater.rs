@@ -938,6 +938,92 @@ fn restarts_by_exit(windows: bool, var: Option<&std::ffi::OsStr>) -> bool {
     windows || var.is_some_and(|v| v == "1")
 }
 
+/// The `LOFT_BUILD_FAILED` Loft started with: the file holding the output of a build that failed, when start.sh ran
+/// the build already on disk instead (scripts/run-backend.sh).
+static BUILD_FAILED: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// Reads `LOFT_BUILD_FAILED` and takes it out of Loft's environment, so a Loft an agent starts from its clone doesn't
+/// say its own build failed. Called first thing in `main`, while Loft has one thread.
+pub fn take_build_failed() {
+    let _ = BUILD_FAILED.set(std::env::var_os("LOFT_BUILD_FAILED"));
+    // SAFETY: no other thread runs yet to read the environment meanwhile.
+    unsafe { std::env::remove_var("LOFT_BUILD_FAILED") };
+}
+
+/// Loft runs an older build than its checkout because the last build failed: start.sh ran the build on disk. Settings
+/// (`/api/info`) and Needs you say so, until a build that works starts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OlderBuild {
+    /// Short shas of the running build and of the checkout's HEAD.
+    pub running: String,
+    pub head: String,
+    /// The build's first error lines.
+    pub error: String,
+    /// What to do about it.
+    pub fix: String,
+    /// When this Loft started on it (RFC 3339).
+    pub since: String,
+}
+
+static OLDER_BUILD: std::sync::OnceLock<OlderBuild> = std::sync::OnceLock::new();
+
+/// How many lines of the build's error Settings and Needs you show.
+const ERROR_LINES: usize = 10;
+
+/// The older build Loft runs, if it does.
+pub fn older_build() -> Option<&'static OlderBuild> {
+    OLDER_BUILD.get()
+}
+
+/// At start: whether the build failed and the one running is older than `root`'s HEAD, for [`older_build`].
+pub async fn find_older_build(root: PathBuf) {
+    let Some(Some(log)) = BUILD_FAILED.get() else { return };
+    let head = run(&root, "git", &["rev-parse", "HEAD"]).await.unwrap_or_default();
+    let output = tokio::fs::read(log).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    if let Some(older) = older_than_checkout(BUILT_FROM, head.trim(), &output) {
+        tracing::warn!("running build {} is older than the checkout's {}: the last build failed", older.running, older.head);
+        let _ = OLDER_BUILD.set(older);
+    }
+}
+
+/// A build that failed leaves an older build running when it was built from another commit than the checkout's HEAD:
+/// its first error lines from cargo's `output`, and the fix. None when they match (the failure changed nothing that
+/// runs) or either is unknown.
+fn older_than_checkout(built: &str, head: &str, output: &str) -> Option<OlderBuild> {
+    if built.is_empty() || head.is_empty() || built == head {
+        return None;
+    }
+    // Each line as the terminal last showed it: after the progress bar it overwrote, without colors.
+    let lines: Vec<String> = output.lines().map(|l| plain(l.rsplit('\r').next().unwrap_or(l)).trim_end().to_string()).filter(|l| !l.trim().is_empty()).collect();
+    let first = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(ERROR_LINES));
+    let error = crate::needs_you::redact(&lines[first..].iter().take(ERROR_LINES).cloned().collect::<Vec<_>>().join("\n"));
+    let fix = if output.contains("whisper-rs-sys") {
+        "Voice needs CMake and LLVM to build: run ./setup.sh to check, then start Loft again with ./start.sh."
+    } else {
+        "Fix what the error says, then start Loft again with ./start.sh."
+    };
+    Some(OlderBuild { running: short(built), head: short(head), error, fix: fix.into(), since: now_rfc3339() })
+}
+
+/// `s` without terminal escape sequences (cargo's colors and line clearing).
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.next() == Some('[') {
+            // A CSI sequence ends at its final byte, '@' to '~'.
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1206,7 +1292,7 @@ mod tests {
         let d = dir.display();
         let run = format!("echo \"$LOFT_RESTART_BY_EXIT $*\" >> '{d}/runs'\n{loft}");
         for (file, body) in [
-            ("cargo", format!("echo \"$*\" >> '{d}/built'\nexit {build}")),
+            ("cargo", format!("echo \"$*\" >> '{d}/built'\necho 'error: boom' >&2\nexit {build}")),
             ("release/loft", run.clone()),
             ("debug/loft", run),
             ("pnpm", format!("[ \"$1\" != --version ] || echo 10.0.0\n[ \"$*\" != 'run dev' ] || {{ echo $$ > '{d}/vite'; exec sleep 30; }}")),
@@ -1254,6 +1340,44 @@ mod tests {
         assert_eq!(run_backend(0, &[1]), (built.clone(), 1, "1 ".into(), Some(1)), "an error ends it instead of restarting");
         assert_eq!(run_backend(0, &[code, 101, 0, 0]), (built.clone(), 2, "1 ".into(), Some(101)));
         assert_eq!(run_backend(101, &[0]), (built, 1, "1 ".into(), Some(0)), "a build that fails runs the build on disk");
+    }
+
+    /// A release build that fails hands its output to the build on disk it runs instead, for Settings and Needs you;
+    /// one that works hands nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_that_fails_hands_its_output_to_the_build_on_disk() {
+        for (build, want) in [(101, "error: boom\n"), (0, "")] {
+            let dir = crate::testdir::TempDir::new("run-backend");
+            let handed = dir.join("handed");
+            // tee may write the log a moment after cargo ends.
+            let loft = format!("f=\"${{LOFT_BUILD_FAILED:-}}\"\n[ -n \"$f\" ] || exit 0\nfor i in 1 2 3 4 5 6 7 8 9 10; do [ -s \"$f\" ] && break; sleep 0.1; done\ncat \"$f\" > '{}'", handed.display());
+            let path = fakes(&dir, build, &loft);
+            let status = script(&dir, &path, "scripts/run-backend.sh", &["--release"]).status().unwrap();
+            assert_eq!((status.code(), read(handed.clone())), (Some(0), want.to_string()), "build exits {build}");
+        }
+    }
+
+    /// The build Loft runs is older than the checkout when it was built from another commit than HEAD: its first
+    /// error lines as the terminal showed them, and the fix.
+    #[test]
+    fn an_older_build_is_one_built_from_another_commit_than_head() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let output = "warning: unused import\n\x1b[1m\x1b[96m    Building\x1b[0m [==>   ] 1/2: loft\r\x1b[K\x1b[1m\x1b[91merror\x1b[0m: failed to run custom build command for `whisper-rs-sys v0.14.1`\n\nCaused by:\n  is `cmake` not installed?\n";
+        assert_eq!(super::older_than_checkout(&a, &a, output), None, "built from HEAD");
+        assert_eq!(super::older_than_checkout("", &a, output), None, "built outside a checkout");
+        assert_eq!(super::older_than_checkout(&a, "", output), None, "no HEAD");
+        let o = super::older_than_checkout(&a, &b, output).unwrap();
+        assert_eq!((o.running.as_str(), o.head.as_str()), ("aaaaaaa", "bbbbbbb"));
+        assert_eq!(o.error, "error: failed to run custom build command for `whisper-rs-sys v0.14.1`\nCaused by:\n  is `cmake` not installed?");
+        assert!(o.fix.contains("run ./setup.sh"), "{}", o.fix);
+        let other = super::older_than_checkout(&a, &b, "error[E0308]: mismatched types\n --> src/main.rs:1:25\n").unwrap();
+        assert_eq!(other.error, "error[E0308]: mismatched types\n --> src/main.rs:1:25");
+        assert!(!other.fix.contains("setup.sh"), "{}", other.fix);
+        // No line starts with "error": the output's last lines.
+        let lines = (1..=20).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let last = super::older_than_checkout(&a, &b, &lines).unwrap().error;
+        assert_eq!((last.lines().next(), last.lines().count()), (Some("line 11"), 10));
     }
 
     /// A release build that fails with no build on disk, and dev.sh's debug build that fails, end the script.

@@ -12,11 +12,12 @@ for (const k of ["HTMLElement", "Node", "Event", "KeyboardEvent"]) Object.assign
 
 let vite: ViteDevServer;
 let UpdateFromView: (p: object) => ReactNode;
+let OlderBuildNotice: (p: object) => ReactNode;
 let createRoot: typeof import("react-dom/client").createRoot;
 before(async () => {
   ({ createRoot } = await import("react-dom/client"));
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
-  ({ UpdateFromView } = await vite.ssrLoadModule("/src/pages/UpdateFrom.tsx"));
+  ({ UpdateFromView, OlderBuildNotice } = await vite.ssrLoadModule("/src/pages/UpdateFrom.tsx"));
 });
 const mounted: (() => void)[] = [];
 afterEach(() => mounted.splice(0).forEach((u) => u()));
@@ -131,4 +132,17 @@ test("an empty Update from on a branch that asks says Loft stays there, naming o
   assert.equal(stays(), null, "not on the default branch");
   render({ value: "", saved: "", status: status("develop") });
   assert.equal(stays(), null, "not when an older server doesn't say");
+});
+
+test("the older-build notice says why, which builds, the first error lines and the fix", () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  mounted.push(() => act(() => root.unmount()));
+  const error = "error: failed to run custom build command for `whisper-rs-sys v0.14.1`\nCaused by:\n  is `cmake` not installed?";
+  const fix = "Voice needs CMake and LLVM to build: run ./setup.sh to check, then start Loft again with ./start.sh.";
+  act(() => root.render(h(OlderBuildNotice, { build: { running: "abc1234", head: "def5678", error, fix, since: "2026-12-09T08:00:00Z" } })));
+  const notice = alert() as HTMLElement;
+  assert.match(notice.textContent ?? "", /^Loft is running an older build: the last build failed/);
+  assert.match(notice.textContent ?? "", /It runs abc1234; the checkout is at def5678\./);
+  assert.equal(notice.querySelector("[data-error]")?.textContent, error);
+  assert.ok(notice.textContent?.endsWith(fix));
 });

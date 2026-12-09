@@ -85,6 +85,8 @@ pub async fn info(State(state): State<AppState>) -> Json<Value> {
         // `macos`, `linux` or `windows`.
         "platform": std::env::consts::OS,
         "features": features(std::env::consts::OS),
+        // Set when start.sh's build failed and Loft runs the older build on disk: Settings says so.
+        "older_build": crate::updater::older_build(),
     }))
 }
 

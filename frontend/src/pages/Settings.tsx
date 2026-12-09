@@ -22,14 +22,14 @@ import { Meter } from "../components/Meter";
 import { ClaudeLoginSection } from "./ClaudeLogin";
 import { HerdrSetup } from "./HerdrSetup";
 import { LeadDeliveryOption } from "./LeadDeliveryOption";
-import { UpdateFrom } from "./UpdateFrom";
+import { OlderBuildNotice, UpdateFrom } from "./UpdateFrom";
 import { BUILD_OUTPUT_DAYS, IDLE_CLONE_DAYS, NOTES_WARN_MB, buildOutputDaysError, cx, idleCloneDaysError, notesWarnMbError } from "../lib/format";
 import { DiskSettings } from "./DiskSettings";
 import { fmtClock, fmtDateTime, relTime } from "../lib/time";
 import { comboFromEvent, fixedShortcuts, formatCombo, isReserved, loadCombos, normalizeCombo, REBINDABLE, recording, saveCombo, SHORTCUTS_CHANGED, type Rebindable } from "../lib/shortcuts";
 import { Keys } from "../components/Shortcuts";
 import { usePoll } from "../hooks/usePoll";
-import { useMachine, useOffered } from "../hooks/useOffered";
+import { useInfo, useMachine, useOffered } from "../hooks/useOffered";
 import { useWhisper } from "../hooks/voice";
 import { sectionTitle } from "../lib/voiceSetup";
 import { useOrg, type RiskLimit } from "../lib/org";
@@ -453,6 +453,7 @@ function useCardInView(ready: boolean, ids: string[]) {
 export default function SettingsPage() {
   const offers = useOffered();
   const mac = useMachine();
+  const olderBuild = useInfo()?.older_build;
   const sections = settingsSections(offers, useOrg().on);
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
@@ -626,6 +627,7 @@ export default function SettingsPage() {
         <SettingsCard id="preferences" title="Preferences">
           <div className="divide-y divide-line border-t border-line">
             <div className="space-y-3 py-3">
+              {olderBuild && <OlderBuildNotice build={olderBuild} />}
               <Toggle
                 on={draft.auto_update}
                 // Off hides Update from, so a branch typed there goes back to the saved one: none is saved unseen.

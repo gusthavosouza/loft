@@ -26,7 +26,14 @@ trap 'stop 129' HUP
 trap 'stop 130' INT
 trap 'stop 143' TERM
 
-cargo build "$@" $(voice_args) &
+# cargo's output also goes to a file: a release build that fails hands it to Loft (below), which shows its errors.
+# On a terminal cargo still colors it and shows its progress bar, as it does writing to the terminal itself (Loft
+# takes those out); "always" progress needs a width.
+log=$(mktemp "${TMPDIR:-/tmp}/loft-build.XXXXXX")
+color=auto progress=auto width=80
+if [ -t 2 ]; then color=always progress=always width=$(tput cols 2>/dev/null || echo 80); fi
+CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-$color}" CARGO_TERM_PROGRESS_WHEN="${CARGO_TERM_PROGRESS_WHEN:-$progress}" \
+  CARGO_TERM_PROGRESS_WIDTH="${CARGO_TERM_PROGRESS_WIDTH:-$width}" cargo build "$@" $(voice_args) 2> >(tee "$log" >&2) &
 wait "$!"
 code=$?
 profile=debug
@@ -37,8 +44,12 @@ bin="${CARGO_TARGET_DIR:-target}/$profile/loft"
 # machine can't build (voice on Linux and Windows needs CMake and LLVM), and Loft stays up as the update left it.
 # dev.sh's debug build that fails ends it.
 if [ "$code" -ne 0 ]; then
-  [ "$profile" = release ] && [ -f "$bin" ] || exit "$code"
+  [ "$profile" = release ] && [ -f "$bin" ] || { rm -f "$log"; exit "$code"; }
   echo "loft: the build failed (see above), so this runs the build already on disk. If the error names whisper-rs-sys, voice needs CMake and LLVM: run ./setup.sh to check." >&2
+  # Loft says so in Settings and Needs you while the build it runs is older than the checkout (updater.rs).
+  export LOFT_BUILD_FAILED="$log"
+else
+  rm -f "$log"
 fi
 
 while :; do

@@ -100,6 +100,7 @@ fn main() -> anyhow::Result<()> {
     }
     // Before any thread starts: read once, and kept from everything Loft runs (see updater::take_restart_by_exit).
     updater::take_restart_by_exit();
+    updater::take_build_failed();
     serve()
 }
 
@@ -365,6 +366,7 @@ async fn serve() -> anyhow::Result<()> {
     });
     tokio::spawn(agents::backfill_context(state.clone()));
     tokio::spawn(updater::clear_set_aside());
+    tokio::spawn(updater::find_older_build(root.clone()));
     // Hosted machines get new versions from the control plane, never by pulling and building on the machine.
     if !hosted::on() {
         tokio::spawn(updater::updater(state.clone(), root.clone()));

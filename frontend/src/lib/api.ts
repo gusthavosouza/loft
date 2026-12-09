@@ -909,7 +909,10 @@ export type SystemReading = {
 
 /** A folder suggested for the Projects folder: `label` is `path` with `~` for home; `repos` counts the git repos in it. */
 export type FolderSuggestion = { path: string; label: string; repos: number };
-export type Info = { projects_dir: string; storage_dir: string; github_token: boolean; version: string; platform: string; features: string[] };
+export type Info = { projects_dir: string; storage_dir: string; github_token: boolean; version: string; platform: string; features: string[]; older_build?: OlderBuild | null };
+/** start.sh's build failed and Loft runs the older build on disk (updater.rs): the short shas of the running build and
+ *  of the checkout's HEAD, the build's first error lines, and the fix. */
+export type OlderBuild = { running: string; head: string; error: string; fix: string; since: string };
 
 /** One of a project's settings: its choices, Loft's default, its value and, once changed, when and by which agent (none: the user).
  *  A `branch` setting takes one of the repo's branches (`projectBranches`) instead of `choices`; empty is the repo's default branch.
