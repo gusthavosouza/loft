@@ -187,8 +187,8 @@ function NeedsYouCounts({ total, fresh }: { total: number; fresh: number }) {
 
 /** The empty list: nothing waits, what the agents are doing instead, and a way to watch them. */
 export function NothingNeedsYou() {
-  const agents = useAgents().items;
-  const { work } = useLiveWork(agents);
+  const { items: agents, failed } = useAgents();
+  const { work, err } = useLiveWork(agents);
   return (
     <div className="panel flex flex-col items-center gap-2 px-5 py-12 text-center">
       <Inbox className="size-6 text-fg-3" />
@@ -196,7 +196,8 @@ export function NothingNeedsYou() {
       <p className="text-[12px] text-fg-3">Questions, permissions, stalled Deliveries and anything else waiting on you show up here.</p>
       {agents && work ? (
         <p className="mt-2 font-mono text-[11px] text-fg-3">{runningLine(agents.filter((a) => a.running).length, work.deliveries.filter((d) => ["running", "final_review", "final_fixes"].includes(d.state)).length)}</p>
-      ) : (
+      ) : failed || err ? null : (
+        // A failed read draws no line: it would load for ever.
         <span className="skeleton mt-2 h-3 w-48 rounded-md" aria-label="Loading what's running" />
       )}
       <Link to="/live" className="inline-flex items-center gap-1.5 text-[12.5px] text-accent hover:underline">

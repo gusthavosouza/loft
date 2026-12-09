@@ -11,8 +11,11 @@ for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "CustomEvent", "l
 Object.assign(globalThis, { EventSource: class { onopen: (() => void) | null = null; constructor() { setTimeout(() => this.onopen?.(), 0); } addEventListener() {} removeEventListener() {} close() {} } });
 
 const agent = (id: string, running: boolean) => ({ id, name: id, project: "loft", group: "loft", role: "dev", avatar: { svg: "<svg/>" }, status: running ? "running" : "idle", status_text: "", running, interval_minutes: 0 });
+// When set, GET /api/deliveries/live answers 500.
+let liveFails = false;
 globalThis.fetch = (async (url: string) => {
   if (url.includes("/api/agents")) return new Response(JSON.stringify([agent("A", true), agent("B", true), agent("C", false)]));
+  if (url.includes("/api/deliveries/live") && liveFails) return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
   if (url.includes("/api/deliveries/live")) return new Response(JSON.stringify({ deliveries: [{ state: "running", steps: [] }, { state: "paused", steps: [] }], outside: [], idle: [] }));
   if (url.includes("/api/needs-you/seen")) return new Response("{}");
   if (url.includes("/api/needs-you")) return new Response(JSON.stringify({ version: 1, count: 0, urgent: 0, new: 0, new_urgent: 0, generated_at: "", items: [] }));
@@ -105,6 +108,20 @@ test("Needs you has no Close, and its empty state says what runs and links to Li
     const link = [...div.querySelectorAll("a")].find((a) => a.textContent!.includes("See what they are doing"))!;
     assert.equal(link.getAttribute("href"), "/live");
   } finally {
+    done();
+  }
+});
+
+test("Needs you's empty state draws no line, and no skeleton for ever, when what's running can't be read", async () => {
+  liveFails = true;
+  const { default: NeedsYouPage } = await mod("/src/pages/NeedsYou.tsx");
+  const { div, done } = await render(h(NeedsYouPage));
+  try {
+    assert.ok(div.textContent!.includes("Nothing needs you."));
+    assert.ok(!div.textContent!.includes("working ·"), "no running line");
+    assert.ok(!div.querySelector('[aria-label="Loading what\'s running"]'), "no skeleton");
+  } finally {
+    liveFails = false;
     done();
   }
 });
