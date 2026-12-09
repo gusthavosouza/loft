@@ -297,6 +297,7 @@ private struct DeliveryCard: View {
                 if let line = d?.line {
                     Text(line.text).fontWeight(.medium).foregroundStyle(color(line.tone)).accessibilityIdentifier("deliveryState")
                 }
+                if let line = d?.designWaitLine { Text(line).foregroundStyle(.secondary).padding(.top, 4).accessibilityIdentifier("deliveryDesignWait") }
             }
             ForEach(d?.skippedTickets ?? [], id: \.number) { x in
                 Text("Skipped #\(x.number) \(x.title): it \(x.skipped), so it's being built elsewhere. It counts as done when it closes.")

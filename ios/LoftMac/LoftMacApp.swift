@@ -534,6 +534,14 @@ func renderWindow(store: LoftStore, nav: MacNav, focus: FocusController, to fold
             try? await Task.sleep(for: .seconds(2))
             png("\(section)")
         }
+        // A spec's page whose UI ticket waits for the design (#1126, `-fixture-specs -fixture-design-wait`).
+        if args.contains("-fixture-design-wait") {
+            nav.section = .issues
+            nav.issuePath = ["t1"]
+            try? await Task.sleep(for: .seconds(2))
+            png("issue-design-wait")
+            nav.issuePath = []
+        }
         // Saved (spec #675): an item's page, its edit form and the Save form for a chat message.
         nav.section = .saved
         nav.savedPath = [1]

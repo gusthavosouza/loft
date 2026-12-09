@@ -170,6 +170,11 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
         taskList[0].github = .init(repo: "octo/loft", number: 42, url: "https://github.com/octo/loft/issues/42", state: "open", subTotal: 4, subDone: 1)
         taskList[1].labels = ["ready-for-agent"]
         taskList[1].github = .init(repo: "octo/loft", number: 43, url: "https://github.com/octo/loft/issues/43", state: "closed")
+        // `-fixture-design-wait`: t2 is an open standalone ticket whose Delivery hasn't started and waits for the design (#1126).
+        if args.contains("-fixture-design-wait") {
+            taskList[1].github?.state = "open"
+            taskList[1].parentId = nil
+        }
         // `-fixture-specs`: a spec in each stage of the Specs view (t1 is the one in Delivery), one only in Loft, one dropped.
         if ProcessInfo.processInfo.arguments.contains("-fixture-specs") {
             func spec(_ id: String, _ title: String, _ status: String, _ number: Int?, project: String = "loft", minutes: Double) -> HBTask {
@@ -1437,13 +1442,19 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
     public func issueDelivery(taskId: String) async throws -> IssueDelivery? {
         try check()
         return locked {
-            guard let g = taskList.first(where: { $0.id == taskId })?.github,
-                  let d = deliveryList.first(where: { !$0.local && $0.repo == g.repo && $0.spec == g.number }) else { return nil }
+            guard let t = taskList.first(where: { $0.id == taskId }), let g = t.github else { return nil }
+            let designWait = ProcessInfo.processInfo.arguments.contains("-fixture-design-wait")
+            guard let d = deliveryList.first(where: { !$0.local && $0.repo == g.repo && $0.spec == g.number }) else {
+                guard designWait, t.isStandaloneTicket else { return nil }
+                return IssueDelivery(state: "planned", started: false, agentId: nil, agentName: nil, pr: nil, designWait: .init(tickets: ["#\(g.number)"]))
+            }
             return IssueDelivery(state: d.state, stateLine: d.stateLine, canPause: d.state == "running", started: d.state != "planned", agentId: nil,
                                  agentName: d.agentName, pr: d.pr, checksUrl: d.checksUrl, ciSince: d.ciSince, spec: true, current: d.current.map { .init(number: $0.number, title: $0.title) },
                                  tickets: d.tickets.map { .init(number: $0.number, title: $0.title, state: $0.state, skipped: "", agentName: $0.agentName, waitingOn: $0.waitingOn,
                                                                 waitingForCi: $0.waitingForCi, ciSince: $0.ciSince) },
-                                 waitingForLead: d.waitingForLead, waitingOnYou: d.waitingOnYou, waitsOn: d.waitsOn)
+                                 // `-fixture-design-wait`: #44 iOS screen waits for Iris's design (#1126), not for the Lead.
+                                 waitingForLead: designWait ? nil : d.waitingForLead, waitingOnYou: d.waitingOnYou, waitsOn: d.waitsOn,
+                                 designWait: designWait ? .init(tickets: ["#44"], designer: .init(agentId: "designer", agentName: "Iris")) : nil)
         }
     }
     /// Start delivery on an open spec without a started Delivery (none, or a planned one): it starts on the Backend Agent

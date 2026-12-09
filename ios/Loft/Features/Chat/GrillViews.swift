@@ -772,9 +772,7 @@ private struct EndCardSpecView: View {
             if let teamNote { EndCardTeamNote(text: teamNote) }
             if let d = spec.delivery {
                 if let s = d.started {
-                    Label(s.ticket == 0 ? "Delivery started · \(s.agentName) hands out the tickets"
-                          : "Delivery started · \(d.local == true ? "“\(s.title ?? "")”" : "#\(s.ticket)") with \(s.agentName)",
-                          systemImage: "play.circle")
+                    Label(s.label(local: d.local == true), systemImage: "play.circle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("endCardStarted")

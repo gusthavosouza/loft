@@ -9,6 +9,7 @@ import { ActionButton } from "./ActionButton";
 import { CopyButton } from "./CopyButton";
 import { Bars, record, type Recorder } from "./Talk";
 import { cx, fmtBytes } from "../lib/format";
+import { newId } from "../lib/id";
 import { errorText, useAction } from "../lib/useAction";
 import { micBlocked, openTalk, talkSession, type TalkSession } from "../lib/talk";
 import { announced, buildReason, failedText, failedTitle, installStep, isCommand, restartLine, isSlow, logTail, MODEL_NAME, missingTools, modelSize, OPEN_VOICE_SETUP, restartWaits, stillMissing, timeLeft, VOICE_CHANGED } from "../lib/voiceSetup";
@@ -364,7 +365,7 @@ export function Try({ close, agent }: { close: () => void; agent: string | null 
     const blocked = micBlocked(window.isSecureContext, !!navigator.mediaDevices?.getUserMedia);
     if (blocked) return setS({ kind: "blocked", message: blocked });
     const r: { session: TalkSession; mic: Recorder | null; timer: number } = { session: null!, mic: null, timer: 0 };
-    r.session = talkSession(crypto.randomUUID(), api.transcribe, () => r.mic?.take() ?? new Uint8Array(), setHeard, (e) => {
+    r.session = talkSession(newId(), api.transcribe, () => r.mic?.take() ?? new Uint8Array(), setHeard, (e) => {
       stop();
       setS({ kind: "failed", message: e.message });
     });

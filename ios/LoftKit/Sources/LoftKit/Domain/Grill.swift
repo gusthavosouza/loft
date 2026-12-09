@@ -164,6 +164,16 @@ public struct EndCard: Codable, Hashable {
             public var agentId: String
             public var agentName: String
             public var at: String
+            /// Started with only UI tickets waiting for the design (`ticket` is then 0); nil otherwise, or from an older backend.
+            public var design: [String]? = nil
+
+            /// The card's started line, like the web's EndCard: who waits for the design, the Lead handing out the
+            /// tickets, or the first ticket and its agent.
+            public func label(local: Bool) -> String {
+                if let design, !design.isEmpty { return "Delivery started · \(IssueDelivery.DesignWait.waiting(design, started: true))" }
+                if ticket == 0 { return "Delivery started · \(agentName) hands out the tickets" }
+                return "Delivery started · \(local ? "“\(title ?? "")”" : "#\(ticket)") with \(agentName)"
+            }
         }
         public var repo: String
         public var spec: Int

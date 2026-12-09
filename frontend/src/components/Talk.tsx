@@ -9,6 +9,7 @@ import { DRAFT_SET, loadDraft, saveDraft } from "../lib/draft";
 import { cx } from "../lib/format";
 import { loadLastAgent } from "../lib/lastAgent";
 import { errorText } from "../lib/useAction";
+import { newId } from "../lib/id";
 import { openVoiceSetup, needsSetup } from "../lib/voiceSetup";
 import { appendDraft, chipLabel, chips, listeningLabel, micBlocked, next, OPEN_TALK, pcm16k, sections, START, starter, talkSession, type TalkSession } from "../lib/talk";
 
@@ -118,7 +119,7 @@ function TalkDialog({ wanted, close }: { wanted: string | null; close: () => voi
     }
     const r: { session: TalkSession; mic: Recorder | null; timer: number } = { session: null!, mic: null, timer: 0 };
     r.session = talkSession(
-      crypto.randomUUID(),
+      newId(),
       api.transcribe,
       () => r.mic?.take() ?? new Uint8Array(),
       (text) => dispatch({ type: "heard", text }),
