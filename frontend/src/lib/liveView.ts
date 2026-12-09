@@ -1,6 +1,7 @@
 /** The Live view without React: which team it shows, its hub, and each agent's card (state, text, since, order, link). */
 import type { Agent, PermissionRequest } from "./api";
-import type { LiveStep, LiveWork } from "./liveWork.ts";
+import type { LiveStep, LiveWait, LiveWork } from "./liveWork.ts";
+import { ticketState } from "./specViews.ts";
 import { NEEDS_YOU_LABEL } from "./taskStatus.ts";
 import { groupByTeam, teamOf } from "./team.ts";
 
@@ -34,6 +35,13 @@ function workOf(s: Pick<LiveStep, "ticket" | "title" | "what" | "step">, since: 
   return { line: s.title ? `#${s.ticket} ${s.title}` : `#${s.ticket}`, step: s.step || null, since, waits };
 }
 
+/** What a submitted ticket waits on, in its LoftFlow step with the Delivery card's words ("QA + Security · waiting for
+ *  CI"); without a step (no LoftFlow checks, or an older server) just the wait. */
+function waitStep(w: LiveWait): string {
+  if (w.step) return ticketState({ state: "review", waiting_for_ci: w.on === "ci", step: w.step }).text;
+  return w.on === "ci" ? "Waiting for CI" : "Waiting for review";
+}
+
 /** Each agent's Delivery work, by agent id: a step its run is on before a ticket it waits on, the first of each. */
 export function deliveryWork(work: Pick<LiveWork, "deliveries"> | null): Map<string, DeliveryWork> {
   const m = new Map<string, DeliveryWork>();
@@ -42,7 +50,7 @@ export function deliveryWork(work: Pick<LiveWork, "deliveries"> | null): Map<str
   }
   for (const d of work?.deliveries ?? []) {
     for (const w of d.waiting ?? []) {
-      if (!m.has(w.agent_id)) m.set(w.agent_id, workOf({ ...w, what: null, step: w.on === "ci" ? "Waiting for CI" : "Waiting for review" }, w.since, true));
+      if (!m.has(w.agent_id)) m.set(w.agent_id, workOf({ ...w, what: null, step: waitStep(w) }, w.since, true));
     }
   }
   return m;

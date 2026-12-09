@@ -6,8 +6,9 @@ import type { IssueDelivery } from "./api";
  *  names the Dev it stalled on, since it stalled. */
 export type LiveStep = { agent_id: string; agent_name: string; ticket: number | null; title: string | null; what: string | null; step?: string | null; since: string | null };
 
-/** A submitted ticket's Dev, not running: it waits `on` the ticket's review, or its CI once its reviewers passed, since `since`. */
-export type LiveWait = { agent_id: string; agent_name: string; ticket: number; title: string; on: "review" | "ci"; since: string | null };
+/** A submitted ticket's Dev, not running: it waits `on` the ticket's review, or its CI once its reviewers passed, in its
+ *  LoftFlow `step` ("QA + Security"; null without checks, missing from older servers), since `since`. */
+export type LiveWait = { agent_id: string; agent_name: string; ticket: number; title: string; on: "review" | "ci"; step?: string | null; since: string | null };
 
 /** A Delivery under way: its card's fields, plus its title, its spec's Loft issue (null when Loft has none), its project, its
  *  steps and who waits on a review or CI (`waiting`, missing from older servers). */

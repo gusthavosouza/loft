@@ -5231,7 +5231,7 @@ fn step_what(step: &Step) -> Option<&'static str> {
 /// (`issue_id`, which Pause and Resume take), its `project`, and `steps`: each agent whose run is on one of its steps
 /// now, with the ticket (or what it does without one) and `since` when that run started. A Stalled one with no run on
 /// it names the Dev of each ticket it stalled on, since it stalled. `waiting`: the Dev of each submitted ticket, when
-/// it isn't running, with what it waits `on` ("review", or "ci" once its reviewers passed) since when. Ordered Stalled, then Waiting for CI and Paused,
+/// it isn't running, with what it waits `on` ("review", or "ci" once its reviewers passed), its LoftFlow `step` and since when. Ordered Stalled, then Waiting for CI and Paused,
 /// then the rest, oldest first in each. `outside`: the agents running with no Delivery step, with their status line;
 /// `idle`: the ids of the agents not running.
 pub async fn live_route(State(state): State<AppState>) -> ApiResult<Value> {
@@ -5283,7 +5283,7 @@ pub async fn live_route(State(state): State<AppState>) -> ApiResult<Value> {
                 .map(|(t, a)| {
                     let ci = waiting_for_ci(t);
                     let since = if ci { ci_since(t) } else { Some(t.submitted_at.as_str()).filter(|s| !s.is_empty()) };
-                    json!({ "agent_id": a.id, "agent_name": a.name, "ticket": t.number, "title": t.title, "on": if ci { "ci" } else { "review" }, "since": since })
+                    json!({ "agent_id": a.id, "agent_name": a.name, "ticket": t.number, "title": t.title, "on": if ci { "ci" } else { "review" }, "step": ticket_step(&state, d, t), "since": since })
                 })
                 .collect();
             v["repo"] = json!(d.repo);
@@ -6366,6 +6366,7 @@ mod tests {
             let mut t = ticket(n, "", "review");
             t.verdicts = [("qa".to_string(), "pass".to_string()), ("ci".to_string(), "pending".to_string())].into_iter().collect();
             t.ci_since = "2026-12-03T08:00:00+00:00".into();
+            t.checks = vec![vec!["qa".into(), "security".into()]];
             t
         };
         let running = make(1, "running", "2026-12-01T10:00:00+00:00", vec![ticket(2, "", "closed"), DeliveryTicket { agent: dev.id.clone(), ..ticket(3, "", "started") }, ticket(4, "", "open")]);
@@ -6415,9 +6416,10 @@ mod tests {
         assert_eq!((ds[0]["can_resume"].clone(), ds[0]["title"].clone(), ds[0]["issue_id"].clone()), (serde_json::json!(true), serde_json::json!("#20"), Value::Null));
         assert_eq!((ds[2]["steps"].clone(), ds[2]["can_resume"].clone()), (serde_json::json!([]), serde_json::json!(true)), "paused: nobody on it");
         assert_eq!(ds[3]["ci_since"], "2026-12-03T08:00:00+00:00");
-        // A submitted ticket's Dev waits on its review, or on its CI once its reviewers passed; not while it runs.
-        assert_eq!(ds[2]["waiting"], serde_json::json!([{ "agent_id": quiet_dev.id, "agent_name": "Dev 2", "ticket": 43, "title": "T43", "on": "review", "since": "2026-12-03T07:00:00+00:00" }]));
-        assert_eq!(ds[3]["waiting"], serde_json::json!([{ "agent_id": idle.id, "agent_name": "Idle", "ticket": 51, "title": "T51", "on": "ci", "since": "2026-12-03T08:00:00+00:00" }]));
+        // A submitted ticket's Dev waits on its review, or on its CI once its reviewers passed, in its step (none
+        // without LoftFlow checks); not while it runs.
+        assert_eq!(ds[2]["waiting"], serde_json::json!([{ "agent_id": quiet_dev.id, "agent_name": "Dev 2", "ticket": 43, "title": "T43", "on": "review", "step": null, "since": "2026-12-03T07:00:00+00:00" }]));
+        assert_eq!(ds[3]["waiting"], serde_json::json!([{ "agent_id": idle.id, "agent_name": "Idle", "ticket": 51, "title": "T51", "on": "ci", "step": "QA + Security", "since": "2026-12-03T08:00:00+00:00" }]));
         assert_eq!((ds[4]["waiting"].clone(), ds[5]["waiting"].clone()), (serde_json::json!([]), serde_json::json!([])), "its Dev runs: on a step, not waiting");
         // A standalone ticket's Delivery shows its one ticket, named after it.
         assert_eq!((ds[4]["title"].as_str(), ds[4]["tickets"].as_array().map(Vec::len)), (Some("T30"), Some(1)));
