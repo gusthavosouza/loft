@@ -99,6 +99,9 @@ test("every card of the old page is on exactly one of the six pages, in the list
   for (const p of pages) {
     const { div, unmount } = await render(`/settings/${p}`);
     seen[p] = cards(div);
+    // The page's title is its h2; each card's title is an h3 under it.
+    const heads = [...div.querySelectorAll("section[aria-labelledby=settings-page] section[id]")].map((c) => c.querySelector("h2, h3")?.tagName);
+    assert.ok(heads.length && heads.every((h) => h === "H3"), `${p}: ${heads}`);
     if (p === "general") {
       assert.deepEqual([...div.querySelectorAll("nav[aria-label=Settings] a")].map((a) => [a.textContent, a.getAttribute("href")]), [
         ["General", "/settings/general"], ["Updates & backups", "/settings/updates"], ["Accounts", "/settings/accounts"],

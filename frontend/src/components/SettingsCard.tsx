@@ -29,7 +29,7 @@ export function SettingsCard({ id, title, description, action, error, loading, c
     <section ref={card} id={id} className="panel scroll-mt-20 space-y-4 p-5">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-medium tracking-tight">{title}</h2>
+          <h3 className="text-[16px] font-medium tracking-[-0.01em]">{title}</h3>
           {description && <p className="mt-1 text-[12.5px] text-fg-3">{description}</p>}
         </div>
         {action}

@@ -92,7 +92,7 @@ export default function ProjectsPage() {
         {info && !info.github_token && ghErrors > 0 && (
           <Callout tone="warn" icon={<KeyRound />}>
             <span className="text-fg">GitHub data is limited.</span> {ghErrors} repo{ghErrors > 1 ? "s" : ""} couldn't be read,
-            probably because they're private. Add a GitHub token in <Link to="/settings" className="text-accent underline decoration-accent/30 underline-offset-2">Settings</Link> to see
+            probably because they're private. Add a GitHub token in <Link to="/settings/accounts#github" className="text-accent underline decoration-accent/30 underline-offset-2">Settings</Link> to see
             their pull requests and issues.
           </Callout>
         )}

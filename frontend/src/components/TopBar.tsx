@@ -179,7 +179,7 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
               // An available update installs only on the click, not when the agents are idle.
               <span>{view && (update?.phase === "available" ? "This update waits for your click." : "Updates install when the agents are idle.")}</span>
             )}
-            <Link to="/settings/general#top-bar" onClick={() => setOpen(false)} className="text-accent hover:underline">
+            <Link to="/settings/updates" onClick={() => setOpen(false)} className="text-accent hover:underline">
               Settings
             </Link>
           </div>

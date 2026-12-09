@@ -369,7 +369,7 @@ function ActionsMinutes({ project }: { project: string }) {
   }, [project]);
   const settingsLink = (
     <Link to="/settings/accounts#github" className="text-accent hover:underline">
-      Settings → GitHub API
+      Settings → Accounts
     </Link>
   );
   let body: React.ReactNode = null;
