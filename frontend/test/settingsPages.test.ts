@@ -94,6 +94,7 @@ test("every card of the old page is on exactly one of the six pages, in the list
   await act(async () => void (await reloadInfo()));
   api.org = async () => ({ on: true, me: "m", owner: true, members: [], auto_approve: "low", handoffs: [] });
   await act(async () => refreshOrg());
+  api.herdrStatus = async () => ({ installed: true, linked: false });
   const seen: Record<string, string[]> = {};
   const pages = ["general", "updates", "accounts", "mac", "devices", "shortcuts"];
   for (const p of pages) {
@@ -102,6 +103,12 @@ test("every card of the old page is on exactly one of the six pages, in the list
     // The page's title is its h2; each card's title is an h3 under it.
     const heads = [...div.querySelectorAll("section[aria-labelledby=settings-page] section[id]")].map((c) => c.querySelector("h2, h3")?.tagName);
     assert.ok(heads.length && heads.every((h) => h === "H3"), `${p}: ${heads}`);
+    if (p === "devices") {
+      // Herdr UI's two ways to set it up are parts of its card, a level under its title.
+      await act(async () => [...div.querySelectorAll("#herdr button")].find((b) => b.textContent === "Set up Herdr UI")!.click());
+      const herdr = [...div.querySelectorAll("#herdr :is(h2, h3, h4)")].map((h) => `${h.tagName} ${h.textContent}`);
+      assert.deepEqual(herdr, ["H3 Herdr UI", "H4 On this machine", "H4 On another machine"]);
+    }
     if (p === "general") {
       assert.deepEqual([...div.querySelectorAll("nav[aria-label=Settings] a")].map((a) => [a.textContent, a.getAttribute("href")]), [
         ["General", "/settings/general"], ["Updates & backups", "/settings/updates"], ["Accounts", "/settings/accounts"],
@@ -130,6 +137,7 @@ test("every card of the old page is on exactly one of the six pages, in the list
   features = [];
   await act(async () => void (await reloadInfo()));
   api.org = async () => ({ on: false });
+  api.herdrStatus = () => new Promise(() => {});
   await act(async () => refreshOrg());
 });
 
