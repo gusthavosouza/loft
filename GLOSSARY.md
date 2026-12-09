@@ -13,7 +13,7 @@ A label that keeps agents together, such as Dineout or Loft. It owns no projects
 _Avoid_: Workspace, organisation
 
 **Team**:
-The agents of one group. A team has at most one Lead.
+The agents of one group. A team has at most one Lead. A Delivery's team is the group's: its Lead hands out the tickets of any project the group's agents work in, any of its Devs can build them, and its reviewers review them. The Lead and the Devs are never taken from another group. A reviewer role (QA, Security, Code reviewer, Designer) the group lacks comes from the project: its agents in that role with no group first, else those of one other group, with a line in the spec's thread naming them and their group; when nobody in the project has the role, it's skipped, with a line in the spec's thread. Any other reviewer of another group can't give a verdict. Agents with no group keep the old rule: the team of a project is the agents that have it. On a group's Delivery they fill in only a role the group lacks. A Delivery's group is its planner's; one nobody planned (a spec from another Loft or GitHub, a ticket the user wrote) gets the only group whose agents work in its project or, when more than one does, the group the user picks at Start delivery.
 _Avoid_: Squad, crew
 
 **Project**:
@@ -25,7 +25,7 @@ The page at Loft's root, the first one the user sees. Its Overview shows, in ord
 _Avoid_: Dashboard, Repos page
 
 **Live view**:
-A web page that shows one team at a glance: the team's Lead in the middle (the team's name when it has none) and a card for each of its agents, with what the agent is doing and its state (Working, Needs you, Waiting or Idle). A line joins each working agent to the team and turns to the attention colour when that agent needs the user. Opens from the Live view link on the Agents page. Web only; hosted lofts have it too.
+A web page that shows every team on one board, a frame per team: the team's Lead as its sticker (none when it has no Lead) and a card for each of its agents, with what the agent is doing and its state (Working, Needs you, Waiting or Idle). A line joins the Lead to each working agent and turns to the attention colour when that agent needs the user. The board moves and zooms like a canvas, opens fitted to every team, and agents with no team sit in a last "No team" frame. Opens from the Live view link on the Agents page. Web only; hosted lofts have it too.
 _Avoid_: Dashboard, live map, monitor
 
 **Project page**:
@@ -49,7 +49,7 @@ The starting point for a new agent: a role with ready-made instructions, schedul
 _Avoid_: Preset, start from, blueprint
 
 **Delivery**:
-Loft running a spec's tickets, or one standalone ticket, from published to merged: it starts each unblocked ticket on the Dev, hands its commits to the reviewers while it follows their CI on GitHub and the Dev starts the next unblocked ticket (with at most one of its tickets in review; a fix waits for the ticket being built and comes before any new one), closes it when they pass and the CI is green, and tells the user when a ticket needs them or the spec PR is ready and its CI green: Loft keeps following the CI after it marks the PR ready, and a red one sends the Dev a final round, like the final Code Review's. No agent coordinates it.
+Loft running a spec's tickets, or one standalone ticket, from published to merged: it starts each unblocked ticket on the Dev, hands its commits to the reviewers while it follows their CI on GitHub and the Dev starts the next unblocked ticket (with at most one of its tickets in review; a fix waits for the ticket being built and comes before any new one), closes it when they pass and the CI is green, and tells the user when a ticket needs them or the spec PR is ready and its CI green: Loft keeps following the CI after it marks the PR ready, and a red one sends the Dev a final round, like the final Code Review's. When the spec PR merges, into any base branch, Loft closes the spec and any ticket still open in its repo (one in another repo keeps its Owner) and ends the Delivery, even one never started. No agent coordinates it.
 _Avoid_: Build, run, pipeline
 
 **LoftFlow**:
@@ -89,7 +89,7 @@ GitHub refused to start a Delivery's CI jobs because the account's payments fail
 _Avoid_: CI failure, quota error
 
 **Paused**:
-A Delivery the user paused: Loft stopped the run in flight and sends no more wakes until the user resumes it, or until its PR is merged or closed (Loft then ends it, settled, without waking anyone). Unlike a stalled one, it sends no push and adds nothing to Needs you.
+A Delivery the user paused, or that Loft paused because its spec got another **Owner** (their Loft delivers it now) or was left with none (open to the team): Loft stopped the run in flight and sends no more wakes until the user resumes it, or until its PR is merged or closed (Loft then ends it, settled, without waking anyone). A paused one whose spec gets another Owner frees its tickets the same way. One paused for another Owner can't be resumed until the spec is the user's again; Resume then labels its tickets `in-progress` again. One paused because the spec was opened to the team resumes at once: Resume (or Start delivery) makes the user its Owner again, as starting any spec with no Owner does. Unlike a stalled one, it sends no push and adds nothing to Needs you.
 _Avoid_: Stopped, cancelled, on hold
 
 **Resume**:
@@ -255,7 +255,7 @@ The one pull request from a spec branch to the base branch, opened as a draft wi
 _Avoid_: Feature PR, epic PR
 
 **Owner**:
-The GitHub user an issue is assigned to, shown with their GitHub profile picture. Always a person, never an agent: agents act on GitHub as the user who runs Loft.
+The GitHub user an issue is assigned to, shown with their GitHub profile picture. Always a person, never an agent: agents act on GitHub as the user who runs Loft. A spec's Owner is the person whose Loft delivers it: handing a spec to someone else on the team is changing its Owner. A spec with no Owner is open: whoever starts its Delivery becomes its Owner. In another Loft, Take over makes that Loft's user the Owner (ADR 0008).
 _Avoid_: Assignee (GitHub's field name; the concept is ownership), claimer
 
 ## Autonomy

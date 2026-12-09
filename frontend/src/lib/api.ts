@@ -87,6 +87,8 @@ export type Agent = {
   unread_reply?: boolean;
   /** Agent messages in its chat (their ids) waiting for its current run to end. */
   queued_messages?: number[];
+  /** Of `queued_messages`, the ones held for Loft's restart into an update: no run takes them before it (older servers omit it). */
+  held_messages?: number[];
 };
 
 export type ProbeRun = { fingerprint: string; output: string; exit_code: number | null; checked_at: string; changed_at: string | null; error?: string | null };
@@ -143,7 +145,8 @@ export type TaskStatus = "inbox" | "ready" | "in_progress" | "blocked" | "waitin
 /** A Delivery as an issue page shows it. A spec's also lists its tickets: "elsewhere" ones are being built
  *  outside it (`skipped` says why), so it never hands them out. */
 /** An open ticket outside a spec that one of its tickets waits on (`owner/repo#n`), and the Delivery that owns it (null when it has none). */
-export type WaitsOn = { blocker: string; delivery: { repo: string; spec: number; started: boolean; issue_id: string | null } | null };
+/** `project` is the other spec's; `groups`, when its Start asks which group delivers it (as on its own read). */
+export type WaitsOn = { blocker: string; delivery: { repo: string; spec: number; project?: string; started: boolean; issue_id: string | null; groups?: string[] } | null };
 
 export type IssueDelivery = {
   /** "planned", "running", "final_review", "final_fixes", "needs_human", "stalled", "paused", "ready", "settled" or "merged". */
@@ -203,7 +206,24 @@ export type IssueDelivery = {
   no_ci?: string[];
   /** On a private repo: what the workflow check found, until the Delivery is done; null when there's nothing to warn about. An older server doesn't send it. */
   workflows?: WorkflowCheck | null;
+  /** An open spec on GitHub: its Owner, whose Loft delivers it (ADR 0008); null when it has none (open to the team). Only a spec's, and only once Loft knows its user. An older server doesn't send it. */
+  owner?: string | null;
+  /** The Owner is Loft's user: this Loft delivers it. Sent with `owner`. */
+  owner_is_you?: boolean;
+  /** A spec someone else owns: its tickets as GitHub has them now (`in_progress`: labelled `in-progress`, built in the Owner's Loft). */
+  github_tickets?: GithubTicket[];
+  /** A spec someone else owns whose tickets GitHub didn't give: why. */
+  github_error?: string;
+  /** A spec someone else owns whose UI grill (its `## UI` section) left its spec mockups in another Loft: Take over's confirmation warns. */
+  mockups_elsewhere?: boolean;
+  /** Not started, nobody planned it, and agents of more than one group work in its project: the groups Start delivery
+   *  asks the user to pick from. An older server doesn't send it. */
+  groups?: string[];
 };
+
+/** A spec's ticket as GitHub has it, on someone else's spec. `repo`: set when it isn't in the spec's repo (Take over
+ *  leaves its Owner as it is). */
+export type GithubTicket = { number: number; title: string; state: "closed" | "in_progress" | "open"; repo?: string };
 
 /** The workflow check of a private repo: each workflow's way of spending more Actions minutes than it needs to on the
  *  draft spec PR ("push_and_pull_request", "no_cancel_in_progress", "heavy_in_draft"), with the minutes each ticket will
@@ -683,6 +703,8 @@ export type UpdateStatus = {
   /** For "updating": the step it is on ("Pulling develop", "Building backend") and since when (older servers omit them). */
   step?: string | null;
   step_since?: string | null;
+  /** New runs held while the built update waits for the running ones to end; they start after the restart (older servers omit it). */
+  held_runs?: number;
 };
 
 export type Settings = {
@@ -937,7 +959,10 @@ type ProjectSettingBase = {
   changed: { at: string; agent: { id: string; name: string } | null } | null;
 };
 /** One role that can review each ticket: the project's agent in it (none when the team has none) and whether it does. */
-export type ReviewerRow = { role: string; label: string; note: string; agent: { id: string; name: string; avatar: Avatar } | null; on: boolean };
+export type ReviewerAgent = { id: string; name: string; avatar: Avatar };
+/** A reviewer role in Project settings: the agent a Delivery of the project wakes in it, or, when that depends on the
+ *  group delivering (the project is in more than one group), `groups` with each group's agent and no `agent`. */
+export type ReviewerRow = { role: string; label: string; note: string; agent: ReviewerAgent | null; groups: { group: string; agent: ReviewerAgent | null }[] | null; on: boolean };
 export type ProjectSetting =
   | (ProjectSettingBase & { kind: "choice" | "branch" | "merge_method"; default: string; value: string })
   | (ProjectSettingBase & { kind: "reviewers"; default: string[]; value: string[]; reviewers: ReviewerRow[] })
@@ -1192,10 +1217,13 @@ export const api = {
   /** The Home's Live work: the Deliveries under way in every project, the agents running outside one, the idle ones. */
   liveWork: () => req<import("./liveWork").LiveWork>("GET", "/deliveries/live"),
   issueDelivery: (id: string) => req<IssueDelivery | null>("GET", `/issues/${id}/delivery`),
-  /** "Start delivery" on a standalone ticket or a spec: its branch, its draft PR and the team's Dev, once. */
-  startIssueDelivery: (id: string) => req<IssueDelivery & { ok: boolean; duplicate: boolean; ticket: number }>("POST", `/issues/${id}/start-delivery`),
+  /** "Start delivery" on a standalone ticket or a spec: its branch, its draft PR and the team's Dev, once. `group`: the
+   *  group picked to deliver it, when the Delivery's read lists `groups`. */
+  startIssueDelivery: (id: string, group?: string) => req<IssueDelivery & { ok: boolean; duplicate: boolean; ticket: number }>("POST", `/issues/${id}/start-delivery${group ? `?group=${encodeURIComponent(group)}` : ""}`),
   /** Resume on a stalled or paused Delivery: Loft checks what was done meanwhile, then wakes only the agent its step waits on. */
   resumeIssueDelivery: (id: string) => req<IssueDelivery & { ok: boolean; message: string }>("POST", `/issues/${id}/resume-delivery`),
+  /** Take over on a spec someone else owns: you become the Owner of the spec and its open tickets on GitHub, so this Loft delivers it. */
+  takeOverSpec: (id: string) => req<{ ok: boolean; already: boolean; owner: string; previous: string | null; mockups_elsewhere: boolean; message: string }>("POST", `/issues/${id}/take-over`, {}),
   /** Pause on a running Delivery: Loft stops the run working on it and sends no more wakes until Resume. */
   pauseIssueDelivery: (id: string) => req<IssueDelivery & { ok: boolean; message: string }>("POST", `/issues/${id}/pause-delivery`),
   /** Reopen a done Delivery for tickets published since: its spec PR goes back to draft, and the Lead (or Dev) is woken. */

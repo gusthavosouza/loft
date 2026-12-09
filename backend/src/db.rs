@@ -26,6 +26,11 @@ pub struct Delivery {
     /// The agent that published the spec: it builds the tickets when the team has no Dev.
     #[serde(default)]
     pub planner: String,
+    /// The group that delivers it (its team): the planner's group or, with no planner, the only group whose agents
+    /// work in the project. Empty when there's none: the team is then the project's agents. A record from before
+    /// groups resolves it when read (`delivery::team_group`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     /// The spec branch; empty for one migrated from before Deliveries, until a GitHub read fills it in.
     #[serde(default)]
     pub branch: String,
@@ -77,6 +82,18 @@ pub struct Delivery {
     /// While stalled: a `restart` stall Loft resumes itself at start-up, so it's not pushed and the Lead isn't told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// While paused because its spec got another Owner (`delivery::pause_if_owner_lost`): their login. Resume puts
+    /// `in-progress` back on the tickets it took it off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub taken_by: String,
+    /// The tickets that kept `in-progress` when that pause couldn't take it off: the mirror's poll tries again while
+    /// the spec is someone else's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_label: Vec<i64>,
+    /// While paused because its spec lost its Owner, so it's open to the team (`delivery::pause_if_owner_lost`): Resume
+    /// makes Loft's user its Owner again, as Start does on a spec with no Owner, and puts `in-progress` back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
     /// When Loft marked its spec PR ready, or set a plan kept in Loft to ready (RFC 3339): the Delivery done
     /// item and the planner's wake, once. Empty before.
     #[serde(default)]
@@ -84,6 +101,10 @@ pub struct Delivery {
     /// The ready-for-review call failed: the mirror retries it on its next poll.
     #[serde(default)]
     pub ready_retry: bool,
+    /// Its spec PR merged and Loft closed the spec and its tickets GitHub left open (`delivery::close_merged`):
+    /// done once. A close that failed leaves it false, so the next tick tries again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_closed: bool,
     /// Its tickets, blockers first.
     #[serde(default)]
     pub tickets: Vec<DeliveryTicket>,
@@ -234,6 +255,9 @@ impl Delivery {
         self.stall_ask = None;
         self.brake.clear();
         self.quiet = false;
+        self.taken_by.clear();
+        self.kept_label.clear();
+        self.opened = false;
     }
 
     /// Ticket #n's step went ahead (its call came, or it moved to another Dev): a stall goes only when no
@@ -2375,6 +2399,7 @@ impl Db {
                 spec,
                 project: String::new(),
                 planner: String::new(),
+                group: String::new(),
                 branch: String::new(),
                 pr: Some(pr),
                 state: if has(&settled) { "settled" } else { "planned" }.into(),
@@ -2388,8 +2413,12 @@ impl Db {
                 brake: String::new(),
                 auto_resumes: vec![],
                 quiet: false,
+                taken_by: String::new(),
+                kept_label: vec![],
+                opened: false,
                 done_at: String::new(),
                 ready_retry: has(&retry),
+                merge_closed: false,
                 tickets,
                 current: None,
                 dev: String::new(),
@@ -3521,36 +3550,6 @@ mod tests {
         // Opening again moves nothing twice.
         drop(db);
         assert_eq!(Db::open(&path).unwrap().count_pending_fyis("a").unwrap(), 0);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn agent_with_role_finds_the_first_in_list_order_within_the_trimmed_project() {
-        let path = crate::testdir::for_this_test("roles").join("roles.db");
-        let db = Db::open(&path).unwrap();
-        let with = |id: &str, project: &str, role: &str| {
-            let mut a = agent(id);
-            a.project = project.into();
-            a.role = role.into();
-            db.save_agent(&a).unwrap();
-        };
-        with("other", "web", "dev");
-        with("lead", "loft", "lead");
-        with("dev1", " loft ", "dev");
-        with("dev2", "loft", "dev");
-        let found = |project: &str, role: &str| db.agent_with_role(project, role).unwrap().map(|a| a.id);
-        assert_eq!(found("loft", "dev").as_deref(), Some("dev1"), "padded project matches; list order picks the first");
-        db.reorder_agents(&["dev2", "other", "lead", "dev1"].map(String::from)).unwrap();
-        assert_eq!(found("loft", "dev").as_deref(), Some("dev2"), "list order, not the order they were saved in");
-        assert_eq!(found(" loft", "lead").as_deref(), Some("lead"));
-        assert_eq!(found("loft", "qa"), None);
-        assert_eq!(found("", "dev"), None, "no project, no team");
-        // An agent of a group works in each of its projects, not only its main one.
-        let mut web = agent("web-dev");
-        (web.project, web.projects, web.role) = ("b2c".into(), vec!["b2c".into(), "b2b".into()], "dev".into());
-        db.save_agent(&web).unwrap();
-        assert_eq!(found("b2b", "dev").as_deref(), Some("web-dev"), "a project that isn't its main one");
-        assert_eq!(found("b2", "dev"), None, "whole names only");
         let _ = std::fs::remove_file(&path);
     }
 

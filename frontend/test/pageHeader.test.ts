@@ -83,11 +83,11 @@ test("with no back link and no actions, only the title and subtitle show", async
   }
 });
 
-test("Live view counts the Lead too, and 0 working isn't drawn in the accent", async () => {
+test("Live view counts every team, Leads too, and 0 working isn't drawn in the accent", async () => {
   const { LiveCounts } = await mod("/src/pages/LiveView.tsx");
   const card = (state: string) => ({ state });
-  const counts = async (view: object) => {
-    const { div, done } = await render(h(LiveCounts, { view }));
+  const counts = async (...teams: object[]) => {
+    const { div, done } = await render(h(LiveCounts, { teams }));
     const spans = [...div.querySelectorAll("span")].map((s) => [s.textContent, s.className.includes("text-accent")]);
     done();
     return spans;
@@ -95,6 +95,7 @@ test("Live view counts the Lead too, and 0 working isn't drawn in the accent", a
   assert.deepEqual(await counts({ hub: { lead: card("working") }, cards: [card("idle"), card("needs_you")] }), [["1 working", true], ["1 needs you", false]]);
   assert.deepEqual(await counts({ hub: { lead: card("needs_you") }, cards: [card("idle")] }), [["0 working", false], ["1 needs you", false]]);
   assert.deepEqual(await counts({ hub: { name: "loft" }, cards: [card("idle")] }), [["0 working", false]]);
+  assert.deepEqual(await counts({ hub: { lead: card("working") }, cards: [] }, { hub: { name: "No team" }, cards: [card("working"), card("needs_you")] }), [["2 working", true], ["1 needs you", false]]);
 });
 
 test("Needs you has no Close, and its empty state says what runs and links to Live view", async () => {

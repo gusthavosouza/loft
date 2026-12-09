@@ -57,7 +57,7 @@ import { useTagMenu } from "../../components/TagMenu";
 import { commandAt, completeCommand, highlightParts, splitCommand, enterOnMenu, stillPicked, type CommandWord } from "../../lib/commandHighlight";
 import { FyiMark } from "./FyiMark";
 import { GoalChip } from "./GoalChip";
-import { CANCELLED_MARK, QUEUED_MARK, SENT_NOW_MARK, sendState, taskText } from "../../lib/agentMessage";
+import { CANCELLED_MARK, HELD_MARK, QUEUED_MARK, SENT_NOW_MARK, sendState, taskText } from "../../lib/agentMessage";
 import { teamBadge, teamOf } from "../../lib/team";
 import { CHAT_LOADING_LINES, chatLoadingLine } from "../../lib/chatLoading";
 import { HoverTip, Tip } from "../../components/HoverTip";
@@ -1088,18 +1088,20 @@ export const MessageRow = memo(function MessageRow({ m, agent, agents, grill, ch
   // The footer's status on a message waiting in the queue, yours or another agent's: Cancel, or Copy to box once cancelled.
   // Either can also be sent now, into the run in progress (an agent's still reads as from that agent).
   const sender = m.meta?.from_agent ? (findAgent(agents, m.meta.from_agent.id)?.name ?? m.meta.from_agent.name) : null;
+  // Held for Loft's restart into an update: no run takes it before then, so it can't be sent now.
+  const held = agent.held_messages?.includes(m.id) ?? false;
   const status =
     agent.queued_messages?.includes(m.id) ? (
       <>
         <span className="flex items-center gap-1 px-1 text-warn">
-          <Hourglass className="size-3" aria-hidden /> {QUEUED_MARK}
+          <Hourglass className="size-3" aria-hidden /> {held ? HELD_MARK : QUEUED_MARK}
         </span>
         <button type="button" className="msg-act text-warn hover:bg-warn/[0.12] hover:text-warn" aria-label={sender ? `Cancel this queued message from ${sender}` : "Cancel this queued message"} disabled={cancel.busy} onClick={() => void cancel.run(() => api.cancelQueued(agent.id, m.id)).then((r) => r && !r.ok && cancel.setError("The agent already took this message"))}>
           <X className="size-3.5" aria-hidden /> Cancel
         </button>
-        <button type="button" className="msg-act text-accent hover:bg-accent/[0.12] hover:text-accent" aria-label={sender ? `Send this message from ${sender} now` : undefined} title="Deliver it into the run in progress now, instead of when it ends" disabled={sendNow.busy || cancel.busy} onClick={() => void sendNow.run(() => api.sendNow(agent.id, m.id)).then((r) => r && !r.ok && sendNow.setError("This run takes no more messages: it waits for the next one"))}>
+        {!held && <button type="button" className="msg-act text-accent hover:bg-accent/[0.12] hover:text-accent" aria-label={sender ? `Send this message from ${sender} now` : undefined} title="Deliver it into the run in progress now, instead of when it ends" disabled={sendNow.busy || cancel.busy} onClick={() => void sendNow.run(() => api.sendNow(agent.id, m.id)).then((r) => r && !r.ok && sendNow.setError("This run takes no more messages: it waits for the next one"))}>
           <SendHorizontal className="size-3.5" aria-hidden /> Send now
-        </button>
+        </button>}
         {(cancel.error || sendNow.error) && <span className="px-1 text-bad">{cancel.error || sendNow.error}</span>}
       </>
     ) : m.meta?.sent_now ? (

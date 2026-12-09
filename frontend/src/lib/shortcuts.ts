@@ -43,6 +43,9 @@ export function fixedShortcuts(o: { simulator: boolean; voice: boolean }): { key
     { keys: "/", label: "Focus the chat box" },
     ...(o.voice ? [{ keys: "T", label: "Talk to an agent" }] : []),
     { keys: "?", label: "Show shortcuts" },
+    { keys: "+ −", label: "Zoom the Live view" },
+    { keys: "0", label: "Live view at 100%" },
+    { keys: "1", label: "Fit every team in the Live view" },
   ];
 }
 

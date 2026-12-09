@@ -1,4 +1,4 @@
-// The Live view in jsdom (#982, #983, #1026): one team with a card in each state, kept live, and how it opens from Agents.
+// The Live view in jsdom (#982, #983, #1026, #1120, #1121): every team on one board with a card in each state, kept live, its zoom, and how it opens from Agents.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -7,8 +7,10 @@ import { act, createElement as h, type ReactNode } from "react";
 
 const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/", pretendToBeVisual: true });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
-for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "CustomEvent", "localStorage", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) Object.assign(globalThis, { [k]: (dom.window as any)[k] });
-const matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "CustomEvent", "localStorage", "sessionStorage", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) Object.assign(globalThis, { [k]: (dom.window as any)[k] });
+// The media queries that match: none by default, so a desktop with motion.
+const media = new Set<string>();
+const matchMedia = (query: string) => ({ matches: media.has(query), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 Object.assign(dom.window, { matchMedia });
 Object.assign(globalThis, { matchMedia, EventSource: class { onopen: (() => void) | null = null; constructor() { setTimeout(() => this.onopen?.(), 0); } addEventListener() {} removeEventListener() {} close() {} }, ResizeObserver: class {
   cb: () => void;
@@ -17,9 +19,8 @@ Object.assign(globalThis, { matchMedia, EventSource: class { onopen: (() => void
   unobserve() {}
   disconnect() { observed = observed.filter(([, cb]) => cb !== this.cb); }
 } });
-// What each ResizeObserver watches, so a test can resize one element and see who redraws.
+// What each ResizeObserver watches.
 let observed: [Element, () => void][] = [];
-const resized = (el: Element) => observed.filter(([e]) => e === el).forEach(([, cb]) => cb());
 
 const at = new Date(Date.now() - 12 * 60_000).toISOString();
 const asked = new Date(Date.now() - 5 * 60_000).toISOString();
@@ -83,137 +84,422 @@ async function render(node: (MemoryRouter: any) => ReactNode) {
   return { div, done: () => { act(() => root.unmount()); div.remove(); } };
 }
 
-test("one team: the Lead as the hub and a card in each state, in order, Idle dimmed, each opening its chat or Needs you item", async () => {
+// jsdom has no layout: the canvas is 1440×800 and everything else is 0×0.
+const proto = dom.window.Element.prototype;
+const realRect = proto.getBoundingClientRect;
+const rect = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
+proto.getBoundingClientRect = function (this: Element) {
+  return this.hasAttribute("data-board-canvas") ? rect(0, 100, 1440, 800) : realRect.call(this);
+};
+const scaleOf = (div: Element) => Number((div.querySelector("[data-board]") as HTMLElement).style.transform.match(/scale\(([\d.]+)\)/)![1]);
+const zoomText = (div: Element) => div.querySelector('[aria-label="Zoom to 100%"]')!.textContent;
+
+test("every team is a frame on one board, biggest first, with no selector: the Lead's sticker, cards in state order, lines and a No team frame", async () => {
   localStorage.clear();
+  sessionStorage.clear();
   liveWork = LIVE_WORK;
+  const { agentsList } = await mod("/src/hooks/lists.ts");
   const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
   const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  act(() => agentsList.set(() => [...AGENTS, agent("Loner", { group: "" })]));
+  await settle();
   try {
-    const hub = div.querySelector('a[aria-label^="Lead, Lead"]')!;
-    assert.ok(hub, "the Lead is the hub");
-    assert.equal(hub.getAttribute("href"), "/agents/Lead");
-    // From sm up the hub is a column: its text takes the card's width, so a long Lead name truncates and the status
-    // line clamps inside the card instead of sizing the block to its text (min-w-0 does nothing on a column's cross axis).
-    assert.match(hub.querySelector(".eyebrow")!.parentElement!.className, /(^| )sm:w-full( |$)/);
-    const cards = [...div.querySelectorAll("li a")];
+    assert.equal(div.querySelector('button[aria-label^="Team:"]'), null, "no team selector");
+    const frames = [...div.querySelectorAll("section[data-frame]")];
+    assert.deepEqual(frames.map((f) => f.getAttribute("aria-label")), ["loft", "acme", "No team"]);
+    assert.match(div.querySelector("h1")!.textContent!, /1 working.*1 needs you/, "the header counts every team");
+    assert.match(div.textContent!, /Every team at a glance: who is working, who is waiting and who needs you\. Open a card for that agent's chat\./);
+
+    // The Lead: its sticker alone, a link to its chat, its state in the tooltip and the accessible name.
+    const lead = frames[0].querySelector("a[data-hub]")!;
+    assert.equal(lead.getAttribute("href"), "/agents/Lead");
+    assert.equal(lead.getAttribute("title"), "Lead, Idle: Planning");
+    assert.equal(lead.getAttribute("aria-label"), "Lead, Lead, Idle: Planning");
+    assert.match(lead.className, /opacity-50/, "an Idle Lead is dimmed, with no mark");
+    assert.equal(lead.querySelectorAll("span[aria-hidden]").length, 0);
+
+    const cards = [...frames[0].querySelectorAll("li a")];
     assert.deepEqual(cards.map((c) => c.getAttribute("data-state")), ["needs_you", "error", "working", "waiting", "waiting", "idle"]);
     assert.deepEqual(cards.map((c) => c.getAttribute("href")), ["/needs-you?item=permission%3Ap1", "/agents/Failer", "/agents/Builder", "/agents/Submitter", "/agents/Waiter", "/agents/Idler"]);
-    assert.match(cards[0].textContent!, /Needs you.*5m.*Needs Bash permission/, "since the ask, not the run");
-    assert.match(cards[1].textContent!, /Error.*Last run failed/);
-    assert.doesNotMatch(cards[1].textContent!, /\d+m/, "when the run failed isn't known");
-    assert.match(cards[2].textContent!, /Working.*3m.*#977 Quiet fold · Build/, "its Delivery step, since that step");
-    assert.match(cards[3].textContent!, /Waiting.*8m.*#979 Export agent · QA \+ Security \+ Designer \+ Code Review\u00a0· waiting for CI/);
-    // A long step never pushes the ticket out (#1047): on a phone the step goes on its own line and wraps, without the
-    // dot; from sm up the title is cut first but keeps its number (the step leaves it 6ch), then the step, whole in its
-    // tooltip.
-    const [title, stepSpan] = [...cards[3].querySelectorAll("div > span")].slice(-2);
-    assert.match(title.parentElement!.className, /(^| )max-sm:flex-col( |$)/);
-    assert.deepEqual([title.textContent, title.className], ["#979 Export agent", "truncate sm:min-w-[6ch]"]);
-    assert.deepEqual([stepSpan.textContent, stepSpan.className, stepSpan.getAttribute("title")], [" · QA + Security + Designer + Code Review\u00a0· waiting for CI", "sm:max-w-[calc(100%-6ch)] sm:shrink-0 sm:truncate", "QA + Security + Designer + Code Review · waiting for CI"]);
-    assert.equal(stepSpan.querySelector("span")!.className, "whitespace-pre max-sm:hidden", "the dot only on one line");
-    // and a wrapping step keeps its dots on the word before them, so no phone line starts with "·" (#1047 QA)
-    assert.doesNotMatch(stepSpan.textContent!.slice(3), / ·/);
-    assert.match(cards[4].textContent!, /Waiting/);
-    assert.doesNotMatch(cards[5].textContent!, /\d+m/, "an Idle card has no since: when its run ended isn't known");
-    assert.ok(cards[5].className.includes("opacity-50") && !cards[0].className.includes("opacity-50"), "only Idle is dimmed");
-    assert.ok(!div.textContent!.includes("Outsider"), "only the picked team");
+    assert.match(cards[2].textContent!, /Working.*3m.*#977 Quiet fold · Build/);
+    assert.ok(cards.every((c) => c.className.includes("h-[60px]")), "cards are 60px high");
+    // Lines from the sticker's right edge, at its middle, to each Working, Needs you or Error card's left edge.
+    const lines = [...frames[0].querySelectorAll("svg path")].map((p) => [p.getAttribute("data-tone"), p.getAttribute("d")]);
+    assert.deepEqual(lines, [["warn", "M72 36 C94 36 90 30 112 30"], ["bad", "M72 36 C94 36 90 98 112 98"], ["line", "M72 36 C94 36 90 166 112 166"]]);
+    assert.equal(frames[0].querySelector("svg")!.getAttribute("aria-hidden"), "true");
+
+    assert.equal(frames[1].querySelector("[data-hub]"), null, "a team with no Lead has no hub");
+    assert.equal(frames[1].querySelector("svg"), null, "and no lines");
+    assert.deepEqual([...frames[2].querySelectorAll("li a")].map((a) => a.getAttribute("href")), ["/agents/Loner"]);
 
     // Live: an agent starting a run moves up without a reload.
-    const { agentsList } = await mod("/src/hooks/lists.ts");
     act(() => agentsList.set((as: any[]) => as.map((a) => (a.id === "Idler" ? { ...a, running: true, status: "running", status_text: "Picked up #983" } : a))));
     await settle();
-    const now = [...div.querySelectorAll("li a")];
-    assert.deepEqual(now.map((c) => c.getAttribute("href")), ["/needs-you?item=permission%3Ap1", "/agents/Failer", "/agents/Builder", "/agents/Idler", "/agents/Submitter", "/agents/Waiter"]);
-    assert.match(now[3].textContent!, /Working.*Picked up #983/);
-
-    // Chips: only Needs you and Error carry a status colour, each with its word; Waiting is neutral with a hollow dot.
-    assert.match(cards[0].querySelector(".chip")!.className, /text-warn/);
-    assert.match(cards[1].querySelector(".chip")!.className, /text-bad/);
-    assert.match(cards[1].className, /border-bad\/35/);
-    assert.doesNotMatch(cards[3].querySelector(".chip")!.className, /text-(warn|info|bad|good)/);
-
-    // The switcher: a menu of the teams with their agent counts and a check on the current one.
-    const button = div.querySelector('button[aria-label^="Team:"]') as HTMLElement;
-    assert.equal(button.getAttribute("aria-label"), "Team: loft");
-    act(() => button.click());
-    const items = [...div.querySelectorAll('[role="menuitemradio"]')] as HTMLElement[];
-    assert.deepEqual(items.map((i) => [i.textContent, i.getAttribute("aria-checked")]), [["acme1", "false"], ["loft7", "true"]]);
-    act(() => items[0].click());
-    assert.equal(div.querySelector('[role="menu"]'), null, "the menu closes on a pick");
-    assert.match(div.querySelector('section[aria-label="Team"]')!.textContent!, /acme.*No Lead · 1 agent/);
-    assert.equal(localStorage.getItem("loft:live-view-team"), "acme");
-
-    // On a phone the grid's one column is minmax(0,1fr), not sized to its content: a long team, Lead or status line
-    // then truncates inside the hub and the cards instead of scrolling the page sideways (jsdom has no layout).
-    const grid = div.querySelector('section[aria-label="Team"]')!.parentElement!;
-    assert.match(grid.className, /(^| )grid-cols-\[minmax\(0,1fr\)\]( |$)/);
-    assert.match(div.querySelector('section[aria-label="Team"] .eyebrow')!.parentElement!.className, /(^| )sm:w-full( |$)/, "the no-Lead hub's name too");
+    assert.deepEqual([...div.querySelectorAll('section[aria-label="loft"] li a')].map((c) => c.getAttribute("data-state")), ["needs_you", "error", "working", "working", "waiting", "waiting"]);
   } finally {
     done();
     liveWork = null;
+    agentsList.set(() => AGENTS);
   }
 });
 
-test("lines from the hub: one to each Working and Needs you card in its colour, none to Waiting or Idle, redrawn live, hidden from screen readers and phones", async () => {
-  localStorage.clear();
-  liveWork = LIVE_WORK;
-  // jsdom has no layout: the hub is 260 wide with its sticker 32–120 down, and each card is 52 tall, 60 apart, from x 500.
-  const proto = dom.window.Element.prototype;
+test("the board opens at Fit; − + % Fit and the keys zoom; the view is kept for the session and restored", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  let r = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    const fit = scaleOf(r.div);
+    assert.ok(fit > 0 && fit <= 1, "at Fit, never above 100%");
+    assert.equal(zoomText(r.div), `${Math.round(fit * 100)}%`);
+    assert.equal(r.div.querySelector('[role="group"][aria-label="Zoom"]')!.querySelectorAll("button").length, 4);
+    // The canvas is a tab stop with a ring for the keyboard only.
+    assert.match(r.div.querySelector("[data-board-canvas]")!.className, /focus-visible:outline-accent/);
+    act(() => (r.div.querySelector('[aria-label="Zoom in"]') as HTMLElement).click());
+    assert.ok(Math.abs(scaleOf(r.div) - fit * 1.25) < 1e-6);
+    act(() => (r.div.querySelector('[aria-label="Zoom out"]') as HTMLElement).click());
+    act(() => (r.div.querySelector('[aria-label="Zoom out"]') as HTMLElement).click());
+    assert.ok(scaleOf(r.div) >= Math.min(fit, 0.25) - 1e-9, "never below the lowest zoom");
+    act(() => (r.div.querySelector('[aria-label="Zoom to 100%"]') as HTMLElement).click());
+    assert.equal(scaleOf(r.div), 1);
+    act(() => void window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "+" })));
+    assert.equal(scaleOf(r.div), 1.25);
+    assert.equal(r.div.querySelector('[aria-label="Zoom in"]')!.getAttribute("aria-disabled"), null);
+    for (let i = 0; i < 6; i++) act(() => void window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "=" })));
+    assert.equal(scaleOf(r.div), 2, "never above 200%");
+    assert.equal(r.div.querySelector('[aria-label="Zoom in"]')!.getAttribute("aria-disabled"), "true", "+ looks off at 200%, still focusable");
+    assert.equal((r.div.querySelector('[aria-label="Zoom in"]') as HTMLButtonElement).disabled, false);
+    act(() => void window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "0" })));
+    assert.equal(scaleOf(r.div), 1);
+    // A key typed in a field is typing, not zoom.
+    const input = r.div.appendChild(document.createElement("input"));
+    act(() => void input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "-", bubbles: true })));
+    assert.equal(scaleOf(r.div), 1);
+    input.remove();
+    // Ctrl-scroll zooms; a plain scroll pans.
+    const canvas = r.div.querySelector("[data-board-canvas]")!;
+    const board = r.div.querySelector("[data-board]") as HTMLElement;
+    const before = board.style.transform;
+    act(() => void canvas.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: 40, deltaX: 0, cancelable: true })));
+    assert.notEqual(board.style.transform, before);
+    assert.equal(scaleOf(r.div), 1);
+    act(() => void canvas.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: -20, ctrlKey: true, cancelable: true })));
+    assert.ok(scaleOf(r.div) > 1);
+    const kept = board.style.transform;
+    assert.match(sessionStorage.getItem("loft:live-board-view")!, /"fit":false/);
+    r.done();
+
+    // Back from a chat: the same view.
+    r = await render((R) => h(R, null, h(LiveViewPage)));
+    assert.equal((r.div.querySelector("[data-board]") as HTMLElement).style.transform, kept);
+    // and Fit (or the 1 key) goes back to every team in view.
+    act(() => void window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1" })));
+    await act(() => new Promise((r) => setTimeout(r, 400))); // it glides for 240 ms
+    assert.equal(scaleOf(r.div), fit);
+  } finally {
+    r.done();
+  }
+});
+
+test("a card that takes focus is brought into view, even after the browser scrolled the canvas to it", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
   const real = proto.getBoundingClientRect;
-  let tall = false;
-  const rect = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
-  proto.getBoundingClientRect = function (this: Element) {
-    if (this.hasAttribute("data-hub")) return rect(0, 0, 260, 240);
-    if (this.parentElement?.hasAttribute("data-hub") && this === this.parentElement.firstElementChild) return rect(86, 32, 88, 88);
-    const li = this.closest("li");
-    // A card with a second line (`tall`) is 18 taller and pushes the ones under it down.
-    if (li && this.hasAttribute("data-state")) {
-      const i = [...li.parentElement!.children].indexOf(li);
-      return rect(500, i * 60 + (tall && i > 0 ? 18 : 0), 600, tall && i === 0 ? 70 : 52);
-    }
-    return rect(0, 0, 0, 0);
-  };
-  const { agentsList } = await mod("/src/hooks/lists.ts");
-  agentsList.set(() => AGENTS); // the first test started Idler's run
+  try {
+    const canvas = div.querySelector("[data-board-canvas]") as HTMLElement;
+    const board = div.querySelector("[data-board]") as HTMLElement;
+    const y = () => Number(board.style.transform.match(/translate\([^,]+, ([-\d.]+)px\)/)![1]);
+    const before = y();
+    // The browser scrolled the canvas 100px down to the card, which now shows at 820–880 in a canvas ending at 900:
+    // unscrolled it sits at 920–980, so the board moves up 96px (to 16px above the canvas's bottom).
+    const card = div.querySelector('section[aria-label="loft"] li a') as HTMLElement;
+    proto.getBoundingClientRect = function (this: Element) {
+      return this === card ? rect(500, 820, 448, 60) : real.call(this);
+    };
+    canvas.scrollTop = 100;
+    act(() => card.focus());
+    assert.equal(y(), before - 96);
+    assert.equal(canvas.scrollTop, 0, "the canvas itself never stays scrolled");
+  } finally {
+    proto.getBoundingClientRect = real;
+    done();
+  }
+});
+
+const key = (k: string, n = 1) => { for (let i = 0; i < n; i++) act(() => void window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: k }))); };
+const glided = () => act(() => new Promise((r) => setTimeout(r, 400))); // zoom to a team glides for 240 ms
+const caption = (div: Element) => div.querySelector('section[aria-label="loft"] button[data-caption]') as HTMLElement;
+
+// #1121: the caption never scales, and clicks it to zoom to its team.
+test("a caption keeps its size at 25%, 60% and 200%, drops its count words when narrow, and zooms to its team on click", async () => {
+  sessionStorage.clear();
   const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
   const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
   try {
-    const svg = div.querySelector("ul")!.parentElement!.querySelector(":scope > svg")!;
-    assert.equal(svg.getAttribute("aria-hidden"), "true", "decoration: screen readers skip it");
-    assert.match(svg.getAttribute("class")!, /(^| )max-sm:hidden( |$)/, "no lines below 640px");
-    assert.match(svg.getAttribute("class")!, /(^| )-z-10( |$)/, "under the hub and the cards");
-    const lines = () => [...svg.querySelectorAll("path")].map((p) => [p.getAttribute("data-tone"), p.getAttribute("class"), p.getAttribute("d")]);
-    // Cards: Needs you, Error, Working, Waiting, Waiting, Idle. From the hub's right edge, level with its sticker, to each card's left edge.
-    assert.deepEqual(lines(), [
-      ["warn", "stroke-warn", "M260 76 C392 76 368 26 500 26"],
-      ["bad", "stroke-bad", "M260 76 C392 76 368 86 500 86"],
-      ["line", "stroke-line-strong", "M260 76 C392 76 368 146 500 146"],
-    ]);
-
-    // Live: Idler starts a run and moves up to the Working cards; Asker gets its answer and goes Idle.
-    act(() => agentsList.set((as: any[]) => as.map((a) => (a.id === "Idler" ? { ...a, running: true, status: "running" } : a.id === "Asker" ? { ...a, status: "idle" } : a))));
-    await settle();
-    assert.deepEqual([...div.querySelectorAll("li a")].map((c) => c.getAttribute("data-state")), ["error", "working", "working", "waiting", "waiting", "idle"]);
-    assert.deepEqual(lines(), [
-      ["bad", "stroke-bad", "M260 76 C392 76 368 26 500 26"],
-      ["line", "stroke-line-strong", "M260 76 C392 76 368 86 500 86"],
-      ["line", "stroke-line-strong", "M260 76 C392 76 368 146 500 146"],
-    ]);
-
-    // The first card gains a second line, same state and order: in a short team the grid keeps the hub's height and
-    // doesn't resize, so it's the card's own resize that redraws the lines onto the cards' new middles.
-    tall = true;
-    act(() => resized(div.querySelector("li")!));
-    assert.deepEqual(lines(), [
-      ["bad", "stroke-bad", "M260 76 C392 76 368 35 500 35"],
-      ["line", "stroke-line-strong", "M260 76 C392 76 368 104 500 104"],
-      ["line", "stroke-line-strong", "M260 76 C392 76 368 164 500 164"],
-    ]);
+    assert.equal(scaleOf(div), 1, "this board fits at 100%");
+    assert.equal(caption(div).getAttribute("aria-label"), "Zoom to loft: 1 working, 1 needs you, 1 error");
+    assert.equal(caption(div).textContent, "loft1 working1 needs you1 error");
+    for (const [k, n] of [["=", 4], ["0", 1], ["-", 3], ["-", 3]] as const) {
+      key(k, n);
+      const z = scaleOf(div);
+      const s = caption(div).style;
+      assert.equal(s.transform, `scale(${1 / z})`, `unscaled at ${z}`);
+      assert.equal(s.width, `${600 * z}px`, "as wide as the frame on screen");
+      assert.equal(caption(div).textContent, 600 * z < 250 ? "loft111" : "loft1 working1 needs you1 error", `at ${z}`);
+    }
+    assert.ok(scaleOf(div) < 0.3);
+    assert.equal(caption(div).style.height, `${84 * scaleOf(div)}px`, "below a third it keeps to the gap above the frame");
+    act(() => caption(div).click());
+    await glided();
+    assert.equal(scaleOf(div), 1, "the whole team, at 100% at most");
   } finally {
-    tall = false;
-    proto.getBoundingClientRect = real;
     done();
-    liveWork = null;
+  }
+});
+
+test("under 60% cards are far: sticker, name and state mark, the whole line as their name; a click zooms to the team, near it opens", async () => {
+  sessionStorage.clear();
+  const { MemoryRouter, Routes, Route } = await mod("/test/withRouter.ts");
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render(() => h(MemoryRouter, { initialEntries: ["/live"] }, h(Routes, null, h(Route, { path: "/live", element: h(LiveViewPage) }), h(Route, { path: "*", element: h("p", { id: "away" }) }))));
+  try {
+    key("-", 2);
+    assert.ok(Math.abs(scaleOf(div) - 0.64) < 1e-9);
+    const loft = () => div.querySelector('section[aria-label="loft"]')!;
+    assert.equal(loft().querySelectorAll("[data-far-card]").length, 0, "at 64% the cards are near");
+    assert.equal(loft().getAttribute("data-far"), null);
+    key("-");
+    assert.equal(loft().getAttribute("data-far"), "true");
+    assert.match(loft().className, /cursor-zoom-in/);
+    const cards = [...loft().querySelectorAll("li a")];
+    assert.ok(cards.every((c) => c.hasAttribute("data-far-card") && c.className.includes("h-[60px]")), "every card is a far card, 60px high");
+    assert.deepEqual(cards.map((c) => c.getAttribute("aria-label")), [
+      "Asker, Needs you: Needs Bash permission", "Failer, Error: Last run failed", "Builder, Working: Building #982", "Waiter, Waiting: Waiting on CI", "Idler, Idle: Done for now", "Submitter, Idle: Submitted #979",
+    ]);
+    assert.equal(cards[0].getAttribute("title"), cards[0].getAttribute("aria-label"));
+    assert.match(cards[0].className, /bg-warn/);
+    assert.match(cards[1].className, /bg-bad/);
+    assert.match(cards[2].className, /border-accent\/60/);
+    assert.match(cards[3].className, /text-fg-2/);
+    assert.match(cards[4].className, /opacity-50/);
+    assert.deepEqual(cards.map((c) => c.querySelectorAll("[aria-hidden]:not(img)").length > 0), [true, true, true, true, false, false], "a state mark for all but Idle");
+    assert.doesNotMatch(cards[2].textContent!, /Working|#982/, "no chip, time or second line");
+    assert.deepEqual([...loft().querySelectorAll("svg path[data-tone]")].map((p) => p.getAttribute("stroke-width")), ["3", "3", "3"], "hub lines are 3px");
+
+    act(() => (cards[2] as HTMLElement).click());
+    assert.equal(div.querySelector("#away"), null, "far, a click doesn't open the chat");
+    await glided();
+    assert.equal(scaleOf(div), 1, "it zooms to the team");
+    assert.equal(loft().getAttribute("data-far"), null);
+    act(() => (loft().querySelectorAll("li a")[2] as HTMLElement).click());
+    assert.ok(div.querySelector("#away"), "near, it opens");
+  } finally {
+    done();
+  }
+});
+
+test("tabbing to a card while far zooms its team first, then brings the card into view", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    key("-", 3);
+    assert.ok(scaleOf(div) < 0.6);
+    const card = div.querySelector('section[aria-label="acme"] li a') as HTMLElement;
+    act(() => card.focus());
+    await glided();
+    assert.equal(scaleOf(div), 1, "the team zoomed in");
+    assert.equal(div.querySelector('section[aria-label="acme"]')!.getAttribute("data-far"), null);
+    assert.equal(div.querySelector('section[aria-label="acme"] li a'), card, "the far card became the near one, the same link");
+    assert.equal(document.activeElement, card, "and it keeps focus");
+  } finally {
+    done();
+  }
+});
+
+test("a focused near card keeps focus when − takes the board under 60%", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    const card = div.querySelector('section[aria-label="acme"] li a') as HTMLElement;
+    act(() => card.focus());
+    key("-", 3);
+    assert.ok(card.hasAttribute("data-far-card"), "far now");
+    assert.equal(document.activeElement, card);
+  } finally {
+    done();
+  }
+});
+
+test("a press on a far card doesn't zoom or move the board: the focus it gives is not the keyboard's", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    key("-", 3);
+    const board = div.querySelector("[data-board]") as HTMLElement;
+    const before = board.style.transform;
+    const card = div.querySelector('section[aria-label="acme"] li a') as HTMLElement;
+    act(() => void card.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    act(() => card.focus());
+    await glided();
+    assert.equal(board.style.transform, before, "the board stays as it was while the button is down");
+    act(() => void window.dispatchEvent(new dom.window.MouseEvent("pointerup", { button: 0 })));
+    act(() => card.blur());
+    act(() => card.focus());
+    await glided();
+    assert.equal(scaleOf(div), 1, "after the release, keyboard focus zooms the team again");
+  } finally {
+    done();
+  }
+});
+
+// A pointer event (jsdom has no PointerEvent): a MouseEvent with its pointerId.
+const ptr = (target: EventTarget, type: string, x: number, y: number, id = 1) => {
+  const e = new dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+  Object.defineProperty(e, "pointerId", { value: id });
+  act(() => void target.dispatchEvent(e));
+};
+const xy = (div: Element) => (div.querySelector("[data-board]") as HTMLElement).style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!.slice(1).map(Number);
+
+test("a drag pans the board and doesn't open the card it started on; a press that moved under 5px opens it", async () => {
+  sessionStorage.clear();
+  const { MemoryRouter, Routes, Route } = await mod("/test/withRouter.ts");
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render(() => h(MemoryRouter, { initialEntries: ["/live"] }, h(Routes, null, h(Route, { path: "/live", element: h(LiveViewPage) }), h(Route, { path: "*", element: h("p", { id: "away" }) }))));
+  try {
+    const card = () => div.querySelector('section[aria-label="loft"] li a') as HTMLElement;
+    const [x, y] = xy(div);
+    ptr(card(), "pointerdown", 100, 100);
+    ptr(window, "pointermove", 140, 130);
+    ptr(window, "pointerup", 140, 130);
+    assert.deepEqual(xy(div), [x + 40, y + 30], "the board follows the drag");
+    act(() => card().click());
+    assert.equal(div.querySelector("#away"), null, "the drag's click doesn't open the card");
+
+    ptr(card(), "pointerdown", 100, 100);
+    ptr(window, "pointermove", 103, 102);
+    ptr(window, "pointerup", 103, 102);
+    assert.deepEqual(xy(div), [x + 40, y + 30], "under 5px the board stays");
+    act(() => card().click());
+    assert.ok(div.querySelector("#away"), "and the press opens the card");
+  } finally {
+    done();
+  }
+});
+
+test("two pointers pinch: the zoom follows their distance", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    assert.equal(scaleOf(div), 1);
+    const canvas = div.querySelector("[data-board-canvas]")!;
+    ptr(canvas, "pointerdown", 600, 400, 1);
+    ptr(canvas, "pointerdown", 700, 400, 2);
+    ptr(window, "pointermove", 750, 400, 2);
+    assert.ok(Math.abs(scaleOf(div) - 1.5) < 1e-9, "100px apart to 150px: ×1.5");
+    ptr(window, "pointerup", 750, 400, 2);
+    ptr(window, "pointerup", 600, 400, 1);
+  } finally {
+    done();
+  }
+});
+
+test("the arrows pan only while the canvas has focus; no key zooms while a dialog is open", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    const canvas = div.querySelector("[data-board-canvas]") as HTMLElement;
+    const [x, y] = xy(div);
+    key("ArrowLeft");
+    assert.deepEqual(xy(div), [x, y], "not from elsewhere on the page");
+    act(() => canvas.focus());
+    act(() => void canvas.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+    act(() => void canvas.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    assert.deepEqual(xy(div), [x + 64, y + 64]);
+
+    // The ? sheet (or any dialog) is open: + − 0 1 don't move the board behind it.
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    for (const k of ["+", "-", "0", "1"]) {
+      key(k);
+      assert.equal(zoomText(div), "100%", `${k} does nothing`);
+    }
+    dialog.remove();
+    key("+");
+    assert.equal(zoomText(div), "125%");
+  } finally {
+    done();
+  }
+});
+
+test("a mouse wheel's ⌘/Ctrl notch zooms one step, about ×1.28, not the whole range", async () => {
+  sessionStorage.clear();
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    const canvas = div.querySelector("[data-board-canvas]")!;
+    act(() => void canvas.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: -100, ctrlKey: true, cancelable: true })));
+    assert.ok(Math.abs(scaleOf(div) - Math.exp(0.25)) < 1e-9);
+  } finally {
+    done();
+  }
+});
+
+test("on a phone: the Lead is a row with its name and state, no hub lines, frames 372px wide and Fit alone", async () => {
+  sessionStorage.clear();
+  media.add("(max-width: 639px)");
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    const loft = div.querySelector('section[aria-label="loft"]') as HTMLElement;
+    assert.equal(loft.style.width, "372px");
+    const lead = loft.querySelector("a[data-hub]")!;
+    assert.match(lead.textContent!, /^Lead.*Idle/, "its name and state chip beside the sticker");
+    assert.equal(loft.querySelector("svg path[data-tone]"), null, "no hub lines");
+    const zoom = div.querySelector('[role="group"][aria-label="Zoom"]')!;
+    assert.deepEqual([...zoom.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")), ["Fit all teams"]);
+    assert.match(zoom.className, /h-11/, "44px high");
+  } finally {
+    done();
+    media.delete("(max-width: 639px)");
+  }
+});
+
+test("with reduced motion, Fit and zoom to a team jump instead of gliding", async () => {
+  sessionStorage.clear();
+  media.add("(prefers-reduced-motion: reduce)");
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    const fit = scaleOf(div);
+    key("+", 2);
+    key("1");
+    assert.equal(scaleOf(div), fit, "Fit at once");
+    key("-", 3);
+    act(() => caption(div).click());
+    assert.equal(scaleOf(div), 1, "the team at once");
+  } finally {
+    done();
+    media.delete("(prefers-reduced-motion: reduce)");
+  }
+});
+
+test("with no agents, the empty panel sits on the canvas with no zoom control and no counts", async () => {
+  const { agentsList } = await mod("/src/hooks/lists.ts");
+  agentsList.set(() => []);
+  const { default: LiveViewPage } = await mod("/src/pages/LiveView.tsx");
+  const { div, done } = await render((R) => h(R, null, h(LiveViewPage)));
+  try {
+    assert.match(div.textContent!, /No agents yet\.Create one on the Agents page: it shows here with its team\./);
+    assert.equal(div.querySelector('[aria-label="Zoom"]'), null);
+    assert.doesNotMatch(div.querySelector("h1")!.textContent!, /working/);
+  } finally {
+    done();
+    agentsList.set(() => AGENTS);
   }
 });
 

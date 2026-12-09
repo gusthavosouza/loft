@@ -285,14 +285,14 @@ test("a sent restart survives the status menu closing: reopened within the hold,
 
 const sweepLog = { at: new Date().toISOString(), what: "Sweep before update", title: "Sweep before update…", running: true, ended_at: null, sweep: true, lines: [], skipped: [], freed_bytes: 0, removed: 0, failed: 0 };
 
-test("a failed restart says why under the status menu's Update row in failure ink, two lines at most, an unbroken token wrapping too; the agents it waits for in the usual ink (#1109)", async () => {
+test("a failed restart says why under the status menu's Update row in failure ink, three lines at most, an unbroken token wrapping too; the agents it waits for in the usual ink (#1109, three since #1131)", async () => {
   const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
   const note = (div: Element) => div.querySelector("[data-restart-note]");
   const base = { phase: "restart", current: "abc", latest: null, error: null, branch: "develop" };
   let { div, unmount } = await render(h(UpdateRow, { s: { ...base, running_agents: 0, why: "restart failed: exec: permission denied" }, live: true }));
   await flush();
   assert.equal(note(div)!.textContent, "restart failed: exec: permission denied");
-  assert.ok(note(div)!.classList.contains("text-bad") && note(div)!.classList.contains("line-clamp-2"));
+  assert.ok(note(div)!.classList.contains("text-bad") && note(div)!.classList.contains("line-clamp-3"));
   assert.ok(note(div)!.classList.contains("break-words"), "a 120-character token wraps, so the clamp ends in …");
   unmount();
   ({ div, unmount } = await render(h(UpdateRow, { s: { ...base, running_agents: 2, why: "2 agents are running; restarts when they finish" }, live: true })));

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardOf, deliveryWork, hrefOf, LINE_TONE, linePath, liveTeam, loadTeam, pendingAsks, pickTeam, saveTeam, sinceOf, stateOf, teamsOf, type LiveAgent } from "../src/lib/liveView.ts";
+import { cardOf, deliveryWork, hrefOf, LINE_TONE, linePath, liveTeam, pendingAsks, sinceOf, stateOf, type LiveAgent } from "../src/lib/liveView.ts";
 import type { LiveDelivery } from "../src/lib/liveWork.ts";
 
 const agent = (id: string, over: Partial<LiveAgent> = {}): LiveAgent => ({
@@ -56,27 +56,6 @@ test("a team with no Lead has its name as the hub", () => {
   const v = liveTeam([agent("a", { group: "acme" })], "acme");
   assert.deepEqual(v.hub, { name: "acme" });
   assert.equal(v.cards.length, 1);
-});
-
-test("teams are the named groups A–Z; the pick is the last one, else the first with a Lead, else the first", () => {
-  const as = [agent("a", { group: "zeta", role: "lead" }), agent("b", { group: "alpha" }), agent("c", { group: "" }), agent("d", { group: "Beta", role: "lead" })];
-  assert.deepEqual(teamsOf(as), ["alpha", "Beta", "zeta"]);
-  assert.equal(pickTeam(as, null), "Beta");
-  assert.equal(pickTeam(as, "alpha"), "alpha");
-  assert.equal(pickTeam(as, "gone"), "Beta", "a team that's gone falls back");
-  assert.equal(pickTeam([agent("x", { group: "solo" })], null), "solo");
-  assert.equal(pickTeam([agent("x", { group: "" })], null), null);
-});
-
-test("the pick is remembered in the browser, and blocked storage is no error", () => {
-  const m = new Map<string, string>();
-  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
-  assert.equal(loadTeam(store), null);
-  saveTeam("loft", store);
-  assert.equal(loadTeam(store), "loft");
-  const blocked = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
-  assert.equal(loadTeam(blocked), null);
-  saveTeam("loft", blocked);
 });
 
 const delivery = (over: Partial<LiveDelivery>): Pick<LiveDelivery, "steps" | "waiting"> => ({ steps: [], waiting: [], ...over });

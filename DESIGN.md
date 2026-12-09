@@ -182,6 +182,32 @@ components:
     rounded: "{rounded.full}"
     height: 28px
     padding: 0 8px
+  board-canvas:
+    backgroundColor: "{colors.ink-900}"
+    borderColor: "{colors.line}"
+  board-frame:
+    backgroundColor: "{colors.ink-950}"
+    borderColor: "{colors.line}"
+    rounded: "{rounded.2xl}"
+    padding: "{spacing.xl}"
+    width: 600px
+  far-card:
+    backgroundColor: "{colors.ink-850}"
+    borderColor: "{colors.line-strong}"
+    textColor: "{colors.fg}"
+    typography: "{typography.page-title}"
+    rounded: "{rounded.xl}"
+    height: 60px
+  state-mark:
+    textColor: "{colors.ink-950}"
+    size: 22px
+  zoom-control:
+    backgroundColor: "{colors.ink-800}"
+    borderColor: "{colors.line-strong}"
+    textColor: "{colors.fg-2}"
+    typography: "{typography.meta}"
+    rounded: "{rounded.full}"
+    padding: 3px
 ---
 
 # Loft
@@ -241,6 +267,9 @@ here first.
 - Grids collapse to one column on phones, keeping the reading order, with no horizontal page
   scroll. The Agents page has three columns on wide screens (agent list, chat, side panel).
 - Stat strips are tiles separated by 1px `{colors.line}` gaps inside one rounded frame.
+- The Live view is the one page outside the centered column: under its page header, a
+  `board-canvas` runs edge to edge and down to the bottom of the window, and the page itself
+  doesn't scroll. Its phone layout starts under 640px.
 
 ## Elevation & Depth
 
@@ -299,8 +328,10 @@ skeletons and small boxes.
 - Scrolling kicks the flock along with a spring: the scroll's tilt and sway stay small, a fast
   or long scroll never throws a sticker away, and the stickers settle back on their spots
   once the scroll stops.
+- On the `board-canvas`, Fit and zoom to a team glide for 240ms (ease-out); panning and
+  zooming by hand follow the pointer with no easing.
 - Under `prefers-reduced-motion`, nothing animates: every element renders in its final state,
-  the flock included.
+  the flock included, and the board jumps to its new view.
 
 ## Voice & Content Strategy
 
@@ -335,6 +366,39 @@ skeletons and small boxes.
   width. The box reaches past the control and must not reach another one: a control narrower or
   shorter than 44px gets a 44px slot, or its neighbours sit 44px apart centre to centre (the chat
   header's actions, a memory's actions, the (?) help's 32px slot plus a 6px gap).
+- `board-canvas`: the Live view's ground: `{colors.ink-900}` with a grid of 1px dots (white at
+  8%, 22px apart at 100%, hidden under 40%) and a `{colors.line}` top border. Scroll or drag
+  moves what is on it; ⌘/Ctrl-scroll or pinch zooms around the pointer. Everything on it
+  scales except a `board-frame`'s caption and the `zoom-control`.
+- `board-frame`: a team on the board: `{colors.ink-950}` at 72%, a `{colors.line}` border,
+  `{rounded.2xl}`, `{spacing.xl}` padding, 600px wide (on a phone: `{spacing.lg}` padding, 372px
+  wide). The Lead is its `Sticker` alone at 72px, top left, with no box, its `state-mark` on
+  its top-right corner and its name and activity in the browser's tooltip; on a phone, where
+  nothing hovers, it is 56px with its name and state `chip` beside it. Hub lines run from the
+  sticker to the cards that are working (`{colors.line-strong}`), need you (`{colors.warn}`) or
+  failed (`{colors.bad}`). The frame's caption sits above its top-left corner and never scales:
+  the team's name in `{typography.label}` (weight 500, `{colors.fg}`), then its counts in
+  `{typography.meta}`, each after a 6px dot ("4 working" in `{colors.accent}`, "1 needs you" in
+  `{colors.warn}`, "1 error" in `{colors.bad}`). Narrower than 250px on screen, the counts drop
+  their words, and the name truncates first.
+- `far-card`: an agent's card while the board is under 60%: its `Sticker` at 46px and its name
+  in `{typography.page-title}`, in the near card's size and place (60px high, `{rounded.xl}`).
+  The state is the card itself, with its `state-mark` at the right end: Needs you is filled
+  `{colors.warn}` and Error filled `{colors.bad}`, both with `{colors.ink-950}` text; Working has
+  a 2px `{colors.accent}` border at 60%; Waiting keeps the near card's surface with its name in
+  `{colors.fg-2}`; Idle is at 50% opacity with no mark. Its tooltip and accessible name carry
+  the whole line ("Kiln Dev, Needs you: Asks to run gh pr merge").
+- `state-mark`: the icon that pairs a state's colour where its word has no room: an exclamation
+  mark in a circle for Needs you, a warning triangle for Error, a pulsing `{colors.accent}` dot
+  for Working, a hollow `{colors.fg-3}` ring for Waiting, nothing for Idle. On a `far-card` it is
+  22px in `{colors.ink-950}` on the fill, or a 14px dot. On the Lead's sticker it is a badge: a
+  22px disc of the state's colour with the glyph in `{colors.ink-950}` (a 12px dot for Working
+  and Waiting), ringed 3px in `{colors.ink-950}`, and 1.5 times that while the board is far.
+- `zoom-control`: the board's floating pill, 16px from the bottom right: − , the percentage
+  (`{typography.meta}`; a click goes to 100%), + , a hairline, then the fit icon with the word
+  "Fit" (`{typography.body-sm}`, `{colors.fg}`). Its buttons are 30px in a 36px pill, on
+  `{colors.ink-800}` with a `{colors.line-strong}` border and the shadow floating things get. On
+  a phone it is "Fit" alone, 44px high.
 - `Sticker`: an agent's face (its avatar SVG with a white die-cut border, and the hat on the
   Lead). Wherever an agent is named in a row, its sticker replaces a plain dot; clicking it
   opens the agent.

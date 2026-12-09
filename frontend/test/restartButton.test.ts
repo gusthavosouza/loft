@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { endsSent, heldRestart, restartDisabled, restartHeld } from "../src/lib/restartButton.ts";
+import { endsSent, heldRestart, heldRuns, restartDisabled, restartHeld } from "../src/lib/restartButton.ts";
 
 const s = (running_agents: number, why: string | null = null) => ({ running_agents, why });
 
@@ -33,6 +33,13 @@ test("a restart held by runs says how many, with no log", () => {
   assert.deepEqual(heldRestart("runs", 1), { text: "Waiting for 1 run to finish before restarting", log: null });
   const since = "2026-12-04T10:00:00Z";
   assert.deepEqual(restartHeld({ before_restart: { what: "runs", since }, running_agents: 3 }), { text: "Waiting for 3 runs to finish before restarting", log: null, since });
+});
+
+test("it says how many new runs wait for the restart (#1131)", () => {
+  const since = "2026-12-04T10:00:00Z";
+  assert.equal(restartHeld({ before_restart: { what: "runs", since }, running_agents: 2, held_runs: 3 })?.text, "Waiting for 2 runs to finish before restarting; 3 new runs wait for it");
+  assert.equal(heldRestart("runs", 1, 1).text, "Waiting for 1 run to finish before restarting; 1 new run waits for it");
+  assert.equal(heldRuns(0), "");
 });
 
 test("the wait shows whenever before_restart is set, also while still updating", () => {

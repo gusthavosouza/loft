@@ -517,12 +517,18 @@ async fn ensure_labels(state: &AppState, slug: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// [`login`] as read already for the current token, without asking GitHub.
+pub(crate) fn known_login(state: &AppState) -> Option<String> {
+    let token = crate::github::token(state).unwrap_or_default();
+    state.publish_known.logins.lock().unwrap_or_else(|e| e.into_inner()).get(&token).cloned()
+}
+
 /// The login of the token's user: everything Loft publishes is assigned to them.
 pub(crate) async fn login(state: &AppState) -> Result<String, String> {
-    let token = crate::github::token(state).unwrap_or_default();
-    if let Some(l) = state.publish_known.logins.lock().unwrap_or_else(|e| e.into_inner()).get(&token) {
-        return Ok(l.clone());
+    if let Some(l) = known_login(state) {
+        return Ok(l);
     }
+    let token = crate::github::token(state).unwrap_or_default();
     let me_gh = crate::github::get(state, "/user").await.map_err(|e| format!("Couldn't read the GitHub user of Loft's token: {e}"))?;
     let l = me_gh["login"].as_str().ok_or("GitHub didn't say who the token belongs to.")?.to_string();
     state.publish_known.logins.lock().unwrap_or_else(|e| e.into_inner()).insert(token, l.clone());
@@ -826,36 +832,56 @@ pub(crate) async fn close_ticket(state: &AppState, project: &str, by: &Agent, sl
     let shas: Vec<String> = commits.iter().map(|c| format!("`{}`", &c[..7])).collect();
     let part = pr.map(|p| format!(", part of #{p}")).unwrap_or_default();
     let comment = format!("Done in {}{part}.", shas.join(", "));
-    // Posted this same comment but the close failed: the retry doesn't comment twice. Keyed by the
-    // comment so the reply always names a comment that is on the ticket. A record older than the
-    // ticket's last close (by hand on GitHub, then reopened) belongs to an earlier round.
-    let key = format!("{n} {comment}");
-    let rfc = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
-    let last_closed = i["closed_at"].as_str().and_then(rfc);
-    let posted = state.db.published_issue_at(&slug, "close_comment", &key).ok().flatten().and_then(|t| rfc(&t));
-    if !posted.is_some_and(|p| last_closed.is_none_or(|c| p > c)) {
-        crate::github::request(state, reqwest::Method::POST, &format!("/repos/{slug}/issues/{n}/comments"), Some(json!({ "body": comment })))
-            .await
-            .map_err(|e| format!("Couldn't comment on #{n}, so it wasn't closed: {e}"))?;
-        let _ = state.db.record_published_issue(&slug, "close_comment", &key, n);
-    }
-    let closed = crate::github::request(state, reqwest::Method::PATCH, &format!("/repos/{slug}/issues/{n}"), Some(json!({ "state": "closed", "state_reason": "completed" })))
-        .await
-        .map_err(|e| format!("Commented on #{n} but couldn't close it: {e}. Loft tries the close again on its next poll."))?;
-    // Closed: a close after a reopen comments again, whichever comments the failed tries left.
-    let _ = state.db.forget_published_issues_of(&slug, "close_comment", n);
-    // The mirror leaves an issue someone is working on open when GitHub closes it; this close is the work's end.
-    if let Some((mut t, _)) = crate::mirror::bring_in(state, project.trim(), &slug, &closed)
-        && t.status != "done"
-    {
-        crate::tasks::set_status(state, &mut t, "done", &by.id, Some(&format!("Closed by Loft: {}'s work passed review", by.name)));
-    }
+    let unlabelled = match comment_and_close(state, project, &slug, n, &i, &comment, "close_comment", &by.id, &format!("Closed by Loft: {}'s work passed review", by.name)).await {
+        Ok(unlabel) => unlabel.map(|e| format!("\nThe ticket is closed, but Loft {e}.")),
+        Err(CloseFailed::Comment(e)) => return Err(format!("Couldn't comment on #{n}, so it wasn't closed: {e}")),
+        Err(CloseFailed::Close(e)) => return Err(format!("Commented on #{n} but couldn't close it: {e}. Loft tries the close again on its next poll.")),
+    };
     state.emit(crate::state::Event::Issues { project: project.trim().to_string() });
     let ready = match ready_when_last(state, &slug, n, i["body"].as_str().unwrap_or("")).await {
         Ok(line) => line.unwrap_or_default(),
         Err(e) => format!("\nThe ticket is closed, but {e}."),
     };
-    Ok(format!("Closed #{n} as completed with the comment \"{comment}\": https://github.com/{slug}/issues/{n}{ready}"))
+    Ok(format!("Closed #{n} as completed with the comment \"{comment}\": https://github.com/{slug}/issues/{n}{}{ready}", unlabelled.unwrap_or_default()))
+}
+
+/// Where [`comment_and_close`] failed: at the comment (nothing was done) or at the close (the comment is on the issue).
+pub(crate) enum CloseFailed {
+    Comment(String),
+    Close(String),
+}
+
+/// Comments `comment` on open issue #n of `slug` (`i`, as GitHub has it) and closes it as completed. Then takes
+/// `in-progress` off it (it tells other Lofts the issue is being built: a closed one isn't) and marks its Loft issue in
+/// `project` done, as `by`'s with `note`. The comment is posted once: a retry after a failed close doesn't comment
+/// twice. Its record, under `kind`, is keyed by the comment, so the reply always names a comment that is on the issue;
+/// one older than the issue's last close (by hand on GitHub, then reopened) belongs to an earlier round. Ok carries
+/// what went wrong taking `in-progress` off, if anything.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn comment_and_close(state: &AppState, project: &str, slug: &str, n: i64, i: &Value, comment: &str, kind: &str, by: &str, note: &str) -> Result<Option<String>, CloseFailed> {
+    let key = format!("{n} {comment}");
+    let rfc = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    let last_closed = i["closed_at"].as_str().and_then(rfc);
+    let posted = state.db.published_issue_at(slug, kind, &key).ok().flatten().and_then(|t| rfc(&t));
+    if !posted.is_some_and(|p| last_closed.is_none_or(|c| p > c)) {
+        crate::github::request(state, reqwest::Method::POST, &format!("/repos/{slug}/issues/{n}/comments"), Some(json!({ "body": comment })))
+            .await
+            .map_err(|e| CloseFailed::Comment(e.to_string()))?;
+        let _ = state.db.record_published_issue(slug, kind, &key, n);
+    }
+    let closed = crate::github::request(state, reqwest::Method::PATCH, &format!("/repos/{slug}/issues/{n}"), Some(json!({ "state": "closed", "state_reason": "completed" })))
+        .await
+        .map_err(|e| CloseFailed::Close(e.to_string()))?;
+    // Closed: a close after a reopen comments again, whichever comments the failed tries left.
+    let _ = state.db.forget_published_issues_of(slug, kind, n);
+    let unlabelled = if crate::delivery::issue_has_label(i, "in-progress") { crate::delivery::unlabel_issue(state, slug, n, "in-progress").await.err() } else { None };
+    // The mirror leaves an issue someone is working on open when GitHub closes it; this close is the work's end.
+    if let Some((mut t, _)) = crate::mirror::bring_in(state, project.trim(), slug, &closed)
+        && t.status != "done"
+    {
+        crate::tasks::set_status(state, &mut t, "done", by, Some(note));
+    }
+    Ok(unlabelled)
 }
 
 /// After ticket #number closed: notes it on its Delivery (found by the ticket, or for a ticket the
@@ -1807,6 +1833,13 @@ pub(crate) mod tests {
             "number": n, "id": n * 100, "title": format!("Ticket {n}"), "body": body, "state": state, "state_reason": if state == "closed" { json!("completed") } else { Value::Null },
             "labels": [{ "name": "ready-for-agent" }], "html_url": format!("https://github.com/{slug}/issues/{n}"), "updated_at": format!("2026-10-31T00:00:0{}Z", if state == "closed" { 1 } else { 0 }),
         })
+    }
+
+    /// Spec #n on `slug` titled `title`, as GitHub gives it once published: its Owner is Loft's user, `octo-me`.
+    fn gh_spec(slug: &str, n: i64, title: &str) -> Value {
+        let mut spec = gh_ticket(slug, n, "open", "## Problem Statement\n\nIt hurts.");
+        (spec["title"], spec["labels"], spec["assignees"]) = (json!(title), json!([{ "name": "spec" }]), json!([{ "login": "octo-me" }]));
+        spec
     }
 
     /// What closing a ticket whose reviewers all passed does, as `a`'s work.
@@ -3444,7 +3477,7 @@ pub(crate) mod tests {
 
         start_ui_grill(State(st.clone()), Path((a.id.clone(), summary(&st, &a).id)), axum::extract::Query(UiGrillQuery { entry: 0 })).await.unwrap();
         assert_eq!(crate::delivery::delivery_json(&st, &d_of())["ui_grill"]["agent_name"], "Iris");
-        let err = crate::delivery::start(&st, &d_of().repo, d_of().spec, "").await.err().unwrap();
+        let err = crate::delivery::start(&st, &d_of().repo, d_of().spec, "", None, None).await.err().unwrap();
         assert_eq!(err, "The Delivery didn't start: the UI grill of spec \"Offline mode\" is still running with Iris. Start it once that grill ends, or stop the grill first.");
         // A UI grill on another spec, or on the same number in another repo, is none of its business.
         assert!(crate::grill::ui_grill_on(&st, "", 0, "some-other-issue").is_none());
@@ -3668,6 +3701,8 @@ pub(crate) mod tests {
         let a = planner_on(st, name, Some(&format!("git@github.com:{slug}.git")));
         let numbers: Vec<i64> = (0..tickets.len() as i64).map(|i| 41 + i).collect();
         tickets_repo(fake, &slug, 40, &[&[40][..], &numbers].concat());
+        // The spec as Start reads it on GitHub.
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, gh_spec(&slug, 40, "Rounds"));
         setup(fake, &slug);
         // The mirror's catch-up after publishing finds the spec PR still a draft. Its mergeability is known, so
         // tracking it starts no background re-read that could take a reply a test queued for later.
@@ -3840,6 +3875,8 @@ pub(crate) mod tests {
         for n in [41, 51] {
             fake.route("POST", &format!("/repos/{slug}/issues/{n}/labels"), 200, json!([{ "name": "in-progress" }]));
         }
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, gh_spec(slug, 40, "First"));
+        fake.route("GET", &format!("/repos/{slug}/issues/50"), 200, gh_spec(slug, 50, "Second"));
         crate::grill::tests::round(&st, &a, &["Spec?"]).unwrap();
         crate::grill::tests::send(&st, &a).unwrap();
         publish(&st, &a, "First").await.unwrap();
@@ -3890,10 +3927,15 @@ pub(crate) mod tests {
         let (fake, st) = (fake_github(), state());
         let a = planner_on(&st, "same-no", None);
         let dev = busy(&st, "Builder", "same-no", "dev");
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
         for repo in ["octo/one", "octo/two"] {
             crate::delivery::record_spec(&st, repo, 1, "same-no", &a.id, "spec/1-x");
             crate::delivery::record_ticket(&st, repo, 1, 2, "Store", vec![]);
             fake.route("POST", &format!("/repos/{repo}/issues/2/labels"), 200, json!([{ "name": "in-progress" }]));
+            // Start reads the spec and its tickets on GitHub again first.
+            fake.route("GET", &format!("/repos/{repo}/issues/1"), 200, gh_spec(repo, 1, repo));
+            fake.route("GET", &format!("/repos/{repo}/issues/1/sub_issues"), 200, json!([gh_ticket(repo, 2, "open", "x")]));
+            fake.route("GET", &format!("/repos/{repo}/pulls"), 200, json!([]));
         }
         let entry = |repo: &str| json!({ "repo": repo, "spec": { "number": 1, "title": repo, "url": "" }, "tickets": [], "delivery": { "repo": repo, "spec": 1 } });
         let mut card = entry("octo/one");
@@ -4123,6 +4165,53 @@ pub(crate) mod tests {
         crate::delivery::retry(&st, "octo/dl-dots").await;
         assert_eq!(delivery(&st, "octo/dl-dots").tickets[0].waiting_on, ["../..#987654"]);
         assert_eq!(reads(), before, "none for the dot-segment name");
+    }
+
+    /// Spec #40's tickets as GitHub lists them now, each `(number, state, labels)`.
+    fn subs_now(fake: &Fake, slug: &str, tickets: &[(i64, &str, &[&str])]) {
+        let subs: Vec<Value> = tickets
+            .iter()
+            .map(|(n, state, labels)| {
+                let mut x = gh_ticket(slug, *n, state, "x");
+                x["labels"] = json!(labels.iter().map(|l| json!({ "name": l })).collect::<Vec<_>>());
+                x
+            })
+            .collect();
+        fake.route("GET", &format!("/repos/{slug}/issues/40/sub_issues"), 200, json!(subs));
+    }
+
+    #[tokio::test]
+    async fn the_cards_start_never_hands_out_a_ticket_labelled_in_progress_on_github() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/dl-card-busy";
+        let (a, m) = planned(&st, &fake, "dl-card-busy", vec![ticket("Store", &[]), ticket("API", &[])]).await;
+        let dev = busy(&st, "Builder", "dl-card-busy", "dev");
+        // Another Loft's Delivery took #41 since it was published.
+        subs_now(&fake, slug, &[(41, "open", &["ready-for-agent", "in-progress"]), (42, "open", &["ready-for-agent"])]);
+
+        press(&st, &a, &m).await.unwrap();
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty(), "#41 is built elsewhere");
+        assert_eq!(posts(&fake, slug, "issues/42/labels"), [json!({ "labels": ["in-progress"] })]);
+        assert!(woken(&st, &dev)[0].contains("build ticket #42 \"API\""));
+        let d = st.db.get_delivery(slug, 40).unwrap().unwrap();
+        let t = d.ticket(41).unwrap();
+        assert_eq!((t.state.as_str(), t.skipped.as_str(), d.current), ("elsewhere", "is labelled in-progress", Some(42)));
+    }
+
+    #[tokio::test]
+    async fn the_cards_start_counts_a_ticket_closed_on_github_since_it_was_published_as_done() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/dl-card-closed";
+        let (a, m) = planned(&st, &fake, "dl-card-closed", vec![ticket("Store", &[]), ticket("API", &["Store"])]).await;
+        let dev = busy(&st, "Builder", "dl-card-closed", "dev");
+        subs_now(&fake, slug, &[(41, "closed", &["ready-for-agent"]), (42, "open", &["ready-for-agent"])]);
+
+        press(&st, &a, &m).await.unwrap();
+        // #41 is done, so #42, which it blocked, goes first.
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty());
+        assert_eq!(posts(&fake, slug, "issues/42/labels"), [json!({ "labels": ["in-progress"] })]);
+        assert!(woken(&st, &dev)[0].contains("build ticket #42 \"API\""));
+        assert_eq!(standing(&st, slug, 41), ("closed".into(), Some(42), None));
     }
 
     #[tokio::test]
@@ -4617,6 +4706,21 @@ pub(crate) mod tests {
         assert!(woken(&st, &lead).last().is_some_and(|p| p.contains("The Delivery stalled")));
     }
 
+    /// After a restart Loft made on purpose (Restart, an update: #1131) the brakes don't hold the resume back, and it
+    /// doesn't count: updates close together aren't a crash loop.
+    #[tokio::test]
+    async fn a_planned_restart_is_resumed_past_the_brakes_and_not_counted() {
+        let (st, slug, _, first) = auto_resume_team("dl-auto-planned").await;
+        crate::delivery::update(&st, &slug, 40, |d| d.auto_resumes = vec![crate::db::now(), crate::db::now()]);
+        st.rt.lock().unwrap().planned_restart = true;
+        let lost = crate::delivery::stall_lost_runs(&st);
+        assert_eq!(lost, [(slug.clone(), 40)]);
+        crate::delivery::resume_after_restart(&st, lost).await;
+        let d = delivery(&st, &slug);
+        assert_eq!((d.state.as_str(), d.auto_resumes.len()), ("running", 2));
+        assert!(woken(&st, &first).last().is_some_and(|p| p.contains("This is a resume")));
+    }
+
     #[tokio::test]
     async fn the_start_up_resume_leaves_a_delivery_that_left_its_quiet_stall() {
         let ask = crate::db::StallAsk { agent: "x".into(), ticket: Some(41), question: "Which table?".into(), text: "Which table?".into() };
@@ -5020,10 +5124,22 @@ pub(crate) mod tests {
         assert!(err.1.starts_with("The Delivery didn't start. Couldn't label #41 `in-progress`: GitHub 502"), "{}", err.1);
         assert!(woken(&st, &dev).is_empty());
         assert_eq!(st.db.get_delivery(slug, 40).unwrap().unwrap().state, "planned", "a later press can still start it");
+        // The group's reviewer roles nobody fills are said only once the Delivery starts.
+        assert_eq!(outside_lines(&st, slug), Vec::<String>::new());
 
         crate::delivery::update(&st, slug, 40, |d| d.tickets[0].blocked_by = vec![99]);
         let err = press(&st, &a, &m).await.unwrap_err();
-        assert_eq!(err.1, "Spec #40 has no ticket ready to start: every open ticket is blocked by another.");
+        assert!(err.1.contains("has no ticket ready to start"), "{}", err.1);
+        assert_eq!(outside_lines(&st, slug), Vec::<String>::new());
+
+        // Pressed again once GitHub takes the label: it starts, and each line is there once.
+        crate::delivery::update(&st, slug, 40, |d| d.tickets[0].blocked_by = vec![]);
+        fake.route("POST", &format!("/repos/{slug}/issues/41/labels"), 200, json!([{ "name": "in-progress" }]));
+        press(&st, &a, &m).await.unwrap();
+        assert!(woken(&st, &dev).last().is_some_and(|w| w.contains("#41")), "{:?}", woken(&st, &dev));
+        let lines = outside_lines(&st, slug);
+        assert_eq!(lines.len(), 3, "QA, Security and the Code reviewer: {lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("The dl-fail group has no ") && l.contains("nobody in dl-fail has one either")), "{lines:?}");
     }
 
     /// Where a Delivery stands on ticket #n: its state, the current ticket, and the next one to start.
@@ -5346,6 +5462,25 @@ pub(crate) mod tests {
         let w = woken(&st, &dev);
         assert_eq!(w.len(), dev_wakes + 1);
         assert!(w.last().unwrap().contains("build ticket #42 \"API\""), "{w:?}");
+    }
+
+    #[tokio::test]
+    async fn a_ticket_the_delivery_closes_loses_in_progress() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/rv-unlabel";
+        let (dev, team) = building(&st, &fake, "rv-unlabel", &["qa"]).await;
+        let mut open = gh_ticket(slug, 41, "open", "## What to build\n\nStore.");
+        open["labels"] = json!([{ "name": "ready-for-agent" }, { "name": "in-progress" }]);
+        fake.route("GET", &format!("/repos/{slug}/issues/41"), 200, open);
+        let label = format!("/repos/{slug}/issues/41/labels/in-progress");
+        fake.route("DELETE", &label, 200, json!([{ "name": "ready-for-agent" }]));
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert!(fake.seen(&label).is_empty(), "still being built");
+
+        let out = tool(&st, &team[0], "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert!(out.contains("Closed #41 as completed") && !out.contains("in-progress"), "{out}");
+        assert_eq!(fake.seen(&label).iter().map(|s| s.method.as_str()).collect::<Vec<_>>(), ["DELETE"]);
+        assert_eq!(standing(&st, slug, 41), ("closed".into(), Some(42), None));
     }
 
     #[tokio::test]
@@ -6921,10 +7056,10 @@ pub(crate) mod tests {
         assert!(start(t45.id).await.unwrap_err().1.starts_with("#45 is part of a spec on GitHub"));
     }
 
-    /// Spec #40 on GitHub as `sub_issues` lists it and its Loft issue, with no Delivery yet.
+    /// Spec #40 on GitHub as `sub_issues` lists it and its Loft issue, with no Delivery yet. Its Owner is Loft's user.
     fn spec_40_on(st: &AppState, fake: &Fake, project: &str, slug: &str, subs: Value) -> crate::db::Task {
-        let mut spec = gh_ticket(slug, 40, "open", "## Problem Statement\n\nIt hurts.");
-        (spec["title"], spec["labels"]) = (json!("Rounds"), json!([{ "name": "spec" }]));
+        let spec = gh_spec(slug, 40, "Rounds");
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
         fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, spec.clone());
         fake.route("GET", &format!("/repos/{slug}/issues/40/sub_issues"), 200, subs);
         fake.route("POST", &format!("/repos/{slug}/issues/41/labels"), 200, json!([]));
@@ -7563,7 +7698,7 @@ pub(crate) mod tests {
         busy(&st, "Builder", "sneaky", "dev");
         let d = crate::delivery::local_of(&st, "sneaky", "spec-id").unwrap();
 
-        let Err(err) = crate::delivery::start(&st, &d.repo, d.spec, "").await else { panic!("started in an agent's workspace") };
+        let Err(err) = crate::delivery::start(&st, &d.repo, d.spec, "", None, None).await else { panic!("started in an agent's workspace") };
         assert_eq!(err, "The Delivery didn't start: the project folder of sneaky isn't a git repo of its own in the projects folder, so Loft won't run git there.");
         assert!(git_in(&inside, &["branch", "--list", "spec/*"]).is_empty(), "no branch was made there");
         crate::delivery::update(&st, &d.repo, d.spec, |d| (d.state, d.base) = ("ready".into(), "main".into()));
@@ -7975,12 +8110,12 @@ pub(crate) mod tests {
         v["items"].as_array().unwrap().iter().filter(|i| i["type"] == "delivery_stalled").cloned().collect()
     }
 
-    /// The spec's Loft issue, as the mirror brings it in. The fake answers for it too: publishing the tickets
-    /// started a full read in the background, which asks about a linked issue it didn't list and, on a 404,
-    /// deletes it.
+    /// The spec's Loft issue, as the mirror brings it in, the user's (its Owner, as publishing makes it). The fake
+    /// answers for it too: publishing the tickets started a full read in the background, which asks about a linked
+    /// issue it didn't list and, on a 404, deletes it.
     fn spec_issue(st: &AppState, fake: &Fake, project: &str, slug: &str) -> crate::db::Task {
         let mut spec = gh_ticket(slug, 40, "open", "Spec.");
-        (spec["title"], spec["labels"]) = (json!("Rounds"), json!([{ "name": "spec" }]));
+        (spec["title"], spec["labels"], spec["assignees"]) = (json!("Rounds"), json!([{ "name": "spec" }]), json!([{ "login": "octo-me" }]));
         fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, spec.clone());
         crate::mirror::bring_in(st, project, slug, &spec).unwrap().0
     }
@@ -8568,6 +8703,441 @@ pub(crate) mod tests {
         assert!(stalled_items(&st).is_empty(), "no stall item, so no push");
     }
 
+    // ---- A Delivery's team is the group (#653) ----
+
+    /// An agent with `role` in `group`, whose only project is `project`, with a run going so Loft's wakes queue.
+    fn grouped(st: &AppState, name: &str, group: &str, project: &str, role: &str) -> Agent {
+        let mut x = busy(st, name, project, role);
+        (x.group, x.projects) = (group.into(), vec![project.into()]);
+        st.db.save_agent(&x).unwrap();
+        x
+    }
+
+    #[tokio::test]
+    async fn the_groups_lead_hands_a_ticket_to_a_dev_of_the_group_without_the_project_and_refuses_another_groups() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/grp-hand";
+        // The project is another group's too: its Lead and Dev come first in the list, and have the project.
+        let far_lead = grouped(&st, "Far Lead", "far", "grp-hand", "lead");
+        let far_dev = grouped(&st, "Far Dev", "far", "grp-hand", "dev");
+        // The publishing planner's group: its Lead and Dev don't have the project.
+        let lead = grouped(&st, "Lofty", "grp-hand", "lead-home", "lead");
+        let dev = grouped(&st, "Builder", "grp-hand", "dev-home", "dev");
+        let (a, m) = planned(&st, &fake, "grp-hand", vec![ticket("Store", &[]), ticket("API", &[])]).await;
+        assert_eq!(a.group, "grp-hand");
+        assert_eq!(delivery(&st, slug).group, "grp-hand", "the spec stays with the group of the agent that published it");
+        for n in [41, 42] {
+            fake.route("POST", &format!("/repos/{slug}/issues/{n}/comments"), 201, json!({}));
+            fake.route("GET", &format!("/repos/{slug}/issues/{n}"), 200, gh_ticket(slug, n, "open", "## What to build\n\nX."));
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, gh_ticket(slug, n, "closed", "## What to build\n\nX."));
+        }
+        ci_on(&fake, slug, "spec/40-rounds", json!([]));
+
+        // Start delivery wakes the group's Lead, with the group's Devs only.
+        let v = press(&st, &a, &m).await.unwrap();
+        assert_eq!(v["message"]["meta"]["grill"]["end_card"]["delivery"]["started"]["agent_name"], "Lofty");
+        let w = woken(&st, &lead);
+        assert!(w.len() == 1 && w[0].contains("Builder: free") && !w[0].contains("Far Dev"), "{w:?}");
+        assert!(woken(&st, &far_lead).is_empty() && woken(&st, &far_dev).is_empty());
+
+        // Another group's Dev is refused, and another group's Lead has no say, project or not.
+        let assign = |n: i64, dev: &str| json!({ "ticket": n, "dev": dev });
+        assert_eq!(tool(&st, &lead, "assign_ticket", assign(41, "Far Dev")).await.unwrap_err(), "\"Far Dev\" isn't a Dev on your team.");
+        assert!(tool(&st, &far_lead, "assign_ticket", assign(41, "Far Dev")).await.unwrap_err().contains("isn't a ticket of a Delivery on your team"));
+        assert!(woken(&st, &far_dev).is_empty());
+
+        // The group's Dev takes it without the project, and hands it in from there.
+        tool(&st, &lead, "assign_ticket", assign(41, "builder")).await.unwrap();
+        assert!(woken(&st, &dev).last().is_some_and(|p| p.contains("build ticket #41 \"Store\"")), "{:?}", woken(&st, &dev));
+        let out = tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert!(out.contains("#41"), "{out}");
+        assert_ne!(delivery(&st, slug).tickets[0].state, "started");
+        assert!(tool(&st, &far_dev, "submit_ticket", json!({ "number": 42, "commits": ["0123abcd"] })).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_groups_lead_starts_and_resumes_a_delivery_of_a_project_only_its_group_has() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/grp-start";
+        let planner = planner_on(&st, "grp-start", Some(&format!("git@github.com:{slug}.git")));
+        spec_pr_on(&fake, slug);
+        let lead = grouped(&st, "Lofty", "grp-start", "lead-home", "lead");
+        let dev = grouped(&st, "Builder", "grp-start", "dev-home", "dev");
+        let far = grouped(&st, "Far Lead", "far", "far-home", "lead");
+        let spec = spec_40_on(&st, &fake, "grp-start", slug, json!([gh_ticket(slug, 41, "open", "x")]));
+        // The option stays per project: the Delivery's, not the Lead's.
+        lead_may_resume(&st, "far-home", true).await;
+        assert!(!lead_tool_names(&st, &lead).contains(&"start_delivery".into()));
+        assert!(tool(&st, &lead, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err().contains("off"));
+        lead_may_resume(&st, "grp-start", true).await;
+        assert!(lead_tool_names(&st, &lead).contains(&"start_delivery".into()) && lead_tool_names(&st, &lead).contains(&"resume_delivery".into()));
+
+        assert!(tool(&st, &far, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err().contains("project you lead"));
+        let out = tool(&st, &lead, "start_delivery", json!({ "ticket": 40, "reason": "the user approved it" })).await.unwrap();
+        assert!(out.starts_with("Started the Delivery of spec \"Rounds\""), "{out}");
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.group.as_str()), ("running", "grp-start"), "no planner: the only group whose agents have the project");
+        assert_eq!(start_lines(&st, &spec).len(), 1);
+        assert!(woken(&st, &lead).iter().any(|w| w.contains("hand out its tickets") && w.contains("Builder: free")), "{:?}", woken(&st, &lead));
+        tool(&st, &lead, "assign_ticket", json!({ "ticket": 41, "dev": "Builder" })).await.unwrap();
+        assert!(woken(&st, &dev).last().is_some_and(|p| p.contains("build ticket #41")));
+        assert!(woken(&st, &planner).is_empty());
+
+        // The Dev's run fails: the group's Lead resumes it; another group's Lead can't.
+        run_starts(&st, &dev);
+        crate::delivery::run_ended_with(&st, &dev.id, Some("boom")).await;
+        assert_eq!(delivery(&st, slug).state, "stalled");
+        lead_may_resume(&st, "far-home", true).await;
+        assert!(tool(&st, &far, "resume_delivery", json!({ "ticket": 40 })).await.unwrap_err().contains("on your team"));
+        tool(&st, &lead, "resume_delivery", json!({ "ticket": 40 })).await.unwrap();
+        assert_eq!(delivery(&st, slug).state, "running");
+        assert_eq!(thread(&st, &spec).len(), 1);
+    }
+
+    /// A spec #40 on `octo/{name}` published by its group's planner (group `name`), with tickets #41 and #42 its fake
+    /// answers.
+    async fn grp_spec(st: &AppState, fake: &Fake, name: &str) -> (Agent, crate::db::Message) {
+        let slug = &format!("octo/{name}");
+        let (a, m) = planned(st, fake, name, vec![ticket("Store", &[]), ticket("API", &[])]).await;
+        for n in [41, 42] {
+            fake.route("POST", &format!("/repos/{slug}/issues/{n}/comments"), 201, json!({}));
+            fake.route("GET", &format!("/repos/{slug}/issues/{n}"), 200, gh_ticket(slug, n, "open", "## What to build\n\nX."));
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, gh_ticket(slug, n, "closed", "## What to build\n\nX."));
+        }
+        ci_on(fake, slug, "spec/40-rounds", json!([]));
+        (a, m)
+    }
+
+    /// The Dev's main project `home` on GitHub (octo/`home`), with a Delivery of its own (spec 30, in `state`, made
+    /// from the group's on octo/`group`) whose #41 `builder` builds, in `ticket` state.
+    fn home_41(st: &AppState, group: &str, home: &str, builder: &crate::db::Agent, state: &str, ticket: &str) {
+        let dir = st.settings.boot().projects_dir.join(home);
+        assert!(dir.starts_with(std::env::temp_dir()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", &format!("git@github.com:octo/{home}.git")]] {
+            assert!(crate::sys::command("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+        }
+        let mut d = delivery(st, &format!("octo/{group}"));
+        (d.repo, d.spec, d.project, d.group, d.planner, d.pr, d.state) = (format!("octo/{home}"), 30, home.into(), String::new(), builder.id.clone(), None, state.into());
+        d.tickets.retain(|t| t.number == 41);
+        (d.tickets[0].state, d.tickets[0].agent) = (ticket.into(), builder.id.clone());
+        st.db.save_delivery(&d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_groups_dev_hands_in_the_groups_ticket_when_its_main_project_has_a_ticket_with_the_same_number() {
+        let (fake, st) = (fake_github(), state());
+        let lead = grouped(&st, "Lofty", "grp-same", "lead-home", "lead");
+        let dev = grouped(&st, "Builder", "grp-same", "dev-home", "dev");
+        let (a, m) = grp_spec(&st, &fake, "grp-same").await;
+        press(&st, &a, &m).await.unwrap();
+        tool(&st, &lead, "assign_ticket", json!({ "ticket": 41, "dev": "builder" })).await.unwrap();
+
+        // The Dev's main project runs a Delivery of its own whose #41 another Dev builds.
+        let other = busy(&st, "Other", "dev-home", "dev");
+        home_41(&st, "grp-same", "dev-home", &other, "running", "started");
+
+        // Its own #41 goes to the group's Delivery; the other Dev's #41 stays in the main project's.
+        let out = tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert!(out.contains("#41"), "{out}");
+        assert_ne!(delivery(&st, "octo/grp-same").tickets[0].state, "started");
+        assert_eq!(st.db.get_delivery("octo/dev-home", 30).unwrap().unwrap().tickets[0].state, "started");
+    }
+
+    #[tokio::test]
+    async fn a_groups_dev_hands_in_the_groups_ticket_when_it_built_a_ticket_with_the_same_number_in_its_main_project_before() {
+        let (fake, st) = (fake_github(), state());
+        let lead = grouped(&st, "Lofty", "grp-again", "lead-home", "lead");
+        let dev = grouped(&st, "Builder", "grp-again", "dev-again", "dev");
+        let (a, m) = grp_spec(&st, &fake, "grp-again").await;
+        press(&st, &a, &m).await.unwrap();
+        tool(&st, &lead, "assign_ticket", json!({ "ticket": 41, "dev": "builder" })).await.unwrap();
+
+        // The Dev built #41 of its main project's settled Delivery: the #41 it builds now is the group's.
+        home_41(&st, "grp-again", "dev-again", &dev, "settled", "closed");
+        let out = tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert!(out.contains("#41"), "{out}");
+        assert_ne!(delivery(&st, "octo/grp-again").tickets[0].state, "started");
+        assert_eq!(st.db.get_delivery("octo/dev-again", 30).unwrap().unwrap().tickets[0].state, "closed");
+    }
+
+    #[tokio::test]
+    async fn a_groups_delivery_takes_its_lead_and_devs_from_the_group_before_agents_with_no_group() {
+        let (fake, st) = (fake_github(), state());
+        // Agents with no group that have the project come first in the list.
+        let solo_lead = busy(&st, "Solo Lead", "grp-solo", "lead");
+        let solo_dev = busy(&st, "Solo Dev", "grp-solo", "dev");
+        let lead = grouped(&st, "Lofty", "grp-solo", "lead-home", "lead");
+        let dev = grouped(&st, "Builder", "grp-solo", "dev-home", "dev");
+        let (a, m) = grp_spec(&st, &fake, "grp-solo").await;
+        assert_eq!(delivery(&st, "octo/grp-solo").group, "grp-solo");
+
+        let v = press(&st, &a, &m).await.unwrap();
+        assert_eq!(v["message"]["meta"]["grill"]["end_card"]["delivery"]["started"]["agent_name"], "Lofty");
+        let w = woken(&st, &lead);
+        assert!(w.len() == 1 && w[0].contains("Builder: free") && !w[0].contains("Solo Dev"), "{w:?}");
+        assert!(woken(&st, &solo_lead).is_empty());
+        let assign = |dev: &str| json!({ "ticket": 41, "dev": dev });
+        assert!(tool(&st, &solo_lead, "assign_ticket", assign("builder")).await.unwrap_err().contains("isn't a ticket of a Delivery on your team"));
+        assert_eq!(tool(&st, &lead, "assign_ticket", assign("Solo Dev")).await.unwrap_err(), "\"Solo Dev\" isn't a Dev on your team.");
+        tool(&st, &lead, "assign_ticket", assign("builder")).await.unwrap();
+        assert!(woken(&st, &dev).last().is_some_and(|p| p.contains("build ticket #41")));
+        assert!(woken(&st, &solo_dev).is_empty());
+    }
+
+    #[tokio::test]
+    async fn agents_with_no_group_keep_the_team_of_the_project() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/grp-none";
+        let planner = planner_on(&st, "grp-none", Some(&format!("git@github.com:{slug}.git")));
+        st.db.update_agent(&planner.id, |a| a.group.clear()).unwrap();
+        spec_pr_on(&fake, slug);
+        let lead = busy(&st, "Lofty", "grp-none", "lead");
+        let dev = busy(&st, "Builder", "grp-none", "dev");
+        let stranger = busy(&st, "Stranger", "elsewhere", "dev");
+        let homeless = busy(&st, "Other Lead", "elsewhere", "lead");
+        spec_40_on(&st, &fake, "grp-none", slug, json!([gh_ticket(slug, 41, "open", "x")]));
+        lead_may_resume(&st, "grp-none", true).await;
+        lead_may_resume(&st, "elsewhere", true).await;
+
+        assert!(tool(&st, &homeless, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err().contains("project you lead"));
+        tool(&st, &lead, "start_delivery", json!({ "ticket": 40 })).await.unwrap();
+        assert_eq!(delivery(&st, slug).group, "", "no group: the team is the project's agents");
+        assert_eq!(tool(&st, &lead, "assign_ticket", json!({ "ticket": 41, "dev": "Stranger" })).await.unwrap_err(), "\"Stranger\" isn't a Dev on your team.");
+        assert!(tool(&st, &homeless, "assign_ticket", json!({ "ticket": 41, "dev": "Builder" })).await.is_err());
+        tool(&st, &lead, "assign_ticket", json!({ "ticket": 41, "dev": "Builder" })).await.unwrap();
+        assert!(woken(&st, &dev).last().is_some_and(|p| p.contains("build ticket #41")));
+        assert!(woken(&st, &stranger).is_empty());
+    }
+
+    // ---- A Delivery's reviewers are its group's (#654), a role it lacks the project's (#661) ----
+
+    /// The lines of spec #40's thread (on `slug`) about a reviewer role its group has no one in.
+    fn outside_lines(st: &AppState, slug: &str) -> Vec<String> {
+        let t = crate::delivery::delivery_task(st, &delivery(st, slug)).unwrap();
+        st.db.list_task_comments(&t.id, 100, None).unwrap().into_iter().filter(|c| c.kind == "status" && c.text.contains(" group has no ")).map(|c| c.text).collect()
+    }
+
+    #[tokio::test]
+    async fn a_groups_delivery_is_reviewed_by_its_groups_reviewers_and_borrows_a_role_the_group_lacks_from_the_project() {
+        let st = state();
+        let fake = own_fake(&st);
+        let (name, slug) = ("rv-group", "octo/rv-group");
+        // The project is another group's too: its reviewers, Lead and Dev come first in the list, and have the project.
+        let far_qa = grouped(&st, "Far QA", "far", name, "qa");
+        let far_sec = grouped(&st, "Far Shield", "far", name, "security");
+        let far_cr = grouped(&st, "Far Reviewer", "far", name, "code_reviewer");
+        let far_lead = grouped(&st, "Far Lead", "far", name, "lead");
+        let far_dev = grouped(&st, "Far Dev", "far", name, "dev");
+        // The planner's group has a QA and a Code reviewer, which don't have the project, and no Security.
+        let qa = grouped(&st, "Tester", name, "qa-home", "qa");
+        let cr = grouped(&st, "Checker", name, "cr-home", "code_reviewer");
+        let (dev, _) = building_both(&st, &fake, name, &[]).await;
+        assert_eq!(delivery(&st, slug).group, name);
+        // The spec's thread says which reviewer comes from outside the group, and from which group.
+        assert_eq!(outside_lines(&st, slug), ["The rv-group group has no Security, so Far Shield (Security of the far group) reviews its tickets for spec #40."]);
+
+        // The ticket waits for the group's QA and the project's Security: both are woken, the other group's QA isn't.
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert_eq!(serde_json::to_value(&delivery(&st, slug).tickets[0].verdicts).unwrap(), json!({ "ci": "pending", "qa": "pending", "security": "pending" }));
+        assert!(woken(&st, &qa).last().is_some_and(|w| w.contains("You are QA on this Delivery: review ticket #41")), "{:?}", woken(&st, &qa));
+        assert!(woken(&st, &far_sec).last().is_some_and(|w| w.contains("You are Security on this Delivery: review ticket #41")), "{:?}", woken(&st, &far_sec));
+        assert!(woken(&st, &far_qa).is_empty());
+
+        // The other group's Lead and Dev stay off the team.
+        assert!(tool(&st, &far_lead, "assign_ticket", json!({ "ticket": 42, "dev": "Far Dev" })).await.is_err());
+        assert!(woken(&st, &far_lead).is_empty() && woken(&st, &far_dev).is_empty());
+
+        // The other group's QA has the project, but its verdict isn't taken; the Security it lends is.
+        let posted = posts(&fake, slug, "issues/500/comments").len();
+        let err = tool(&st, &far_qa, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap_err();
+        assert_eq!(err, "The Delivery of spec #40 is delivered by the rv-group group, and you aren't on it: its own QA reviews it. Nothing was posted.");
+        assert_eq!(posts(&fake, slug, "issues/500/comments").len(), posted);
+        // A second Security with the project isn't the one lent: it's told which agent is.
+        let other_sec = grouped(&st, "Near Shield", "near", name, "security");
+        let err = tool(&st, &other_sec, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap_err();
+        assert_eq!(err, "The Delivery of spec #40 is delivered by the rv-group group, and you aren't on it: Far Shield (Security of the far group) reviews it. Nothing was posted.");
+        assert_eq!(posts(&fake, slug, "issues/500/comments").len(), posted);
+        tool(&st, &far_sec, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        tool(&st, &qa, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert_eq!(standing(&st, slug, 41).0, "closed");
+
+        // Every ticket closed: the group's Code reviewer does the final review of the spec PR.
+        tool(&st, &dev, "submit_ticket", json!({ "number": 42, "commits": ["0123abcd"] })).await.unwrap();
+        tool(&st, &far_sec, "review_ticket", json!({ "number": 42, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        tool(&st, &qa, "review_ticket", json!({ "number": 42, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert_eq!(delivery(&st, slug).step_state(), "final_review");
+        assert!(woken(&st, &cr).last().is_some_and(|w| w.contains("review the whole spec PR")), "{:?}", woken(&st, &cr));
+        assert!(woken(&st, &far_cr).is_empty());
+        let err = tool(&st, &far_cr, "review_ticket", json!({ "number": 500, "verdict": "pass", "notes": "ok" })).await.unwrap_err();
+        assert!(err.contains("you aren't on it: its own Code reviewer reviews it"), "{err}");
+        assert_eq!(delivery(&st, slug).state, "final_review");
+        tool(&st, &cr, "review_ticket", json!({ "number": 500, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert_eq!(delivery(&st, slug).state, "ready");
+    }
+
+    #[tokio::test]
+    async fn a_failed_review_run_of_the_groups_reviewer_is_resumed_with_the_group_reviewer() {
+        let st = state();
+        let fake = own_fake(&st);
+        let (name, slug) = ("rv-resume", "octo/rv-resume");
+        let far_qa = grouped(&st, "Far QA", "far", name, "qa");
+        let qa = grouped(&st, "Tester", name, "qa-home", "qa");
+        crate::project_settings::set(&st, name, "ticket_reviewers", &json!(["qa"]), None).unwrap();
+        let (dev, _) = building(&st, &fake, name, &[]).await;
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        // Its run fails: Resume wakes the group's QA again.
+        run_starts(&st, &qa);
+        run_starts(&st, &dev);
+        crate::delivery::run_ended(&st, &qa.id, false).await;
+        assert_eq!(delivery(&st, slug).state, "stalled");
+        let v = resume_from_needs_you(&st).await.unwrap();
+        assert_eq!(v["message"], "Resumed spec #40. Tester (QA) is reviewing #41 again.");
+        assert_eq!(woken(&st, &qa).len(), 1);
+        assert!(woken(&st, &far_qa).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_role_nobody_in_the_project_has_is_skipped_with_a_line_in_the_specs_thread() {
+        let st = state();
+        let fake = own_fake(&st);
+        let (name, slug) = ("rv-skip", "octo/rv-skip");
+        // The group has a QA and a Code reviewer; nobody, in any group or none, has a Security in the project.
+        let qa = grouped(&st, "Tester", name, "qa-home", "qa");
+        grouped(&st, "Checker", name, "cr-home", "code_reviewer");
+        grouped(&st, "Far Shield", "far", "far-home", "security");
+        let (dev, _) = building(&st, &fake, name, &[]).await;
+        assert_eq!(outside_lines(&st, slug), ["The rv-skip group has no Security, and nobody in rv-skip has one either, so spec #40 goes without a Security."]);
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert_eq!(serde_json::to_value(&delivery(&st, slug).tickets[0].verdicts).unwrap(), json!({ "ci": "pending", "qa": "pending" }));
+        assert!(woken(&st, &qa).last().is_some_and(|w| w.contains("review ticket #41")));
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_role_the_group_lacks_goes_to_an_agent_with_no_group_in_the_project_not_to_another_group() {
+        let st = state();
+        let fake = own_fake(&st);
+        let (name, slug) = ("rv-fill", "octo/rv-fill");
+        // Another group's QA has the project and comes first in the list.
+        let far_qa = grouped(&st, "Far QA", "far", name, "qa");
+        // The planner's group has no QA: an agent with no group that works in the project fills in.
+        let (dev, team) = building(&st, &fake, name, &["qa"]).await;
+        let qa = &team[0];
+        assert_eq!((delivery(&st, slug).group.as_str(), qa.group.as_str()), (name, ""));
+        tool(&st, &dev, "submit_ticket", submit_41()).await.unwrap();
+        assert!(woken(&st, qa).last().is_some_and(|w| w.contains("review ticket #41")), "{:?}", woken(&st, qa));
+        assert!(woken(&st, &far_qa).is_empty());
+        assert!(tool(&st, &far_qa, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap_err().contains("you aren't on it"));
+        tool(&st, qa, "review_ticket", json!({ "number": 41, "verdict": "pass", "notes": "ok" })).await.unwrap();
+        assert_eq!(standing(&st, slug, 41).0, "closed");
+    }
+
+    // ---- Start asks for the group when the project is in more than one (#655) ----
+
+    /// Start delivery on issue `id` with `?group=`.
+    async fn start_as(st: &AppState, id: &str, group: Option<&str>) -> Result<Value, crate::api::ApiError> {
+        let q = axum::extract::Query(serde_json::from_value(json!({ "group": group })).unwrap());
+        crate::delivery::start_from_issue_route(State(st.clone()), Path(id.into()), q).await.map(|j| j.0)
+    }
+
+    #[tokio::test]
+    async fn start_on_a_spec_nobody_planned_in_a_project_of_two_groups_asks_which_group_and_its_dev_gets_the_first_ticket() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/grp-pick";
+        // Group grp-pick (the planner_on agent and its Dev) and group far both work in the project.
+        planner_on(&st, "grp-pick", Some(&format!("git@github.com:{slug}.git")));
+        spec_pr_on(&fake, slug);
+        let near = grouped(&st, "Near Dev", "grp-pick", "grp-pick", "dev");
+        let far = grouped(&st, "Far Dev", "far", "grp-pick", "dev");
+        let spec = spec_40_on(&st, &fake, "grp-pick", slug, json!([gh_ticket(slug, 41, "open", "x")]));
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!(shown["groups"], json!(["far", "grp-pick"]), "{shown}");
+
+        // Without a group, or with one that doesn't work in it, nothing starts and nothing is made on GitHub.
+        let err = start_as(&st, &spec.id, None).await.unwrap_err().1;
+        assert_eq!(err, "The Delivery didn't start: agents of more than one group work in grp-pick (far and grp-pick), so the user picks the group that delivers this spec. Start it from its page in Loft on the web, which asks which one.");
+        assert!(start_as(&st, &spec.id, Some("nope")).await.unwrap_err().1.contains("nope isn't one of the groups that work in grp-pick"));
+        assert!(st.db.get_delivery(slug, 40).unwrap().is_none());
+        assert!(posts(&fake, slug, "pulls").is_empty() && posts(&fake, slug, "issues/41/labels").is_empty());
+
+        // The group picked delivers it: its Dev builds the first ticket, the other group's isn't woken.
+        let v = start_as(&st, &spec.id, Some("far")).await.unwrap();
+        assert_eq!(v["ticket"], 41);
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.group.as_str(), d.dev.as_str()), ("running", "far", far.id.as_str()));
+        assert!(woken(&st, &far).last().is_some_and(|w| w.contains("build ticket #41")), "{:?}", woken(&st, &far));
+        assert!(woken(&st, &near).is_empty());
+        // Recorded: the page asks no more.
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert!(shown.get("groups").is_none(), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn start_on_a_spec_nobody_planned_in_a_project_of_one_group_asks_nothing() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/grp-one";
+        planner_on(&st, "grp-one", Some(&format!("git@github.com:{slug}.git")));
+        spec_pr_on(&fake, slug);
+        let dev = grouped(&st, "Builder", "grp-one", "grp-one", "dev");
+        // An agent with no group in the project doesn't make it a second group.
+        busy(&st, "Loner", "grp-one", "qa");
+        let spec = spec_40_on(&st, &fake, "grp-one", slug, json!([gh_ticket(slug, 41, "open", "x")]));
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert!(shown.get("groups").is_none(), "{shown}");
+        start_as(&st, &spec.id, None).await.unwrap();
+        assert_eq!(delivery(&st, slug).group, "grp-one");
+        assert!(woken(&st, &dev).last().is_some_and(|w| w.contains("build ticket #41")));
+    }
+
+    #[tokio::test]
+    async fn a_spec_waiting_on_one_whose_group_the_user_picks_lists_those_groups_so_start_it_first_asks_too() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/grp-first";
+        planner_on(&st, "grp-first", Some(&format!("git@github.com:{slug}.git")));
+        grouped(&st, "Near Dev", "grp-first", "grp-first", "dev");
+        grouped(&st, "Far Dev", "far", "grp-first", "dev");
+        let first = spec_40_on(&st, &fake, "grp-first", slug, json!([gh_ticket(slug, 41, "open", "x")]));
+        // Spec #40's Delivery, planned by nobody, and a spec elsewhere whose ticket waits on its #41.
+        let planned = |repo: &str, spec: i64, project: &str, ticket: crate::db::DeliveryTicket| {
+            let mut d: crate::db::Delivery = serde_json::from_value(json!({ "repo": repo, "spec": spec, "project": project, "state": "planned", "created_at": "2026-12-08T10:00:00+00:00" })).unwrap();
+            d.tickets = vec![ticket];
+            st.db.save_delivery(&d).unwrap();
+            d
+        };
+        planned(slug, 40, "grp-first", crate::db::DeliveryTicket::new(41, "x", vec![], "open"));
+        let waiting = planned("octo/elsewhere", 7, "elsewhere", crate::db::DeliveryTicket { waiting_on: vec![format!("{slug}#41")], ..crate::db::DeliveryTicket::new(8, "y", vec![], "open") });
+
+        let shown = crate::delivery::delivery_json(&st, &waiting);
+        assert_eq!(shown["waits_on"][0]["delivery"], json!({ "repo": slug, "spec": 40, "project": "grp-first", "started": false, "issue_id": first.id, "groups": ["far", "grp-first"] }), "{shown}");
+        // Once its group is picked, it asks no more.
+        crate::delivery::update(&st, slug, 40, |d| d.group = "far".into()).unwrap();
+        assert!(crate::delivery::delivery_json(&st, &waiting)["waits_on"][0]["delivery"].get("groups").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_lead_is_refused_a_delivery_whose_group_the_user_picks() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/grp-lead";
+        planner_on(&st, "grp-lead", Some(&format!("git@github.com:{slug}.git")));
+        spec_pr_on(&fake, slug);
+        grouped(&st, "Near Dev", "grp-lead", "grp-lead", "dev");
+        let far_dev = grouped(&st, "Far Dev", "far", "grp-lead", "dev");
+        // The far group's Lead doesn't have the project itself: its group does.
+        let lead = grouped(&st, "Far Lead", "far", "far-home", "lead");
+        spec_40_on(&st, &fake, "grp-lead", slug, json!([gh_ticket(slug, 41, "open", "x")]));
+        lead_may_resume(&st, "grp-lead", true).await;
+        let err = tool(&st, &lead, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err();
+        assert_eq!(err, "The Delivery didn't start: agents of more than one group work in grp-lead (far and grp-lead), so the user picks the group that delivers this spec. You can't start it: ask the user to pick the group with Start delivery on its page.");
+        assert!(st.db.get_delivery(slug, 40).unwrap().is_none() && woken(&st, &far_dev).is_empty());
+        assert!(posts(&fake, slug, "pulls").is_empty());
+    }
+
     /// The start thread lines of the issue.
     fn start_lines(st: &AppState, issue: &crate::db::Task) -> Vec<String> {
         st.db.list_task_comments(&issue.id, 100, None).unwrap().into_iter().filter(|c| c.kind == "status" && c.text.starts_with("Delivery started by")).map(|c| c.text).collect()
@@ -8641,6 +9211,417 @@ pub(crate) mod tests {
         let err = tool(&st, &lead, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err();
         assert!(err.contains("already started") && err.contains("running"), "{err}");
         assert_eq!(start_lines(&st, &spec).len(), 1);
+    }
+
+    /// Spec #40 on `slug` as Start reads it on GitHub now, with these Owners (its assignees).
+    fn owned_by(fake: &Fake, slug: &str, owners: &[&str]) -> Value {
+        let mut spec = gh_spec(slug, 40, "Rounds");
+        spec["assignees"] = json!(owners.iter().map(|o| json!({ "login": o })).collect::<Vec<_>>());
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, spec.clone());
+        spec
+    }
+
+    /// The issues of `slug` whose Owner Loft changed, oldest first, each `(number, assignees)`.
+    fn owner_writes(fake: &Fake, slug: &str) -> Vec<(String, Value)> {
+        let at = format!("/repos/{slug}/issues/");
+        fake.seen(&at).into_iter().filter(|s| s.method == "PATCH" && s.body.get("assignees").is_some()).map(|s| (s.path[at.len()..].to_string(), s.body["assignees"].clone())).collect()
+    }
+
+    /// Where in the requests to `slug`'s issues the first `in-progress` label went, and each Owner change.
+    fn order_of_writes(fake: &Fake, slug: &str) -> (Option<usize>, Vec<usize>) {
+        let seen = fake.seen(&format!("/repos/{slug}/issues/"));
+        let label = seen.iter().position(|s| s.method == "POST" && s.path.ends_with("/labels") && s.body["labels"] == json!(["in-progress"]));
+        let owners = seen.iter().enumerate().filter(|(_, s)| s.method == "PATCH" && s.body.get("assignees").is_some()).map(|(i, _)| i).collect();
+        (label, owners)
+    }
+
+    #[tokio::test]
+    async fn start_on_a_spec_someone_else_owns_is_refused_from_the_page_and_the_lead_and_labels_nothing() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/own-other";
+        let (spec, dev, lead) = startable(&st, &fake, "own-other", json!([gh_ticket(slug, 41, "open", "x"), gh_ticket(slug, 42, "open", "x")]));
+        lead_may_resume(&st, "own-other", true).await;
+        // A teammate took it over on GitHub since it was published; Loft's user is its second assignee only.
+        owned_by(&fake, slug, &["octo-mate", "octo-me"]);
+        let why = "Spec #40 is delivered by @octo-mate: they are its Owner on GitHub, so their Loft delivers it. To deliver it from this Loft, take it over on the spec's page first (Take over).";
+
+        let err = crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap_err();
+        assert_eq!((err.0, err.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, why));
+        let err = tool(&st, &lead, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err();
+        assert_eq!(err, why, "the Lead's start follows the same rule");
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty() && posts(&fake, slug, "issues/42/labels").is_empty(), "no ticket gets in-progress");
+        assert!(posts(&fake, slug, "git/refs").is_empty() && posts(&fake, slug, "pulls").is_empty(), "no spec branch or PR");
+        assert!(owner_writes(&fake, slug).is_empty());
+        assert!(st.db.get_delivery(slug, 40).unwrap().is_none(), "no Delivery recorded");
+        assert!(woken(&st, &dev).is_empty() && !woken(&st, &lead).iter().any(|w| w.contains("hand out")));
+
+        // Back with Loft's user (GitHub logins ignore case): it starts as before, and no Owner changes.
+        owned_by(&fake, slug, &["Octo-Me"]);
+        let v = crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&v["duplicate"], &v["pr"]), (&json!(false), &json!(500)));
+        assert_eq!(delivery(&st, slug).state, "running");
+        assert!(owner_writes(&fake, slug).is_empty());
+    }
+
+    #[tokio::test]
+    async fn start_on_a_spec_with_no_owner_makes_the_user_its_owner_and_its_open_tickets_first() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/own-none";
+        let mut cross = gh_ticket("octo/agent", 43, "open", "x");
+        cross["repository_url"] = json!(format!("{}/repos/octo/agent", crate::github::api_base()));
+        planner_on(&st, "own-none", Some("git@github.com:octo/own-none.git"));
+        spec_pr_on(&fake, slug);
+        // No Lead: the Dev gets the first ticket, labelled `in-progress`, as the Delivery starts.
+        let dev = busy(&st, "Builder", "own-none", "dev");
+        let spec = spec_40_on(&st, &fake, "own-none", slug, json!([gh_ticket(slug, 41, "open", "x"), gh_ticket(slug, 42, "closed", "x"), cross]));
+        // Mirrored with no Owner too.
+        let mut unowned = owned_by(&fake, slug, &[]);
+        unowned["updated_at"] = json!("2026-11-01T00:00:00Z");
+        crate::mirror::bring_in(&st, "own-none", slug, &unowned).unwrap();
+        assert_eq!(st.db.get_task(&spec.id).unwrap().unwrap().owner, "");
+        for n in [40, 41] {
+            let mut now = if n == 40 { gh_spec(slug, 40, "Rounds") } else { gh_ticket(slug, n, "open", "x") };
+            now["assignees"] = json!([{ "login": "octo-me" }]);
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, now);
+        }
+
+        let v = crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&v["duplicate"], &v["ticket"]), (&json!(false), &json!(41)));
+        // The open ticket first and then the spec; not the closed ticket, nor the one in another repo.
+        assert_eq!(owner_writes(&fake, slug), [("41".to_string(), json!(["octo-me"])), ("40".to_string(), json!(["octo-me"]))]);
+        assert!(fake.seen("/repos/octo/agent").is_empty());
+        let (label, owners) = order_of_writes(&fake, slug);
+        assert!(label.is_some() && owners.iter().all(|o| Some(*o) < label), "Owner before the first in-progress: {owners:?} {label:?}");
+        assert_eq!(st.db.get_task(&spec.id).unwrap().unwrap().owner, "octo-me", "the Loft issue shows its Owner right away");
+        assert!(woken(&st, &dev)[0].contains("build ticket #41"));
+    }
+
+    #[tokio::test]
+    async fn the_cards_start_is_refused_on_a_spec_someone_else_owns_and_claims_one_with_no_owner() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/own-card";
+        let (a, m) = planned(&st, &fake, "own-card", vec![ticket("Store", &[]), ticket("API", &[])]).await;
+        let dev = busy(&st, "Builder", "own-card", "dev");
+        subs_now(&fake, slug, &[(41, "open", &["ready-for-agent"]), (42, "open", &["ready-for-agent"])]);
+        owned_by(&fake, slug, &["octo-mate"]);
+
+        let err = press(&st, &a, &m).await.unwrap_err();
+        assert_eq!(err.1, "The Delivery didn't start: Spec #40 is delivered by @octo-mate: they are its Owner on GitHub, so their Loft delivers it. To deliver it from this Loft, take it over on the spec's page first (Take over).");
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty() && posts(&fake, slug, "issues/42/labels").is_empty(), "no ticket gets in-progress");
+        assert_eq!(delivery(&st, slug).state, "planned");
+        assert!(woken(&st, &dev).is_empty() && owner_writes(&fake, slug).is_empty());
+
+        // The mate let it go: open to the team, and this start claims it with both open tickets.
+        owned_by(&fake, slug, &[]);
+        for n in [40, 41, 42] {
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, json!({ "number": n, "assignees": [{ "login": "octo-me" }] }));
+        }
+        press(&st, &a, &m).await.unwrap();
+        let claimed: Vec<String> = owner_writes(&fake, slug).into_iter().map(|(n, who)| format!("{n} {who}")).collect();
+        assert_eq!(claimed, ["41 [\"octo-me\"]", "42 [\"octo-me\"]", "40 [\"octo-me\"]"]);
+        let (label, owners) = order_of_writes(&fake, slug);
+        assert!(label.is_some() && owners.iter().all(|o| Some(*o) < label), "Owner before the first in-progress: {owners:?} {label:?}");
+        assert_eq!(delivery(&st, slug).state, "running");
+        assert!(woken(&st, &dev)[0].contains("build ticket #41"));
+    }
+
+    /// What the page of spec issue `spec` reads of its Delivery.
+    async fn spec_page(st: &AppState, spec: &crate::db::Task) -> Value {
+        crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0
+    }
+
+    /// Spec #40 on `slug` mirrored again, newer, with these Owners.
+    fn mirror_owned_by(st: &AppState, fake: &Fake, project: &str, slug: &str, owners: &[&str], at: &str) {
+        let mut spec = owned_by(fake, slug, owners);
+        spec["updated_at"] = json!(at);
+        crate::mirror::bring_in(st, project, slug, &spec).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_page_of_a_spec_someone_else_owns_shows_its_owner_and_its_tickets_as_github_has_them() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/page-other";
+        // 14 tickets: #41 to #43 closed, #44 labelled in-progress by the Owner's Loft, the rest open.
+        let subs: Vec<Value> = (41..=54)
+            .map(|n| {
+                let mut x = gh_ticket(slug, n, if n <= 43 { "closed" } else { "open" }, "x");
+                if n == 44 {
+                    x["labels"] = json!([{ "name": "ready-for-agent" }, { "name": "In-Progress" }]);
+                }
+                x
+            })
+            .collect();
+        let (spec, _, _) = startable(&st, &fake, "page-other", json!(subs));
+        // Published here (a planned Delivery with its own tickets), then handed to a mate on GitHub.
+        crate::delivery::record_spec(&st, slug, 40, "page-other", "", "spec/40-rounds");
+        for n in 41..=54 {
+            crate::delivery::record_ticket(&st, slug, 40, n, &format!("Ticket {n}"), vec![]);
+        }
+        mirror_owned_by(&st, &fake, "page-other", slug, &["octo-mate", "octo-me"], "2026-11-02T00:00:00Z");
+
+        let v = spec_page(&st, &spec).await;
+        assert_eq!((&v["owner"], &v["owner_is_you"], &v["started"]), (&json!("octo-mate"), &json!(false), &json!(false)));
+        let on_github: Vec<(i64, &str)> = v["github_tickets"].as_array().unwrap().iter().map(|t| (t["number"].as_i64().unwrap(), t["state"].as_str().unwrap())).collect();
+        assert_eq!(on_github.len(), 14);
+        assert_eq!(on_github.iter().filter(|(_, s)| *s == "closed").count(), 3, "3 of 14 done: {on_github:?}");
+        assert_eq!(on_github.iter().filter(|(_, s)| *s == "in_progress").map(|(n, _)| *n).collect::<Vec<_>>(), [44]);
+        assert_eq!(v["github_tickets"][3]["title"], "Ticket 44");
+        assert_eq!(v["tickets"].as_array().unwrap().iter().filter(|t| t["state"] == "closed").count(), 0, "the local record still says none, the page reads GitHub's");
+
+        // With no Delivery in this Loft at all, the page says the same.
+        st.db.delete_delivery(slug, 40).unwrap();
+        let v = spec_page(&st, &spec).await;
+        assert_eq!((&v["owner"], &v["owner_is_you"], &v["started"], &v["state"]), (&json!("octo-mate"), &json!(false), &json!(false), &json!("planned")));
+        assert_eq!(v["github_tickets"].as_array().unwrap().len(), 14);
+
+        // GitHub failing: the page says so instead of a progress it doesn't know.
+        fake.route("GET", &format!("/repos/{slug}/issues/40/sub_issues"), 502, json!({ "message": "Server Error" }));
+        let v = spec_page(&st, &spec).await;
+        assert!(v["github_error"].as_str().unwrap().starts_with("Couldn't read spec #40's tickets on octo/page-other"), "{v}");
+        assert!(v.get("github_tickets").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_page_of_a_spec_with_no_owner_is_open_and_one_of_your_own_stays_as_it_was() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/page-open";
+        let (spec, _, _) = startable(&st, &fake, "page-open", json!([gh_ticket(slug, 41, "open", "x"), gh_ticket(slug, 42, "closed", "x")]));
+        let reads = || fake.seen(&format!("/repos/{slug}/issues/40/sub_issues")).len();
+
+        // Yours (as published), with no Delivery here: no Owner line to show, no GitHub read.
+        let v = spec_page(&st, &spec).await;
+        assert_eq!((&v["owner"], &v["owner_is_you"], &v["started"]), (&json!("octo-me"), &json!(true), &json!(false)));
+        assert!(v.get("github_tickets").is_none() && reads() == 0);
+
+        // With its Delivery: what the page showed before, plus who owns it.
+        crate::delivery::record_spec(&st, slug, 40, "page-open", "", "spec/40-rounds");
+        crate::delivery::record_ticket(&st, slug, 40, 41, "Ticket 41", vec![]);
+        let mut v = spec_page(&st, &spec).await;
+        let before = crate::delivery::delivery_json(&st, &st.db.get_delivery(slug, 40).unwrap().unwrap());
+        let (owner, mine) = (v.as_object_mut().unwrap().remove("owner").unwrap(), v.as_object_mut().unwrap().remove("owner_is_you").unwrap());
+        assert_eq!((v, owner, mine), (before, json!("octo-me"), json!(true)));
+
+        // Its Owner let it go: open to the team, and Start stays (`started` false, nobody else's).
+        mirror_owned_by(&st, &fake, "page-open", slug, &[], "2026-11-02T00:00:00Z");
+        let v = spec_page(&st, &spec).await;
+        assert_eq!((&v["owner"], &v["owner_is_you"], &v["started"]), (&Value::Null, &json!(false), &json!(false)));
+        assert!(v.get("github_tickets").is_none() && reads() == 0);
+
+        // A ticket, or a closed spec, says nothing of an Owner.
+        let ticket = crate::mirror::bring_in(&st, "page-open", slug, &gh_ticket(slug, 41, "open", "x")).unwrap().0;
+        assert!(spec_page(&st, &ticket).await.get("owner").is_none());
+        let mut closed = owned_by(&fake, slug, &["octo-mate"]);
+        (closed["state"], closed["updated_at"]) = (json!("closed"), json!("2026-11-03T00:00:00Z"));
+        crate::mirror::bring_in(&st, "page-open", slug, &closed).unwrap();
+        assert!(spec_page(&st, &spec).await.get("owner").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_after_the_owner_check_claims_nothing() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/own-refused";
+        planner_on(&st, "own-refused", Some("git@github.com:octo/own-refused.git"));
+        spec_pr_on(&fake, slug);
+        // No Dev, and the spec has no planner: nobody can build its tickets. #41 is a teammate's.
+        let mut mates = gh_ticket(slug, 41, "open", "x");
+        mates["assignees"] = json!([{ "login": "octo-mate" }]);
+        let spec = spec_40_on(&st, &fake, "own-refused", slug, json!([mates, gh_ticket(slug, 42, "open", "x")]));
+        owned_by(&fake, slug, &[]);
+        for n in [40, 41, 42] {
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, json!({ "number": n, "assignees": [{ "login": "octo-me" }] }));
+        }
+
+        let err = crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap_err();
+        assert!(err.1.starts_with("Nobody can build the tickets"), "{}", err.1);
+        assert!(owner_writes(&fake, slug).is_empty(), "the spec and its tickets stay as they were: {:?}", owner_writes(&fake, slug));
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty() && posts(&fake, slug, "issues/42/labels").is_empty());
+
+        // With a Dev it starts, and claims them then.
+        let dev = busy(&st, "Builder", "own-refused", "dev");
+        crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap();
+        let claimed: Vec<String> = owner_writes(&fake, slug).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(claimed, ["41", "42", "40"]);
+        assert!(woken(&st, &dev)[0].contains("build ticket #41"));
+    }
+
+    #[tokio::test]
+    async fn the_cards_start_refused_after_the_owner_check_claims_nothing() {
+        let (fake, st) = (fake_github(), state());
+        let slug = "octo/own-card-refused";
+        let (a, m) = planned(&st, &fake, "own-card-refused", vec![ticket("Store", &[]), ticket("API", &[])]).await;
+        let dev = busy(&st, "Builder", "own-card-refused", "dev");
+        // Both tickets are built by another Loft already: none is ready, so Start refuses.
+        subs_now(&fake, slug, &[(41, "open", &["ready-for-agent", "in-progress"]), (42, "open", &["ready-for-agent", "in-progress"])]);
+        owned_by(&fake, slug, &[]);
+        for n in [40, 41, 42] {
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, json!({ "number": n, "assignees": [{ "login": "octo-me" }] }));
+        }
+
+        let err = press(&st, &a, &m).await.unwrap_err();
+        assert!(err.1.contains("has no ticket ready to start"), "{}", err.1);
+        assert!(owner_writes(&fake, slug).is_empty(), "{:?}", owner_writes(&fake, slug));
+        assert_eq!(delivery(&st, slug).state, "planned");
+        assert!(woken(&st, &dev).is_empty());
+    }
+
+    /// Take over on spec issue `spec`'s page.
+    async fn take_over(st: &AppState, spec: &crate::db::Task) -> Result<Value, (axum::http::StatusCode, String)> {
+        crate::delivery::take_over_from_issue(State(st.clone()), Path(spec.id.clone())).await.map(|v| v.0).map_err(|e| (e.0, e.1))
+    }
+
+    /// GitHub answering Loft's Owner change on each of these issues of `slug`: Loft's user owns it now.
+    fn owner_patches(fake: &Fake, slug: &str, ns: &[i64]) {
+        for &n in ns {
+            let mut now = if n == 40 { gh_spec(slug, 40, "Rounds") } else { gh_ticket(slug, n, "open", "x") };
+            now["assignees"] = json!([{ "login": "octo-me" }]);
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, now);
+        }
+    }
+
+    #[tokio::test]
+    async fn take_over_makes_the_user_the_owner_of_the_spec_and_its_open_tickets_and_start_follows() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/take-over";
+        let mut cross = gh_ticket("octo/agent", 44, "open", "x");
+        cross["repository_url"] = json!(format!("{}/repos/octo/agent", crate::github::api_base()));
+        let mut mates = gh_ticket(slug, 43, "open", "x");
+        (mates["labels"], mates["assignees"]) = (json!([{ "name": "ready-for-agent" }, { "name": "in-progress" }]), json!([{ "login": "octo-mate" }]));
+        let (spec, dev, lead) = startable(&st, &fake, "take-over", json!([gh_ticket(slug, 41, "open", "x"), gh_ticket(slug, 42, "closed", "x"), mates, cross]));
+        mirror_owned_by(&st, &fake, "take-over", slug, &["octo-mate"], "2026-11-02T00:00:00Z");
+        owner_patches(&fake, slug, &[40, 41, 43]);
+        assert_eq!((&spec_page(&st, &spec).await["owner"], &spec_page(&st, &spec).await["mockups_elsewhere"]), (&json!("octo-mate"), &json!(false)));
+        // The confirmation's tickets: only the other repo's carries its repo, so it isn't counted among those that move.
+        let repos: Vec<(i64, Value)> = spec_page(&st, &spec).await["github_tickets"].as_array().unwrap().iter().map(|t| (t["number"].as_i64().unwrap(), t.get("repo").cloned().unwrap_or(Value::Null))).collect();
+        assert_eq!(repos, [(41, Value::Null), (42, Value::Null), (43, Value::Null), (44, json!("octo/agent"))]);
+
+        let v = take_over(&st, &spec).await.unwrap();
+        assert_eq!((&v["ok"], &v["already"], &v["owner"], &v["previous"], &v["mockups_elsewhere"]), (&json!(true), &json!(false), &json!("octo-me"), &json!("octo-mate"), &json!(false)));
+        assert_eq!(v["message"], "You took over spec #40 from @octo-mate: you are the Owner of the spec and its 2 open tickets on GitHub now, so this Loft delivers it. octo/agent#44 is in another repo, so it keeps its Owner.");
+        // The open tickets of the spec's repo (the mate's in-progress one too), then the spec; not the closed one, nor the other repo's.
+        assert_eq!(owner_writes(&fake, slug), [("41".to_string(), json!(["octo-me"])), ("43".to_string(), json!(["octo-me"])), ("40".to_string(), json!(["octo-me"]))]);
+        assert!(fake.seen("/repos/octo/agent").is_empty());
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty() && posts(&fake, slug, "pulls").is_empty(), "Take over starts nothing");
+        assert!(st.db.get_delivery(slug, 40).unwrap().is_none() && woken(&st, &dev).is_empty() && woken(&st, &lead).is_empty());
+        // The page offers Start delivery now: the spec is the user's, right away.
+        let page = spec_page(&st, &spec).await;
+        assert_eq!((&page["owner"], &page["owner_is_you"], &page["started"]), (&json!("octo-me"), &json!(true), &json!(false)));
+        assert!(page.get("github_tickets").is_none());
+        let lines: Vec<String> = st.db.list_task_comments(&spec.id, 100, None).unwrap().into_iter().filter(|c| c.kind == "status").map(|c| c.text).collect();
+        assert!(lines.iter().any(|l| l.starts_with("You took over spec #40 from @octo-mate")), "{lines:?}");
+
+        // GitHub has it as the user's now: Start starts it, with no Owner to claim.
+        owned_by(&fake, slug, &["octo-me"]);
+        crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap();
+        assert_eq!(owner_writes(&fake, slug).len(), 3);
+        assert_eq!(delivery(&st, slug).state, "running");
+        assert!(woken(&st, &lead).iter().any(|w| w.contains("hand out its tickets")), "{:?}", woken(&st, &lead));
+    }
+
+    #[tokio::test]
+    async fn take_over_reads_github_again_and_changes_nothing_on_a_spec_already_yours_or_on_a_ticket() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/take-mine";
+        let (spec, _, _) = startable(&st, &fake, "take-mine", json!([gh_ticket(slug, 41, "open", "x")]));
+        // Mirrored as a mate's, but GitHub has it back with Loft's user (logins ignore case).
+        mirror_owned_by(&st, &fake, "take-mine", slug, &["octo-mate"], "2026-11-02T00:00:00Z");
+        owned_by(&fake, slug, &["Octo-Me"]);
+        let v = take_over(&st, &spec).await.unwrap();
+        assert_eq!((&v["already"], &v["previous"]), (&json!(true), &Value::Null));
+        assert!(owner_writes(&fake, slug).is_empty());
+
+        // No Owner: open to the team, and Take over claims it like Start would.
+        owned_by(&fake, slug, &[]);
+        owner_patches(&fake, slug, &[40, 41]);
+        let v = take_over(&st, &spec).await.unwrap();
+        assert_eq!((&v["already"], &v["previous"]), (&json!(false), &Value::Null));
+        assert_eq!(v["message"], "You took over spec #40: you are the Owner of the spec and its open ticket on GitHub now, so this Loft delivers it.");
+        assert_eq!(owner_writes(&fake, slug).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["41", "40"]);
+
+        // A ticket has no Owner to take over, and a spec closed on GitHub neither.
+        let ticket = crate::mirror::bring_in(&st, "take-mine", slug, &gh_ticket(slug, 41, "open", "x")).unwrap().0;
+        assert_eq!(take_over(&st, &ticket).await.unwrap_err(), (axum::http::StatusCode::BAD_REQUEST, "Only a spec on GitHub has an Owner to take over.".to_string()));
+        let mut closed = owned_by(&fake, slug, &["octo-mate"]);
+        closed["state"] = json!("closed");
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, closed);
+        assert!(take_over(&st, &spec).await.unwrap_err().1.starts_with("#40 isn't an open spec on GitHub"));
+        assert_eq!(owner_writes(&fake, slug).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn take_over_warns_when_the_specs_ui_grill_left_its_mockups_in_another_loft() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/take-ui";
+        let (spec, _, _) = startable(&st, &fake, "take-ui", json!([gh_ticket(slug, 41, "open", "x")]));
+        // A mate's spec whose UI grill wrote its `## UI` section (in their Loft).
+        let mut theirs = owned_by(&fake, slug, &["octo-mate"]);
+        (theirs["body"], theirs["updated_at"]) = (json!("## Problem Statement\n\nIt hurts.\n\n## UI\n\nThe empty state: `home-empty.png`.\n\n## Branch\n\nspec"), json!("2026-11-02T00:00:00Z"));
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, theirs.clone());
+        crate::mirror::bring_in(&st, "take-ui", slug, &theirs).unwrap();
+        owner_patches(&fake, slug, &[40, 41]);
+
+        assert_eq!(spec_page(&st, &spec).await["mockups_elsewhere"], true, "the confirmation warns before anything changes");
+        let v = take_over(&st, &spec).await.unwrap();
+        assert_eq!(v["mockups_elsewhere"], true);
+        assert!(v["message"].as_str().unwrap().ends_with("Its spec mockups stayed in the Loft that ran its UI grill: the Designer and the Dev get its UI section as text only."), "{v}");
+
+        // This Loft ran the grill and keeps its mockups: nothing to warn about.
+        crate::delivery::record_spec(&st, slug, 40, "take-ui", "", "spec/40-rounds");
+        let dir = crate::design::mockups_dir(&st, slug, 40);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("home-empty.png"), b"png").unwrap();
+        let design = crate::db::Design { dir: dir.to_string_lossy().into(), mockups: vec!["home-empty.png".into()], tickets: vec![41], by: "designer".into(), attached_at: "2026-11-01T00:00:00Z".into(), grill: None, before: vec![], branch_made: false };
+        crate::delivery::update(&st, slug, 40, |d| d.design = Some(design));
+        mirror_owned_by(&st, &fake, "take-ui", slug, &["octo-mate"], "2026-11-03T00:00:00Z");
+        let mut again = owned_by(&fake, slug, &["octo-mate"]);
+        (again["body"], again["updated_at"]) = (theirs["body"].clone(), json!("2026-11-04T00:00:00Z"));
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, again.clone());
+        crate::mirror::bring_in(&st, "take-ui", slug, &again).unwrap();
+        assert_eq!(spec_page(&st, &spec).await["mockups_elsewhere"], false);
+        assert_eq!(take_over(&st, &spec).await.unwrap()["mockups_elsewhere"], false);
+
+        // Its mockups gone from disk: the warning is back.
+        std::fs::remove_file(dir.join("home-empty.png")).unwrap();
+        assert_eq!(take_over(&st, &spec).await.unwrap()["mockups_elsewhere"], true);
+
+        // A spec with no `## UI` section (one quoted in a code block isn't one) had no UI grill.
+        let mut plain = owned_by(&fake, slug, &["octo-mate"]);
+        (plain["body"], plain["updated_at"]) = (json!("## Problem Statement\n\n```\n## UI\n```"), json!("2026-11-05T00:00:00Z"));
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, plain.clone());
+        crate::mirror::bring_in(&st, "take-ui", slug, &plain).unwrap();
+        st.db.delete_delivery(slug, 40).unwrap();
+        assert_eq!(spec_page(&st, &spec).await["mockups_elsewhere"], false);
+        assert_eq!(take_over(&st, &spec).await.unwrap()["mockups_elsewhere"], false);
+    }
+
+    #[tokio::test]
+    async fn no_agent_can_take_a_spec_over_through_mcp() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/take-mcp";
+        let (_spec, dev, lead) = startable(&st, &fake, "take-mcp", json!([gh_ticket(slug, 41, "open", "x")]));
+        lead_may_resume(&st, "take-mcp", true).await;
+        owned_by(&fake, slug, &["octo-mate"]);
+        owner_patches(&fake, slug, &[40, 41]);
+        let designer = busy(&st, "Iris", "take-mcp", "designer");
+        for a in [&lead, &dev, &designer] {
+            let names = lead_tool_names(&st, a);
+            assert!(!names.iter().any(|n| n.contains("take") || n.contains("owner") || n.contains("claim")), "{}: {names:?}", a.name);
+            for name in ["take_over", "take_over_spec"] {
+                let out = crate::mcp::call_tool(&st, &a.id, name, json!({ "ticket": 40, "spec": 40 })).await;
+                assert!(out.to_string().contains(&format!("unknown tool {name}")), "{out}");
+            }
+        }
+        // Nor through the tools that start it: the Lead's start is refused on a mate's spec.
+        assert!(tool(&st, &lead, "start_delivery", json!({ "ticket": 40 })).await.unwrap_err().contains("delivered by @octo-mate"));
+        assert!(owner_writes(&fake, slug).is_empty());
     }
 
     #[tokio::test]
@@ -9598,6 +10579,523 @@ pub(crate) mod tests {
         }
     }
 
+    // ---- Losing the spec's Owner (#659) ----
+
+    /// Spec #40 on GitHub with `owner` as its Owner (none when empty: open to the team; updated `at`), and its tickets
+    /// #41 and #42 open, as the mirror's next read lists them and Start reads it.
+    fn listed_with_owner(fake: &Fake, slug: &str, owner: &str, at: &str) -> Value {
+        let mut spec = gh_spec(slug, 40, "Rounds");
+        let assignees = if owner.is_empty() { json!([]) } else { json!([{ "login": owner }]) };
+        (spec["assignees"], spec["updated_at"]) = (assignees, json!(at));
+        let body = "## What to build\n\nStore.";
+        fake.route("GET", &format!("/repos/{slug}/issues"), 200, json!([spec.clone(), gh_ticket(slug, 41, "open", body), gh_ticket(slug, 42, "open", body)]));
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 200, spec.clone());
+        spec
+    }
+
+    /// The `in-progress` labels taken off on the fake, by ticket path.
+    fn unlabelled(fake: &Fake, slug: &str) -> Vec<String> {
+        fake.seen(&format!("/repos/{slug}/issues/")).into_iter().filter(|s| s.method == "DELETE" && s.path.ends_with("/labels/in-progress")).map(|s| s.path).collect()
+    }
+
+    /// The `in-progress` labels put on on the fake, by ticket path.
+    fn labelled_in_progress(fake: &Fake, slug: &str) -> Vec<String> {
+        fake.seen(&format!("/repos/{slug}/issues/")).into_iter().filter(|s| s.method == "POST" && s.path.ends_with("/labels") && s.body["labels"] == json!(["in-progress"])).map(|s| s.path).collect()
+    }
+
+    /// The lines of the spec's thread saying someone took it over.
+    fn took_over(st: &AppState, issue: &crate::db::Task) -> Vec<String> {
+        st.db.list_task_comments(&issue.id, 100, None).unwrap().into_iter().filter(|c| c.kind == "status" && c.text.contains("took over")).map(|c| c.text).collect()
+    }
+
+    #[tokio::test]
+    async fn a_spec_that_gets_another_owner_pauses_its_running_delivery_and_frees_its_tickets() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-lost";
+        let (dev, _) = building(&st, &fake, "ow-lost", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-lost", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        run_starts(&st, &dev);
+        let kill = st.rt.lock().unwrap().running[&dev.id].clone();
+
+        // Still the user's: the poll changes nothing.
+        crate::mirror::sync_project(&st, "ow-lost", true).await.unwrap();
+        assert_eq!(delivery(&st, slug).state, "running");
+        assert!(unlabelled(&fake, slug).is_empty());
+
+        // A teammate is the Owner now.
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-lost", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.resume_to.as_str(), d.tickets[0].state.as_str()), ("paused", "running", "started"), "paused as Pause does, the ticket kept");
+        assert!(stopped(&kill).await, "the Dev's run on #41 was stopped");
+        assert!(!st.rt.lock().unwrap().delivery_running.contains_key(&dev.id));
+        assert_eq!(unlabelled(&fake, slug), [format!("/repos/{slug}/issues/41/labels/in-progress")], "only the ticket it handed out: #42 never had the label");
+        assert_eq!(took_over(&st, &spec), ["@octo-mate took over spec #40: they are its Owner on GitHub now, so their Loft delivers it. Loft paused the Delivery here and stopped the work on its step; its commits stay on the spec branch. #41 lost `in-progress`, so their Loft can hand it out. Resume carries it on here if the spec comes back to you."]);
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&shown["state"], &shown["owner"], &shown["owner_is_you"]), (&json!("paused"), &json!("octo-mate"), &json!(false)));
+        assert_eq!(shown["can_resume"], false, "no Resume while it's theirs");
+        assert_eq!(shown["state_line"]["text"], "Paused: @octo-mate is the spec's Owner now, so their Loft delivers it.");
+
+        // The next poll does it once only, and the stopped run's end stalls nothing.
+        crate::mirror::sync_project(&st, "ow-lost", true).await.unwrap();
+        crate::delivery::run_ended(&st, &dev.id, true).await;
+        assert_eq!((delivery(&st, slug).state.as_str(), unlabelled(&fake, slug).len(), took_over(&st, &spec).len()), ("paused", 1, 1));
+
+        // Resume is refused while it's theirs.
+        let err = resume_card(&st, &spec).await.err().unwrap().1;
+        assert_eq!(err, "Nothing was resumed: spec #40 is delivered by @octo-mate, its Owner on GitHub, so their Loft delivers it. To resume it here, take it over on the spec's page first (Take over).");
+        assert_eq!(delivery(&st, slug).state, "paused");
+
+        // Back to the user: it stays paused until they resume it, and then Resume works.
+        listed_with_owner(&fake, slug, "octo-me", "2026-11-03T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-lost", true).await.unwrap();
+        assert_eq!(delivery(&st, slug).state, "paused");
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&shown["can_resume"], &shown["state_line"]["text"]), (&json!(true), &json!("Paused: Loft sends no wakes until you resume it.")));
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        st.rt.lock().unwrap().fresh_before.remove(&dev.id);
+        let before = labelled_in_progress(&fake, slug).len();
+        let v = resume_card(&st, &spec).await.unwrap();
+        assert_eq!(v["message"], "Resumed spec #40. Builder is building #41 again.");
+        assert_eq!(v["state"], "running");
+        assert_eq!(labelled_in_progress(&fake, slug)[before..], [format!("/repos/{slug}/issues/41/labels")], "#41 is in progress on GitHub again");
+        let d = delivery(&st, slug);
+        assert!(d.taken_by.is_empty() && d.kept_label.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_delivery_the_user_paused_frees_its_tickets_when_the_spec_gets_another_owner() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-paused";
+        let (dev, _) = building(&st, &fake, "ow-paused", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-paused", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        run_starts(&st, &dev);
+        pause_card(&st, &spec).await.unwrap();
+        assert_eq!(delivery(&st, slug).state, "paused");
+
+        // Paused by the user: still theirs, so the poll changes nothing.
+        crate::mirror::sync_project(&st, "ow-paused", true).await.unwrap();
+        assert!(unlabelled(&fake, slug).is_empty() && delivery(&st, slug).taken_by.is_empty());
+
+        // A teammate is the Owner now: it stays paused as it was, and its ticket is freed for them, once.
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-paused", true).await.unwrap();
+        crate::mirror::sync_project(&st, "ow-paused", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.resume_to.as_str(), d.taken_by.as_str(), d.tickets[0].state.as_str()), ("paused", "running", "octo-mate", "started"));
+        assert_eq!(unlabelled(&fake, slug), [format!("/repos/{slug}/issues/41/labels/in-progress")]);
+        assert_eq!(took_over(&st, &spec), ["@octo-mate took over spec #40: they are its Owner on GitHub now, so their Loft delivers it. The Delivery here was paused already and stays paused; its commits stay on the spec branch. #41 lost `in-progress`, so their Loft can hand it out. Resume carries it on here if the spec comes back to you."]);
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!(shown["can_resume"], false, "no Resume while it's theirs");
+        assert_eq!(shown["state_line"]["text"], "Paused: @octo-mate is the spec's Owner now, so their Loft delivers it.");
+        assert!(resume_card(&st, &spec).await.err().unwrap().1.contains("is delivered by @octo-mate"));
+
+        // Back to the user: Resume puts `in-progress` back on #41.
+        listed_with_owner(&fake, slug, "octo-me", "2026-11-03T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-paused", true).await.unwrap();
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        st.rt.lock().unwrap().fresh_before.remove(&dev.id);
+        let before = labelled_in_progress(&fake, slug).len();
+        assert_eq!(resume_card(&st, &spec).await.unwrap()["state"], "running");
+        assert_eq!(labelled_in_progress(&fake, slug)[before..], [format!("/repos/{slug}/issues/41/labels")]);
+        assert!(delivery(&st, slug).taken_by.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_ticket_github_fails_to_free_is_named_in_the_thread_and_freed_on_a_later_poll() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-kept";
+        let (dev, _) = building(&st, &fake, "ow-kept", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-kept", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        let gone = format!("/repos/{slug}/issues/41/labels/in-progress");
+        fake.route("DELETE", &gone, 502, json!({ "message": "Bad gateway" }));
+        run_starts(&st, &dev);
+
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-kept", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.taken_by.as_str(), d.kept_label.clone()), ("paused", "octo-mate", vec![41]));
+        assert_eq!(unlabelled(&fake, slug), [gone.clone()]);
+        let line = took_over(&st, &spec);
+        assert_eq!(line.len(), 1);
+        assert!(line[0].contains("its commits stay on the spec branch. #41 still has `in-progress`: couldn't take `in-progress` off #41: "), "{line:?}");
+        assert!(line[0].contains("Loft tries again on its next polls, or take it off by hand so their Loft can hand it out. Resume carries it on"), "{line:?}");
+
+        // GitHub answers again: the next poll frees it, and the thread says so.
+        fake.route("DELETE", &gone, 200, json!([]));
+        crate::mirror::sync_project(&st, "ow-kept", true).await.unwrap();
+        assert_eq!(unlabelled(&fake, slug).len(), 2);
+        assert!(delivery(&st, slug).kept_label.is_empty());
+        let freed: Vec<String> = st.db.list_task_comments(&spec.id, 100, None).unwrap().into_iter().filter(|c| c.kind == "status" && c.text.contains("lost `in-progress` now")).map(|c| c.text).collect();
+        assert_eq!(freed, ["#41 lost `in-progress` now, so @octo-mate's Loft can hand it out."]);
+
+        // Nothing left to free: no more tries.
+        crate::mirror::sync_project(&st, "ow-kept", true).await.unwrap();
+        assert_eq!((unlabelled(&fake, slug).len(), delivery(&st, slug).state.as_str()), (2, "paused"));
+    }
+
+    #[tokio::test]
+    async fn a_planned_delivery_only_shows_its_specs_new_owner() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-planned";
+        planned_with(&st, &fake, "ow-planned", vec![ticket("Store", &[]), ticket("API", &["Store"])], |_, _| {}).await;
+        let spec = crate::mirror::bring_in(&st, "ow-planned", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-planned", true).await.unwrap();
+        assert_eq!(delivery(&st, slug).state, "planned");
+        assert!(unlabelled(&fake, slug).is_empty() && took_over(&st, &spec).is_empty());
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&shown["owner"], &shown["owner_is_you"]), (&json!("octo-mate"), &json!(false)));
+    }
+
+    // ---- A spec left with no Owner (#663) ----
+
+    /// The lines of the spec's thread saying it was opened to the team.
+    fn opened_to_team(st: &AppState, issue: &crate::db::Task) -> Vec<String> {
+        st.db.list_task_comments(&issue.id, 100, None).unwrap().into_iter().filter(|c| c.kind == "status" && c.text.contains("was opened to the team")).map(|c| c.text).collect()
+    }
+
+    /// GitHub takes the Owner changes of spec #40 and its tickets #41 and #42, as Start's claim makes them.
+    fn owners_take(fake: &Fake, slug: &str) {
+        for n in [40, 41, 42] {
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, json!({ "number": n, "assignees": [{ "login": "octo-me" }] }));
+        }
+    }
+
+    const OPENED_LINE: &str = "Spec #40 was opened to the team: it has no Owner on GitHub now, so the first Loft of the team to start it becomes its Owner. Loft paused the Delivery here and stopped the work on its step; its commits stay on the spec branch. #41 lost `in-progress`, so any Loft of the team can hand it out. Resume (or Start delivery) makes you its Owner again and carries it on here.";
+
+    #[tokio::test]
+    async fn a_spec_left_with_no_owner_pauses_its_running_delivery_and_resume_makes_the_user_its_owner_again() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-opened";
+        let (dev, _) = building(&st, &fake, "ow-opened", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-opened", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        run_starts(&st, &dev);
+        let kill = st.rt.lock().unwrap().running[&dev.id].clone();
+
+        // Nobody is the Owner now: the spec is open to the team, and the Delivery here pauses.
+        listed_with_owner(&fake, slug, "", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-opened", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.resume_to.as_str(), d.tickets[0].state.as_str(), d.opened, d.taken_by.as_str()), ("paused", "running", "started", true, ""), "paused as Pause does, the ticket kept");
+        assert!(stopped(&kill).await, "the Dev's run on #41 was stopped");
+        assert!(!st.rt.lock().unwrap().delivery_running.contains_key(&dev.id));
+        assert_eq!(unlabelled(&fake, slug), [format!("/repos/{slug}/issues/41/labels/in-progress")], "only the ticket it handed out");
+        assert_eq!(opened_to_team(&st, &spec), [OPENED_LINE]);
+        assert!(took_over(&st, &spec).is_empty());
+        let shown = crate::delivery::issue_delivery(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&shown["state"], &shown["owner"], &shown["owner_is_you"]), (&json!("paused"), &Value::Null, &json!(false)));
+        assert_eq!(shown["can_resume"], true, "Resume claims it back");
+        assert_eq!(shown["state_line"]["text"], "Paused: the spec is open to the team, with no Owner on GitHub. Resume makes you its Owner and carries it on here.");
+
+        // The next poll does it once only, and the stopped run's end stalls nothing.
+        crate::mirror::sync_project(&st, "ow-opened", true).await.unwrap();
+        crate::delivery::run_ended(&st, &dev.id, true).await;
+        assert_eq!((delivery(&st, slug).state.as_str(), unlabelled(&fake, slug).len(), opened_to_team(&st, &spec).len()), ("paused", 1, 1));
+
+        // Resume makes the user the Owner of the spec and its open tickets again, puts `in-progress` back on #41 and resumes.
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        owners_take(&fake, slug);
+        st.rt.lock().unwrap().fresh_before.remove(&dev.id);
+        let before = labelled_in_progress(&fake, slug).len();
+        let v = resume_card(&st, &spec).await.unwrap();
+        assert_eq!(v["message"], "Resumed spec #40. Builder is building #41 again. You are the Owner of spec #40 on GitHub now, so this Loft delivers it.");
+        assert_eq!(v["state"], "running");
+        let me = json!(["octo-me"]);
+        assert_eq!(owner_writes(&fake, slug), [("41".to_string(), me.clone()), ("42".to_string(), me.clone()), ("40".to_string(), me)], "the tickets first, the spec last");
+        assert_eq!(labelled_in_progress(&fake, slug)[before..], [format!("/repos/{slug}/issues/41/labels")], "#41 is in progress on GitHub again");
+        let d = delivery(&st, slug);
+        assert!(!d.opened && d.taken_by.is_empty() && d.kept_label.is_empty(), "{d:?}");
+
+        // The mirror then reads the user as the Owner: it keeps running.
+        listed_with_owner(&fake, slug, "octo-me", "2026-11-03T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-opened", true).await.unwrap();
+        assert_eq!((delivery(&st, slug).state.as_str(), unlabelled(&fake, slug).len()), ("running", 1));
+    }
+
+    #[tokio::test]
+    async fn start_on_a_delivery_paused_when_its_spec_was_opened_claims_it_and_carries_it_on() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-opened-start";
+        let (dev, _) = building(&st, &fake, "ow-opened-start", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-opened-start", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        run_starts(&st, &dev);
+        listed_with_owner(&fake, slug, "", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-opened-start", true).await.unwrap();
+        assert!(delivery(&st, slug).opened);
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        owners_take(&fake, slug);
+        st.rt.lock().unwrap().fresh_before.remove(&dev.id);
+
+        // Another Loft's user claimed it first: Start is refused, nothing claimed.
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-03T00:00:00Z");
+        let err = crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.err().unwrap().1;
+        assert!(err.contains("is delivered by @octo-mate"), "{err}");
+        assert!(owner_writes(&fake, slug).is_empty());
+        assert_eq!(delivery(&st, slug).state, "paused");
+
+        // Still open to the team: Start makes the user its Owner again and carries it on.
+        listed_with_owner(&fake, slug, "", "2026-11-04T00:00:00Z");
+        let wakes = woken(&st, &dev).len();
+        let v = crate::delivery::start_from_issue(State(st.clone()), Path(spec.id.clone())).await.unwrap().0;
+        assert_eq!((&v["state"], &v["duplicate"], &v["ticket"]), (&json!("running"), &json!(false), &json!(41)));
+        assert_eq!(owner_writes(&fake, slug).last().unwrap(), &("40".to_string(), json!(["octo-me"])));
+        assert_eq!(woken(&st, &dev).len(), wakes + 1, "the Dev is building #41 again");
+        assert!(!delivery(&st, slug).opened);
+    }
+
+    #[tokio::test]
+    async fn a_delivery_the_user_paused_frees_its_tickets_when_the_spec_is_opened_to_the_team() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-opened-paused";
+        let (dev, _) = building(&st, &fake, "ow-opened-paused", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-opened-paused", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        run_starts(&st, &dev);
+        pause_card(&st, &spec).await.unwrap();
+
+        listed_with_owner(&fake, slug, "", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-opened-paused", true).await.unwrap();
+        crate::mirror::sync_project(&st, "ow-opened-paused", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.resume_to.as_str(), d.opened), ("paused", "running", true));
+        assert_eq!(unlabelled(&fake, slug), [format!("/repos/{slug}/issues/41/labels/in-progress")], "once");
+        assert_eq!(opened_to_team(&st, &spec), ["Spec #40 was opened to the team: it has no Owner on GitHub now, so the first Loft of the team to start it becomes its Owner. The Delivery here was paused already and stays paused; its commits stay on the spec branch. #41 lost `in-progress`, so any Loft of the team can hand it out. Resume (or Start delivery) makes you its Owner again and carries it on here."]);
+    }
+
+    #[tokio::test]
+    async fn a_planned_delivery_stays_planned_when_its_spec_is_opened_to_the_team() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-opened-planned";
+        planned_with(&st, &fake, "ow-opened-planned", vec![ticket("Store", &[]), ticket("API", &["Store"])], |_, _| {}).await;
+        let spec = crate::mirror::bring_in(&st, "ow-opened-planned", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        listed_with_owner(&fake, slug, "", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-opened-planned", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.opened), ("planned", false));
+        assert!(unlabelled(&fake, slug).is_empty() && opened_to_team(&st, &spec).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restart_pauses_a_delivery_whose_spec_was_opened_to_the_team_while_loft_was_down() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-opened-restart";
+        let (dev, _) = building(&st, &fake, "ow-opened-restart", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-opened-restart", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        listed_with_owner(&fake, slug, "", "2026-11-02T00:00:00Z");
+        let lost = crate::delivery::stall_lost_runs(&st);
+        assert_eq!(lost, [(slug.to_string(), 40)]);
+        crate::delivery::resume_after_restart(&st, lost).await;
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.opened, d.stall_reason.as_str(), d.quiet), ("paused", true, "restart", false), "{d:?}");
+        assert!(d.auto_resumes.is_empty() && woken(&st, &dev).is_empty(), "nothing resumed, nobody woken");
+        assert_eq!(unlabelled(&fake, slug).len(), 1);
+        assert_eq!(opened_to_team(&st, &spec), [OPENED_LINE]);
+    }
+
+    #[tokio::test]
+    async fn a_restart_reads_the_specs_owner_on_github_and_pauses_one_taken_over_while_loft_was_down() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-restart";
+        let (dev, _) = building(&st, &fake, "ow-restart", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-restart", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+
+        // Still the user's on GitHub: the restart resumes it on its own, as before.
+        let lost = crate::delivery::stall_lost_runs(&st);
+        assert_eq!(lost, [(slug.to_string(), 40)]);
+        let wakes = woken(&st, &dev).len();
+        crate::delivery::resume_after_restart(&st, lost).await;
+        assert_eq!(delivery(&st, slug).state, "running");
+        let w = woken(&st, &dev);
+        assert!(w.len() == wakes + 1 && w[wakes].contains("This is a resume"), "{w:?}");
+
+        // A teammate took it over while Loft was down, and the mirror hasn't read it yet: paused for them, nobody woken.
+        crate::delivery::update(&st, slug, 40, |d| d.auto_resumes.clear());
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        let lost = crate::delivery::stall_lost_runs(&st);
+        assert_eq!(lost, [(slug.to_string(), 40)]);
+        crate::delivery::resume_after_restart(&st, lost).await;
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.taken_by.as_str(), d.stall_reason.as_str(), d.quiet), ("paused", "octo-mate", "restart", false), "{d:?}");
+        assert!(d.auto_resumes.is_empty(), "nothing resumed, nothing counted");
+        assert!(woken(&st, &dev).is_empty(), "nobody woken, and its wakes still queued are dropped as Pause drops them");
+        assert_eq!(unlabelled(&fake, slug), [format!("/repos/{slug}/issues/41/labels/in-progress")]);
+        assert_eq!(took_over(&st, &spec), ["@octo-mate took over spec #40: they are its Owner on GitHub now, so their Loft delivers it. Loft paused the Delivery here and stopped the work on its step; its commits stay on the spec branch. #41 lost `in-progress`, so their Loft can hand it out. Resume carries it on here if the spec comes back to you."]);
+        assert!(stalled_items(&st).is_empty() && st.rt.lock().unwrap().news_at_start.is_empty(), "no stall to push");
+        assert!(resume_card(&st, &spec).await.err().unwrap().1.contains("is delivered by @octo-mate"));
+
+        // The mirror's poll then reads the new Owner: nothing done twice.
+        crate::mirror::sync_project(&st, "ow-restart", true).await.unwrap();
+        assert_eq!((delivery(&st, slug).state.as_str(), unlabelled(&fake, slug).len(), took_over(&st, &spec).len()), ("paused", 1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_cant_read_the_specs_owner_wakes_nobody_and_the_poll_reads_it_again() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-restart-down";
+        let (dev, _) = building(&st, &fake, "ow-restart-down", &["qa"]).await;
+        crate::mirror::bring_in(&st, "ow-restart-down", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap();
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 502, json!({ "message": "Bad Gateway" }));
+
+        let lost = crate::delivery::stall_lost_runs(&st);
+        let wakes = woken(&st, &dev).len();
+        crate::delivery::resume_after_restart(&st, lost).await;
+        let d = delivery(&st, slug);
+        assert!(d.state == "stalled" && d.quiet && d.stall_reason == "restart" && d.auto_resumes.is_empty(), "{d:?}");
+        assert_eq!(woken(&st, &dev).len(), wakes, "nobody woken");
+        assert!(unlabelled(&fake, slug).is_empty());
+
+        // GitHub answers again, with a teammate as the Owner: the Delivery poll pauses it for them, nobody woken.
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::delivery::follow_all(&st).await;
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.taken_by.as_str()), ("paused", "octo-mate"), "{d:?}");
+        assert!(woken(&st, &dev).is_empty(), "nobody woken, and its wakes still queued are dropped");
+        assert_eq!(unlabelled(&fake, slug).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_restart_github_refuses_the_specs_owner_for_good_stays_stalled_and_is_announced() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-restart-gone";
+        let (dev, _) = building(&st, &fake, "ow-restart-gone", &["qa"]).await;
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 404, json!({ "message": "Not Found" }));
+        let lost = crate::delivery::stall_lost_runs(&st);
+        let wakes = woken(&st, &dev).len();
+        crate::delivery::resume_after_restart(&st, lost).await;
+        let d = delivery(&st, slug);
+        assert!(d.state == "stalled" && !d.quiet && d.stall_reason == "restart" && d.auto_resumes.is_empty(), "{d:?}");
+        assert!(st.rt.lock().unwrap().news_at_start.contains(&crate::delivery::stalled_item_id(&d)), "pushed");
+        assert_eq!(stalled_items(&st).len(), 1);
+        assert_eq!(woken(&st, &dev).len(), wakes, "nobody woken");
+    }
+
+    #[tokio::test]
+    async fn resume_reads_the_specs_owner_on_github_before_the_mirror_does() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-resume-gh";
+        let (dev, _) = building(&st, &fake, "ow-resume-gh", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-resume-gh", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        run_starts(&st, &dev);
+        crate::delivery::run_ended(&st, &dev.id, false).await;
+        assert_eq!(delivery(&st, slug).state, "stalled");
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        st.rt.lock().unwrap().fresh_before.remove(&dev.id);
+        let wakes = woken(&st, &dev).len();
+
+        // A teammate is the Owner on GitHub, and the mirror hasn't read it: refused.
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        let err = resume_card(&st, &spec).await.err().unwrap().1;
+        assert_eq!(err, "Nothing was resumed: spec #40 is delivered by @octo-mate, its Owner on GitHub, so their Loft delivers it. To resume it here, take it over on the spec's page first (Take over).");
+        assert_eq!((delivery(&st, slug).state.as_str(), woken(&st, &dev).len()), ("stalled", wakes));
+
+        // GitHub doesn't answer: refused too.
+        fake.route("GET", &format!("/repos/{slug}/issues/40"), 502, json!({ "message": "Bad Gateway" }));
+        let err = resume_card(&st, &spec).await.err().unwrap().1;
+        assert!(err.starts_with("Nothing was resumed: couldn't read the Owner of spec #40 on GitHub: ") && err.ends_with("Resume tries again."), "{err}");
+        assert_eq!((delivery(&st, slug).state.as_str(), woken(&st, &dev).len()), ("stalled", wakes));
+
+        // The user's again: resumed.
+        listed_with_owner(&fake, slug, "octo-me", "2026-11-03T00:00:00Z");
+        let v = resume_card(&st, &spec).await.unwrap();
+        assert_eq!(v["message"], "Resumed spec #40. Builder is building #41 again.");
+        assert_eq!(woken(&st, &dev).len(), wakes + 1);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_delivery_paused_by_a_new_owner_resumes_as_the_stall_it_was() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-stalled";
+        let (dev, _) = building(&st, &fake, "ow-stalled", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-stalled", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        run_starts(&st, &dev);
+        crate::delivery::run_ended(&st, &dev.id, false).await;
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.stall_reason.as_str()), ("stalled", "no_call"));
+
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-stalled", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.resume_to.as_str(), d.stall_reason.as_str(), d.stalled_on.clone()), ("paused", "running", "no_call", vec![41]), "it keeps its stall");
+        assert_eq!(unlabelled(&fake, slug).len(), 1);
+        assert!(stalled_items(&st).is_empty(), "paused, it's no stall in Needs you");
+
+        listed_with_owner(&fake, slug, "octo-me", "2026-11-03T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-stalled", true).await.unwrap();
+        subs_on_github(&fake, slug, &["open", "open"]);
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([]));
+        st.rt.lock().unwrap().fresh_before.remove(&dev.id);
+        let before = labelled_in_progress(&fake, slug).len();
+        let v = resume_card(&st, &spec).await.unwrap();
+        assert_eq!((&v["message"], &v["state"]), (&json!("Resumed spec #40. Builder is building #41 again."), &json!("running")));
+        assert_eq!(labelled_in_progress(&fake, slug)[before..], [format!("/repos/{slug}/issues/41/labels")], "#41 is in progress on GitHub again");
+        let w = woken(&st, &dev);
+        assert!(w.last().unwrap().contains("This is a resume: the Delivery stalled because"), "resumed as its stall: {w:?}");
+    }
+
+    #[tokio::test]
+    async fn a_ticket_waiting_for_the_user_when_a_new_owner_paused_it_gets_fresh_rounds_on_resume() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/ow-human";
+        let (dev, team) = building(&st, &fake, "ow-human", &["qa"]).await;
+        let spec = crate::mirror::bring_in(&st, "ow-human", slug, &listed_with_owner(&fake, slug, "octo-me", "2026-11-01T00:00:00Z")).unwrap().0;
+        fake.route("POST", &format!("/repos/{slug}/issues/41/labels"), 200, json!([]));
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/needs-human"), 200, json!([]));
+        fake.route("DELETE", &format!("/repos/{slug}/issues/41/labels/in-progress"), 200, json!([]));
+        fake.route("GET", &format!("/repos/{slug}/commits"), 200, json!([commit("fed4321abcde", "Fix the total\n\nRefs #41")]));
+        three_changes(&st, &dev, &team[0], 1).await;
+        assert_eq!(delivery(&st, slug).tickets[0].state, "needs_human");
+
+        listed_with_owner(&fake, slug, "octo-mate", "2026-11-02T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-human", true).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.resume_to.as_str()), ("paused", "running"));
+        assert_eq!(unlabelled(&fake, slug).len(), 1);
+
+        listed_with_owner(&fake, slug, "octo-me", "2026-11-03T00:00:00Z");
+        crate::mirror::sync_project(&st, "ow-human", true).await.unwrap();
+        let before = labelled_in_progress(&fake, slug).len();
+        let v = resume_card(&st, &spec).await.unwrap();
+        assert_eq!(v["message"], "Resumed spec #40. Builder is fixing #41 again, with a fresh 3 rounds of changes.");
+        assert_eq!(labelled_in_progress(&fake, slug)[before..], [format!("/repos/{slug}/issues/41/labels")], "#41 is in progress on GitHub again");
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.tickets[0].state.as_str(), d.tickets[0].rounds), ("running", "started", 0));
+    }
+
     // ---- Delivery done (#339) ----
 
     fn done_items(st: &AppState) -> Vec<Value> {
@@ -10501,6 +11999,89 @@ pub(crate) mod tests {
         assert_eq!(create("dev").await.unwrap_err().1, "`dev` isn't a role that reviews tickets.");
         let nowhere = create_reviewer(State(st.clone()), Json(serde_json::from_value(json!({ "project": "nowhere", "role": "qa" })).unwrap()));
         assert_eq!(nowhere.await.unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn ticket_reviewer_rows_show_the_groups_agents_by_the_delivery_team_rule() {
+        use crate::project_settings::{create_reviewer, get};
+        let st = state();
+        let name = "rv-grp";
+        planner_on(&st, name, None);
+        // The group's QA works in another of its projects only; its Deliveries here get it all the same.
+        grouped(&st, "Home QA", name, "rv-home", "qa");
+        let read = || get(State(st.clone()), axum::extract::Query(serde_json::from_value(json!({ "project": name })).unwrap()));
+        let rows = || async { read().await.unwrap().0["settings"].as_array().unwrap().iter().find(|s| s["key"] == "ticket_reviewers").unwrap()["reviewers"].clone() };
+        assert_eq!(rows().await[0]["agent"]["name"], "Home QA");
+        let create = create_reviewer(State(st.clone()), Json(serde_json::from_value(json!({ "project": name, "role": "qa" })).unwrap()));
+        assert_eq!(create.await.unwrap_err().1, "rv-grp already has a QA: Home QA.", "no duplicate offered");
+        // Another group's Security in another project isn't this team's.
+        grouped(&st, "Far Sec", "far", "rv-far", "security");
+        assert_eq!(rows().await[1]["agent"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn ticket_reviewer_rows_of_a_project_in_two_groups_name_the_agent_either_group_wakes_or_say_it_depends_on_the_group() {
+        use crate::project_settings::{create_reviewer, get};
+        let st = state();
+        let name = "rv-two";
+        planner_on(&st, name, None);
+        // QA: each group has its own in the project. Security: only the far group has one, which it lends the other.
+        let far_qa = grouped(&st, "Far QA", "far", name, "qa");
+        let near_qa = grouped(&st, "Near QA", name, name, "qa");
+        let far_sec = grouped(&st, "Far Shield", "far", name, "security");
+        // Designer: the far group has one in another of its projects, which the planner's group can't borrow.
+        let designer = grouped(&st, "Far Designer", "far", "rv-far", "designer");
+        let read = || get(State(st.clone()), axum::extract::Query(serde_json::from_value(json!({ "project": name })).unwrap()));
+        let rows = read().await.unwrap().0["settings"].as_array().unwrap().iter().find(|s| s["key"] == "ticket_reviewers").unwrap()["reviewers"].clone();
+        let by_group = |i: usize| rows[i]["groups"].as_array().unwrap().iter().map(|g| (g["group"].as_str().unwrap().to_string(), g["agent"]["id"].as_str().map(str::to_string))).collect::<Vec<_>>();
+        assert_eq!(rows[0]["agent"], Value::Null, "{}", rows[0]);
+        assert_eq!(by_group(0), [("far".to_string(), Some(far_qa.id.clone())), (name.to_string(), Some(near_qa.id.clone()))]);
+        assert_eq!((&rows[1]["agent"]["id"], &rows[1]["groups"]), (&json!(far_sec.id), &Value::Null), "either group's Delivery wakes Far Shield");
+        assert_eq!(by_group(2), [("far".to_string(), Some(designer.id.clone())), (name.to_string(), None)]);
+        assert_eq!((&rows[3]["agent"], &rows[3]["groups"]), (&Value::Null, &Value::Null), "nobody is a Code reviewer");
+
+        // Create: refused when every group has the role, offered when one group lacks it.
+        let create = |role: &str| create_reviewer(State(st.clone()), Json(serde_json::from_value(json!({ "project": name, "role": role })).unwrap()));
+        st.rt.lock().unwrap().running.insert(crate::setup::LOFT_ID.into(), std::sync::Arc::new(tokio::sync::Notify::new()));
+        crate::setup::ensure_loft(&st);
+        assert_eq!(create("qa").await.unwrap_err().1, "Every group in rv-two already has a QA.");
+        assert_eq!(create("security").await.unwrap_err().1, "rv-two already has a Security: Far Shield.");
+        // Only the planner's group lacks a Designer: the new one is for it, not for the far group listed first.
+        let asked = create("designer").await.unwrap().0;
+        assert_eq!(asked["message"], "Set up a Designer agent for the rv-two project (the rv-two group): its team has none yet, and it would review each UI ticket of its Deliveries against the spec mockups. Propose the agent and create the one I approve.");
+    }
+
+    #[tokio::test]
+    async fn the_loftflow_editor_names_the_reviewers_a_groups_delivery_wakes_as_project_settings_do() {
+        let st = state();
+        let name = "rv-flow-grp";
+        planner_on(&st, name, None);
+        // QA: the group's own, in another of its projects. Designer: the group has none, so it borrows both of the
+        // project's with no group. Security: another group's, in another project, isn't this team's.
+        let home_qa = grouped(&st, "Home QA", name, "rv-flow-home", "qa");
+        let (d1, d2) = (busy(&st, "Free Designer", name, "designer"), busy(&st, "Free Designer 2", name, "designer"));
+        grouped(&st, "Far Sec", "far", "rv-flow-far", "security");
+        let flow = || async {
+            let v = crate::loftflow::get_route(State(st.clone()), axum::extract::Query(serde_json::from_value(json!({ "project": name })).unwrap())).await.ok().unwrap().0;
+            v["roles"].as_array().unwrap().clone()
+        };
+        let role = |rows: &[Value], r: &str| rows.iter().find(|x| x["role"] == r).cloned().unwrap();
+        let roles = flow().await;
+        let rows = crate::project_settings::reviewer_rows(&st, name);
+        assert_eq!(role(&roles, "qa")["agent"]["ids"], json!([home_qa.id]));
+        assert_eq!(role(&roles, "designer")["agent"]["ids"], json!([d1.id, d2.id]), "a group without the role borrows every one of the project's");
+        assert_eq!(role(&roles, "designer")["agent"]["name"], "Free Designer, Free Designer 2");
+        assert_eq!(role(&roles, "security")["agent"], Value::Null, "another group's Security isn't on the team");
+        for r in ["qa", "designer", "security"] {
+            assert_eq!(role(&roles, r)["agent"], role(&rows, r)["agent"], "the LoftFlow editor and Project settings name the same {r}");
+        }
+
+        // Another group with its own QA in the project: the QA depends on the group, and the editor names each.
+        let far_qa = grouped(&st, "Far QA", "far", name, "qa");
+        let qa = role(&flow().await, "qa");
+        assert_eq!(qa["agent"]["name"], "Far QA (far), Home QA (rv-flow-grp)");
+        assert_eq!(qa["agent"]["ids"], json!([far_qa.id, home_qa.id]), "Live finds a run by either");
+        assert_eq!(qa["groups"], role(&crate::project_settings::reviewer_rows(&st, name), "qa")["groups"]);
     }
 
     #[tokio::test]
@@ -13681,7 +15262,7 @@ pub(crate) mod tests {
 
         // Its Start delivery waits, on the issue page and for the Lead alike.
         assert_eq!(ui_grill_of(&st, slug, 41).unwrap()["agent_name"], "Iris");
-        let e = crate::delivery::start(&st, slug, 41, "").await.err().unwrap();
+        let e = crate::delivery::start(&st, slug, 41, "", None, None).await.err().unwrap();
         assert_eq!(e, "The Delivery didn't start: the UI grill of ticket #41 is still running with Iris. Start it once that grill ends, or stop the grill first.");
         assert_eq!(st.db.get_delivery(slug, 41).unwrap().unwrap().state, "planned");
 
@@ -13772,8 +15353,8 @@ pub(crate) mod tests {
 
     /// The CI poller's tick settles every Delivery not ended whose PR its card says merged or closed, in any state: it
     /// leaves Live work and Needs you, nobody is woken, its runs are stopped and its queued wakes dropped, GitHub isn't
-    /// read for it, and nothing resumes it after. One with its PR open, no PR, done and waiting on the merge, or of a
-    /// plan kept in Loft stays as it is.
+    /// asked about its PR, and nothing resumes it after. A done one whose PR merged settles too (#651). One with its PR
+    /// open, no PR, or of a plan kept in Loft stays as it is.
     #[tokio::test]
     async fn a_delivery_whose_pr_merged_or_closed_settles_on_the_next_tick_in_any_state() {
         let st = state();
@@ -13793,14 +15374,14 @@ pub(crate) mod tests {
         for (n, how) in [(110, "merged"), (120, "merged"), (130, "closed"), (140, "merged"), (150, "closed"), (160, "merged")] {
             card(&st, slug, n, how);
         }
-        // Left as they are.
-        on_pr(&st, slug, 70, "stalled", Some(170), &dev);
-        card(&st, slug, 170, "open");
-        on_pr(&st, slug, 80, "stalled", None, &dev);
         let mut done = on_pr(&st, slug, 90, "ready", Some(190), &dev);
         done.done_at = crate::db::now();
         st.db.save_delivery(&done).unwrap();
         card(&st, slug, 190, "merged");
+        // Left as they are.
+        on_pr(&st, slug, 70, "stalled", Some(170), &dev);
+        card(&st, slug, 170, "open");
+        on_pr(&st, slug, 80, "stalled", None, &dev);
         let mut local = on_pr(&st, "loft:ended-prs", 1, "stalled", Some(5), &dev);
         local.local = true;
         st.db.save_delivery(&local).unwrap();
@@ -13821,10 +15402,10 @@ pub(crate) mod tests {
 
         crate::delivery::follow_all(&st).await;
         let state_of = |spec: i64| st.db.get_delivery(slug, spec).unwrap().unwrap().state;
-        for spec in [10, 20, 30, 40, 50, 60] {
+        for spec in [10, 20, 30, 40, 50, 60, 90] {
             assert_eq!(state_of(spec), "settled", "#{spec}");
         }
-        assert_eq!((state_of(70), state_of(80), state_of(90)), ("stalled".into(), "stalled".into(), "ready".into()));
+        assert_eq!((state_of(70), state_of(80)), ("stalled".into(), "stalled".into()));
         assert_eq!(st.db.get_delivery("loft:ended-prs", 1).unwrap().unwrap().state, "stalled");
         let d = st.db.get_delivery(slug, 10).unwrap().unwrap();
         assert_eq!((d.stall_reason.as_str(), d.resume_to.as_str(), d.stalled_on.len()), ("", "", 0), "its stall goes with it");
@@ -13839,7 +15420,7 @@ pub(crate) mod tests {
         assert_eq!(queued, [other]);
         assert!(stopped(&kill).await, "the final review's run was stopped");
         assert!(!st.rt.lock().unwrap().delivery_running.contains_key(&cr.id));
-        assert_eq!(fake.seen("/").len(), asked, "no GitHub read of its own");
+        assert!(fake.seen("/").iter().skip(asked).all(|s| !s.path.contains("/pulls")), "its PR isn't read on GitHub");
 
         // Nothing brings it back: not a restart, nor Resume.
         assert!(crate::delivery::stall_lost_runs(&st).iter().all(|(r, spec)| r != slug || ![10, 20, 30, 40, 50, 60].contains(spec)));
@@ -13877,5 +15458,195 @@ pub(crate) mod tests {
         let d = st.db.get_delivery(slug, 20).unwrap().unwrap();
         assert_eq!((d.state.as_str(), d.quiet), ("settled", false));
         assert_eq!(woken(&st, &dev).len(), 0);
+    }
+
+    // ---- A merged spec PR closes the spec and its tickets (#651) ----
+
+    /// Issue #n on `slug` as GitHub gives it, `open` or `closed`, with these labels.
+    fn gh_issue_in(slug: &str, n: i64, state: &str, labels: &[&str]) -> Value {
+        let mut i = gh_issue(slug, n, &format!("Issue {n}"), labels);
+        (i["id"], i["state"]) = (json!(n * 100), json!(state));
+        i
+    }
+
+    /// The PATCH bodies issue #n on `slug` got.
+    fn patches(fake: &Fake, slug: &str, n: i64) -> Vec<Value> {
+        let path = format!("/repos/{slug}/issues/{n}");
+        fake.seen(&path).into_iter().filter(|s| s.method == "PATCH" && s.path == path).map(|s| s.body).collect()
+    }
+
+    /// Merged into develop, where GitHub's `Closes #` closes nothing: the next tick settles the Delivery and closes its
+    /// spec and its tickets still open as completed, each with a comment naming the PR, takes `in-progress` off and marks
+    /// their Loft issues done. A ticket already closed gets no comment. A close GitHub refuses is tried again on the next
+    /// tick without a second comment, and once all are closed nothing is asked again.
+    #[tokio::test]
+    async fn a_spec_pr_merged_into_develop_closes_the_spec_and_its_open_tickets_and_settles_the_delivery() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/merge-closes";
+        let dev = busy(&st, "Builder", "ended-prs", "dev");
+        let mut d = on_pr(&st, slug, 40, "running", Some(140), &dev);
+        d.tickets.push(crate::db::DeliveryTicket::new(42, "T", vec![], "closed"));
+        d.current = Some(41);
+        st.db.save_delivery(&d).unwrap();
+        card(&st, slug, 140, "merged");
+        let mut p = st.db.list_pull_requests(None).unwrap().into_iter().find(|p| p.slug == slug).unwrap();
+        p.base_ref = "develop".into();
+        st.db.save_pull_request(&p).unwrap();
+        let issue = |n: i64| format!("/repos/{slug}/issues/{n}");
+        fake.in_turn("GET", &issue(40), vec![(200, gh_issue_in(slug, 40, "open", &["spec"])), (200, gh_issue_in(slug, 40, "closed", &["spec"]))]);
+        fake.route("GET", &issue(41), 200, gh_issue_in(slug, 41, "open", &["ready-for-agent", "in-progress"]));
+        fake.route("GET", &issue(42), 200, gh_issue_in(slug, 42, "closed", &["ready-for-agent"]));
+        for n in [40, 41] {
+            fake.route("POST", &format!("{}/comments", issue(n)), 201, json!({}));
+        }
+        fake.route("PATCH", &issue(40), 200, gh_issue_in(slug, 40, "closed", &["spec"]));
+        fake.in_turn("PATCH", &issue(41), vec![(422, json!({ "message": "Validation Failed" })), (200, gh_issue_in(slug, 41, "closed", &["ready-for-agent", "in-progress"]))]);
+        fake.route("DELETE", &format!("{}/labels/in-progress", issue(41)), 200, json!([]));
+        // The spec's Loft issue is being worked on, which a close from GitHub alone would leave open.
+        let (mut spec, _) = crate::mirror::bring_in(&st, "ended-prs", slug, &gh_issue_in(slug, 40, "open", &["spec"])).unwrap();
+        spec.status = "in_progress".into();
+        st.db.save_task(&spec).unwrap();
+
+        crate::delivery::follow_all(&st).await;
+        let d = st.db.get_delivery(slug, 40).unwrap().unwrap();
+        assert_eq!((d.state.as_str(), d.merge_closed), ("settled", false), "settled, but #41's close failed");
+        assert!(fake.seen(&format!("{}/labels", issue(41))).is_empty(), "still open: it keeps `in-progress`");
+
+        crate::delivery::follow_all(&st).await;
+        let d = st.db.get_delivery(slug, 40).unwrap().unwrap();
+        assert!(d.merge_closed);
+        assert!(d.tickets.iter().all(|t| t.state == "closed") && d.current.is_none(), "{:?}", d.tickets);
+        let comment = json!({ "body": "Closed by Loft: the spec PR #140 merged." });
+        assert_eq!(posts(&fake, slug, "issues/40/comments"), [comment.clone()]);
+        assert_eq!(posts(&fake, slug, "issues/41/comments"), [comment], "once, though its close was tried twice");
+        assert!(posts(&fake, slug, "issues/42/comments").is_empty(), "already closed");
+        let closed = json!({ "state": "closed", "state_reason": "completed" });
+        assert_eq!(patches(&fake, slug, 40), [closed.clone()]);
+        assert_eq!(patches(&fake, slug, 41), [closed.clone(), closed]);
+        assert!(patches(&fake, slug, 42).is_empty());
+        assert_eq!(fake.seen(&format!("{}/labels/in-progress", issue(41))).iter().filter(|s| s.method == "DELETE").count(), 1);
+        let spec = st.db.get_task(&spec.id).unwrap().unwrap();
+        assert_eq!((spec.status.as_str(), spec.github.unwrap().state.as_str()), ("done", "closed"));
+        assert_eq!(crate::delivery::delivery_json(&st, &d)["state_line"], json!({ "tone": "done", "text": "Done: its spec PR merged." }));
+
+        let asked = fake.seen("/").len();
+        crate::delivery::follow_all(&st).await;
+        assert_eq!(fake.seen("/").len(), asked, "nothing left to close");
+    }
+
+    /// A ticket in another repo (a sub-issue there, "elsewhere") is left alone when the spec PR merges: neither it nor the
+    /// issue with its number in the spec's repo is read, commented on or closed, and it stays as it was in the Delivery.
+    #[tokio::test]
+    async fn a_merged_spec_pr_leaves_a_ticket_in_another_repo_and_the_spec_repo_issue_with_its_number_alone() {
+        let st = state();
+        let fake = own_fake(&st);
+        let (slug, other) = ("octo/merge-elsewhere", "octo/other");
+        let dev = busy(&st, "Builder", "ended-prs", "dev");
+        let mut d = on_pr(&st, slug, 10, "running", Some(110), &dev);
+        d.tickets = vec![
+            crate::db::DeliveryTicket::new(11, "T", vec![], "open"),
+            crate::db::DeliveryTicket { repo: other.into(), ..crate::db::DeliveryTicket::new(13, "T", vec![], "elsewhere") },
+        ];
+        d.current = None;
+        st.db.save_delivery(&d).unwrap();
+        card(&st, slug, 110, "merged");
+        // #13 is open in both repos: an unrelated issue in the spec's, the sub-issue in the other.
+        for (repo, n, labels) in [(slug, 10, &["spec"][..]), (slug, 11, &["ready-for-agent"][..]), (slug, 13, &[][..]), (other, 13, &["in-progress"][..])] {
+            let issue = format!("/repos/{repo}/issues/{n}");
+            fake.route("GET", &issue, 200, gh_issue_in(repo, n, "open", labels));
+            fake.route("POST", &format!("{issue}/comments"), 201, json!({}));
+            fake.route("PATCH", &issue, 200, gh_issue_in(repo, n, "closed", labels));
+        }
+
+        crate::delivery::follow_all(&st).await;
+        let d = st.db.get_delivery(slug, 10).unwrap().unwrap();
+        assert_eq!((d.state.as_str(), d.merge_closed), ("settled", true));
+        for n in [10, 11] {
+            assert_eq!(patches(&fake, slug, n), [json!({ "state": "closed", "state_reason": "completed" })], "#{n}");
+        }
+        assert!(fake.seen(&format!("/repos/{slug}/issues/13")).is_empty(), "the spec repo's #13 isn't the ticket");
+        assert!(fake.seen(&format!("/repos/{other}/issues/13")).is_empty(), "it keeps its Owner");
+        let states: Vec<(i64, &str)> = d.tickets.iter().map(|t| (t.number, t.state.as_str())).collect();
+        assert_eq!(states, [(11, "closed"), (13, "elsewhere")]);
+    }
+
+    /// A Delivery that never started settles when its spec PR merges, its spec and tickets closed, so its panel no longer
+    /// says it hasn't started. A spec PR closed without merging only settles its Delivery, as before: no issue is closed
+    /// or commented on.
+    #[tokio::test]
+    async fn a_planned_delivery_whose_spec_pr_merged_settles_and_a_spec_pr_closed_unmerged_closes_no_issue() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/merge-planned";
+        let dev = busy(&st, "Builder", "ended-prs", "dev");
+        let mut planned = on_pr(&st, slug, 10, "planned", Some(110), &dev);
+        planned.tickets = vec![crate::db::DeliveryTicket::new(11, "T", vec![], "open"), crate::db::DeliveryTicket::new(12, "T", vec![11], "open")];
+        st.db.save_delivery(&planned).unwrap();
+        card(&st, slug, 110, "merged");
+        on_pr(&st, slug, 20, "running", Some(120), &dev);
+        card(&st, slug, 120, "closed");
+        for (n, labels) in [(10, &["spec"][..]), (11, &["ready-for-agent"][..]), (12, &["ready-for-agent"][..]), (20, &["spec"][..]), (21, &["ready-for-agent", "in-progress"][..])] {
+            let issue = format!("/repos/{slug}/issues/{n}");
+            fake.route("GET", &issue, 200, gh_issue_in(slug, n, "open", labels));
+            fake.route("POST", &format!("{issue}/comments"), 201, json!({}));
+            fake.route("PATCH", &issue, 200, gh_issue_in(slug, n, "closed", labels));
+        }
+        // The spec's Loft issue, mirrored when it was published.
+        crate::mirror::bring_in(&st, "ended-prs", slug, &gh_issue_in(slug, 10, "open", &["spec"])).unwrap();
+        let shown = crate::delivery::delivery_json(&st, &planned);
+        assert_eq!((shown["started"].clone(), shown["state_line"].clone()), (json!(false), Value::Null), "Not started");
+
+        crate::delivery::follow_all(&st).await;
+        let d = st.db.get_delivery(slug, 10).unwrap().unwrap();
+        assert_eq!((d.state.as_str(), d.merge_closed), ("settled", true));
+        assert!(d.tickets.iter().all(|t| t.state == "closed"), "{:?}", d.tickets);
+        assert_eq!(crate::delivery::delivery_json(&st, &d)["state_line"], json!({ "tone": "done", "text": "Done: its spec PR merged." }));
+        for n in [10, 11, 12] {
+            assert_eq!(posts(&fake, slug, &format!("issues/{n}/comments")), [json!({ "body": "Closed by Loft: the spec PR #110 merged." })], "#{n}");
+            assert_eq!(patches(&fake, slug, n), [json!({ "state": "closed", "state_reason": "completed" })], "#{n}");
+        }
+        let spec = st.db.task_of_issue(slug, 10).unwrap().expect("the spec's Loft issue");
+        assert_eq!((spec.status.as_str(), spec.github.unwrap().state.as_str()), ("done", "closed"), "its panel shows it shipped");
+
+        let d = st.db.get_delivery(slug, 20).unwrap().unwrap();
+        assert_eq!((d.state.as_str(), d.merge_closed), ("settled", false));
+        for n in [20, 21] {
+            assert!(fake.seen(&format!("/repos/{slug}/issues/{n}")).is_empty(), "#{n} isn't touched");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_held_only_by_the_design_claims_the_spec_and_records_the_group_picked() {
+        let st = state();
+        let fake = own_fake(&st);
+        let slug = "octo/dsg-claim";
+        // Two groups work in the project; nobody planned the spec; its one ticket is a UI ticket; the Design step is on.
+        planner_on(&st, "dsg-claim", Some(&format!("git@github.com:{slug}.git")));
+        spec_pr_on(&fake, slug);
+        let near = grouped(&st, "Near Dev", "dsg-claim", "dsg-claim", "dev");
+        let far = grouped(&st, "Far Dev", "far", "dsg-claim", "dev");
+        grouped(&st, "Far Iris", "far", "dsg-claim", "designer");
+        let mut ui = gh_ticket(slug, 41, "open", "x");
+        ui["labels"] = json!([{ "name": "ready-for-agent" }, { "name": "ui" }]);
+        let spec = spec_40_on(&st, &fake, "dsg-claim", slug, json!([ui]));
+        let mut flow = serde_json::to_value(crate::loftflow::default_flow(&st, "dsg-claim")).unwrap();
+        assert_eq!(flow["steps"][0]["kind"], "design", "{flow}");
+        flow["steps"][0]["on"] = json!(true);
+        crate::loftflow::put_route(State(st.clone()), Json(json!({ "project": "dsg-claim", "steps": flow["steps"] }))).await.ok().unwrap();
+        // The spec has no Owner on GitHub: Start makes the user its Owner.
+        owned_by(&fake, slug, &[]);
+        for n in [40, 41] {
+            fake.route("PATCH", &format!("/repos/{slug}/issues/{n}"), 200, json!({ "number": n, "assignees": [{ "login": "octo-me" }] }));
+        }
+
+        let v = start_as(&st, &spec.id, Some("far")).await.unwrap();
+        let d = delivery(&st, slug);
+        assert_eq!((d.state.as_str(), d.group.as_str()), ("running", "far"), "{v}");
+        assert_eq!(crate::delivery::waiting_for_design(&st, &d), ["#41"], "held only by the design");
+        let claimed: Vec<String> = owner_writes(&fake, slug).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(claimed, ["41", "40"], "the spec and its ticket are claimed, as a Start with a ready ticket claims them");
+        assert!(posts(&fake, slug, "issues/41/labels").is_empty(), "#41 isn't handed out before the design");
+        assert!(woken(&st, &far).is_empty() && woken(&st, &near).is_empty());
     }
 }

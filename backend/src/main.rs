@@ -347,6 +347,8 @@ async fn serve() -> anyhow::Result<()> {
     // The cache that filled while sccache was on by default isn't trusted (#757).
     sccache::reset_once(state.settings.dir()).await;
     // Before any run starts: the runs Deliveries were waiting on were lost with the last process.
+    // The work the last process held for its restart, which also says whether it restarted on purpose.
+    let held = agents::take_held(&state);
     let lost = delivery::stall_lost_runs(&state);
     tokio::spawn(agents::scheduler(state.clone()));
     tokio::spawn(loops::scheduler(state.clone()));
@@ -365,6 +367,8 @@ async fn serve() -> anyhow::Result<()> {
         let state = state.clone();
         async move { delivery::resume_after_restart(&state, lost).await }
     });
+    // And the work the last process held for its restart.
+    agents::start_held_after_restart(&state, held);
     tokio::spawn(agents::backfill_context(state.clone()));
     tokio::spawn(updater::clear_set_aside());
     tokio::spawn(updater::find_older_build(root.clone()));

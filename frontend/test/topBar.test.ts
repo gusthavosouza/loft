@@ -282,6 +282,17 @@ test("a failed or blocked update says why in the menu's foot, in place of the us
     } finally {
       done();
     }
+    // With agents running and new runs held, the note has a clause more: three lines, so a phone's narrow column keeps it (#1131).
+    update = { ...waiting, phase: "restart", latest: null, running_agents: 1, held_runs: 1, why: "1 agent is running; restarts when they finish" };
+    ({ div, done } = await render());
+    try {
+      await act(async () => pill(div).click());
+      const note = menu(div)!.querySelector("[data-restart-note]")!;
+      assert.equal(note.textContent, "1 agent is running; restarts when they finish; 1 new run waits for it");
+      assert.ok(note.classList.contains("line-clamp-3"));
+    } finally {
+      done();
+    }
     update = waiting;
     ({ div, done } = await render());
     try {

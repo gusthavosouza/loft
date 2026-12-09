@@ -1,5 +1,5 @@
 /** The Issues page's spec views: which Delivery a spec (or a standalone ticket) has and where it stands. Pure, so the board, its URL options and a spec's own page agree. */
-import type { IssueDelivery, Task, TaskStatus } from "./api";
+import type { GithubTicket, IssueDelivery, Task, TaskStatus } from "./api";
 import { NEEDS_YOU_LABEL } from "./taskStatus.ts";
 import { deliveryHeader, deliveryStateLine } from "./deliveryState.ts";
 
@@ -74,6 +74,51 @@ export function panelBadge(stage: Stage, d: Parameters<typeof deliveryStateLine>
   const tone = ({ running: "accent", ci: "accent", final: "accent", stalled: "bad", paused: "muted", needs_you: "warn", done: "good" } as const)[line.tone];
   return { text: deliveryHeader(line).title, tone, live: line.tone === "running" };
 }
+
+/** Who delivers a spec, from its page's Delivery read (ADR 0008): you, as before; nobody, so it's open to the team and
+ *  Start delivery makes you its Owner; or someone else, whose Loft delivers it, so this one offers no Start. Null while
+ *  that isn't known (not read yet, an older server, or Loft doesn't know its user). */
+export type SpecOwner = { kind: "yours" } | { kind: "open" } | { kind: "other"; login: string };
+export function specOwner(d: Pick<IssueDelivery, "owner" | "owner_is_you"> | null | undefined): SpecOwner | null {
+  if (!d || d.owner_is_you === undefined) return null;
+  if (d.owner_is_you) return { kind: "yours" };
+  return d.owner ? { kind: "other", login: d.owner } : { kind: "open" };
+}
+
+/** The panel of a spec someone else delivers: its progress and a row per ticket as GitHub has them, not this Loft's
+ *  record. A closed ticket is done; one labelled `in-progress` is in progress, and its row's `owner` (the Owner's login)
+ *  goes in the who column, as an agent does on your own Delivery's rows. */
+export function githubProgress(login: string, tickets: GithubTicket[]): { done: number; total: number; segments: ("done" | "active" | "todo")[]; rows: (GithubTicket & { text: string; tone: "good" | "accent" | "muted"; owner: string | null })[] } {
+  const rows = tickets.map((t) => ({ ...t, owner: t.state === "in_progress" ? login : null, ...(t.state === "closed" ? { text: "done", tone: "good" as const } : t.state === "in_progress" ? { text: "in progress", tone: "accent" as const } : { text: "open", tone: "muted" as const }) }));
+  return {
+    done: tickets.filter((t) => t.state === "closed").length,
+    total: tickets.length,
+    segments: tickets.map((t) => (t.state === "closed" ? "done" : t.state === "in_progress" ? "active" : "todo")),
+    rows,
+  };
+}
+
+/** Take over's confirmation on the panel of a spec `login` delivers today, before anything changes: who that is and
+ *  what moves (the spec and its open tickets in the spec's repo on GitHub; open ones in another repo keep their Owner
+ *  and closed ones stay as they are), from its tickets as GitHub has them (undefined when they couldn't be read).
+ *  `mockups`: the warning when its UI grill's spec mockups are in another Loft (`mockups_elsewhere`), null otherwise. */
+export function takeOverConfirm(login: string, tickets: GithubTicket[] | undefined, mockupsElsewhere: boolean | undefined): { text: string; mockups: string | null } {
+  const opened = tickets?.filter((t) => t.state !== "closed");
+  const open = opened ? opened.filter((t) => !t.repo).length : null;
+  const kept = (opened ?? []).filter((t) => t.repo).map((t) => `${t.repo}#${t.number}`);
+  const done = tickets ? tickets.length - (opened?.length ?? 0) : 0;
+  const moving = open === null ? ", and of its open tickets" : open === 0 ? "" : open === 1 ? ", and of its open ticket" : `, and of its ${open} open tickets`;
+  const elsewhere = kept.length === 0 ? "" : kept.length === 1 ? ` ${kept[0]} is in another repo, so it keeps its Owner.` : ` ${kept.slice(0, -1).join(", ")} and ${kept.at(-1)} are in other repos, so they keep their Owner.`;
+  const staying = done === 0 ? "" : done === 1 ? " The done ticket stays as it is." : ` The ${done} done tickets stay as they are.`;
+  return {
+    text: `@${login} delivers this spec today. Take over makes you its Owner on GitHub${moving}, so this Loft delivers it and theirs pauses its Delivery.${elsewhere}${staying}`,
+    mockups: mockupsElsewhere ? "Its UI grill ran in another Loft, which keeps its spec mockups: the Designer and the Dev here get its UI section as text only." : null,
+  };
+}
+
+/** What the chat's issue card says about who delivers a spec: "Delivered by @x" for someone else's, "Open to the team"
+ *  for one with no Owner, as the spec panel does; nothing for yours or while it isn't known. */
+export const ownerFact = (o: SpecOwner | null) => (o?.kind === "other" ? `Delivered by @${o.login}` : o?.kind === "open" ? "Open to the team" : null);
 
 /** A ticket built elsewhere, under its row on the spec panel: why it was skipped, sentence-cased. */
 export const elsewhereNote = (skipped: string) => `${skipped.charAt(0).toUpperCase()}${skipped.slice(1)}: it counts as done when it closes.`;

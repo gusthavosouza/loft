@@ -1,11 +1,9 @@
-/** The Live view without React: which team it shows, its hub, and each agent's card (state, text, since, order, link). */
+/** The Live view without React: a team's hub, and each agent's card (state, text, since, order, link). */
 import type { Agent, PermissionRequest } from "./api";
 import type { LiveStep, LiveWait, LiveWork } from "./liveWork.ts";
 import { ticketState } from "./specViews.ts";
 import { NEEDS_YOU_LABEL } from "./taskStatus.ts";
-import { groupByTeam, teamOf } from "./team.ts";
-
-type Store = Pick<Storage, "getItem" | "setItem">;
+import { teamOf } from "./team.ts";
 
 export type LiveAgent = Pick<
   Agent,
@@ -132,18 +130,8 @@ export function linePath(x0: number, y0: number, x1: number, y1: number): string
   return `M${r(x0)} ${r(y0)} C${r(x0 + k)} ${r(y0)} ${r(x1 - k)} ${r(y1)} ${r(x1)} ${r(y1)}`;
 }
 
-/** Every team (a named group), A–Z. Agents with no group make no team. */
-export const teamsOf = (agents: LiveAgent[]): string[] => groupByTeam(agents).map((g) => g.team).filter(Boolean);
-
 /** The team's Lead, or null when it has none. */
 export const leadOf = (agents: LiveAgent[], team: string): LiveAgent | null => agents.find((a) => teamOf(a) === team && a.role === "lead") ?? null;
-
-/** The team to show: the last pick while it still exists, else the first team with a Lead, else the first team. */
-export function pickTeam(agents: LiveAgent[], last: string | null): string | null {
-  const teams = teamsOf(agents);
-  if (last && teams.includes(last)) return last;
-  return teams.find((t) => leadOf(agents, t)) ?? teams[0] ?? null;
-}
 
 export type LiveTeam = { team: string; hub: { lead: LiveCard } | { name: string }; cards: LiveCard[] };
 
@@ -155,22 +143,4 @@ export function liveTeam(agents: LiveAgent[], team: string, asks: Map<string, As
     .map((a) => cardOf(a, asks, work.get(a.id)))
     .sort((x, y) => RANK[x.state] - RANK[y.state] || x.agent.name.localeCompare(y.agent.name, undefined, { sensitivity: "base" }));
   return { team, hub: lead ? { lead: cardOf(lead, asks, work.get(lead.id)) } : { name: team }, cards };
-}
-
-const KEY = "loft:live-view-team";
-
-export function loadTeam(storage?: Store): string | null {
-  try {
-    return (storage ?? localStorage).getItem(KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function saveTeam(team: string, storage?: Store) {
-  try {
-    (storage ?? localStorage).setItem(KEY, team);
-  } catch {
-    /* storage unavailable */
-  }
 }

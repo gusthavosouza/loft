@@ -237,3 +237,12 @@ test("an agent goes by its Role label", () => {
   assert.equal(roleLabel(""), "Custom", "an agent saved before roles");
   assert.equal(roleLabel(undefined), "Custom");
 });
+
+test("the sheet lists the Live view's zoom keys after the others (#1120)", () => {
+  assert.deepEqual(fixedShortcuts({ simulator: false, voice: false }).slice(-4).map((f) => `${f.keys}  ${f.label}`), [
+    "?  Show shortcuts",
+    "+ −  Zoom the Live view",
+    "0  Live view at 100%",
+    "1  Fit every team in the Live view",
+  ]);
+});
