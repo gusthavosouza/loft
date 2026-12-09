@@ -1926,21 +1926,27 @@ fn with_role(state: &AppState, d: &Delivery, role: &str) -> Option<crate::db::Ag
 /// The agent of `role` that reviews ticket `t`: the one its reviews went to before (or, for the Designer, the one
 /// whose UI grill drew its design) while it's still on the team; else a free one: not running, with the fewest
 /// reviews waiting, the first in list order on a tie.
-fn reviewer(state: &AppState, d: &Delivery, t: &DeliveryTicket, role: &str) -> Option<crate::db::Agent> {
+pub(crate) fn reviewer(state: &AppState, d: &Delivery, t: &DeliveryTicket, role: &str) -> Option<crate::db::Agent> {
     let all = agents_in_role(state, d, role);
-    let grill = d.design.as_ref().filter(|_| role == "designer").map(|x| &x.by);
-    if let Some(a) = t.reviewers.get(role).or(grill).and_then(|id| all.iter().find(|a| &a.id == id)) {
-        return Some(a.clone());
+    let find = |id: &String| all.iter().find(|a| &a.id == id).cloned();
+    if let Some(a) = t.reviewers.get(role).and_then(find) {
+        return Some(a);
     }
     if all.len() < 2 {
         return all.into_iter().next();
+    }
+    // Busy: running, or with a UI grill open (waiting for the user between rounds).
+    let busy = |id: &str| crate::agents::is_running(state, id) || state.db.active_grill(id).ok().flatten().is_some_and(|s| s.is_ui());
+    // The Designer whose UI grill drew the spec's design comes first, unless it's busy.
+    if let Some(a) = d.design.as_ref().filter(|_| role == "designer").and_then(|x| find(&x.by)).filter(|a| !busy(&a.id)) {
+        return Some(a);
     }
     let deliveries = state.db.all_deliveries().unwrap_or_default();
     let waiting = |id: &str| {
         let tickets = deliveries.iter().flat_map(|d| &d.tickets);
         tickets.filter(|t| t.verdicts.get(role).is_some_and(|v| v == "pending") && t.reviewers.get(role).is_some_and(|r| r == id)).count()
     };
-    all.into_iter().min_by_key(|a| (crate::agents::is_running(state, &a.id), waiting(&a.id)))
+    all.into_iter().min_by_key(|a| (busy(&a.id), waiting(&a.id)))
 }
 
 fn short(sha: &str) -> &str {

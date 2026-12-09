@@ -10427,6 +10427,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_busy_grill_designer_hands_the_ui_review_to_a_free_one() {
+        let (fake, st) = (fake_github(), state());
+        let (name, slug) = ("rv-grill-busy", "octo/rv-grill-busy");
+        let mut store = ticket("Store", &[]);
+        store["ui"] = json!(true);
+        let (_, team) = building_with(&st, &fake, name, &["designer", "designer"], vec![store]).await;
+        // The UI grill was run by the second Designer, so list order alone wouldn't pick it.
+        let by = &team[1];
+        crate::delivery::update(&st, slug, 40, |d| {
+            d.design = Some(crate::db::Design { dir: "/loft/mockups/x".into(), mockups: vec!["list.png".into()], tickets: vec![41], by: by.id.clone(), attached_at: crate::db::now(), grill: None, before: vec![], branch_made: false })
+        });
+        let running = |a: &Agent, on: bool| {
+            let mut rt = st.rt.lock().unwrap();
+            if on { rt.running.insert(a.id.clone(), std::sync::Arc::new(tokio::sync::Notify::new())); } else { rt.running.remove(&a.id); }
+        };
+        let pick = || {
+            let d = delivery(&st, slug);
+            crate::delivery::reviewer(&st, &d, d.ticket(41).unwrap(), "designer").unwrap().id
+        };
+        team.iter().for_each(|a| running(a, false));
+
+        // Free: the grill's Designer reviews.
+        assert_eq!(pick(), by.id);
+        // Running: the other one does.
+        running(by, true);
+        assert_eq!(pick(), team[0].id);
+        // Not running, but with its UI grill open, waiting for the user: the other one too.
+        running(by, false);
+        let g = json!({ "id": "g1", "agent_id": by.id, "topic": "screens", "status": "active", "kind": "ui", "created_at": "2026-12-08", "updated_at": "2026-12-08" });
+        st.db.save_grill(&serde_json::from_value(g).unwrap()).unwrap();
+        assert_eq!(pick(), team[0].id);
+
+        // Once #41 has its Designer, its later rounds stay with it, even with the grill's Designer free again.
+        crate::delivery::update(&st, slug, 40, |d| drop(d.ticket_mut(41).unwrap().reviewers.insert("designer".into(), team[0].id.clone())));
+        let mut g = st.db.active_grill(&by.id).unwrap().unwrap();
+        g.status = "ended".into();
+        st.db.save_grill(&g).unwrap();
+        assert_eq!(pick(), team[0].id);
+    }
+
+    #[tokio::test]
     async fn a_teammate_takes_over_the_review_of_a_designer_that_left() {
         let (fake, st) = (fake_github(), state());
         let (name, slug) = ("rv-designer-left", "octo/rv-designer-left");
