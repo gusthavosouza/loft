@@ -7083,6 +7083,11 @@ pub(crate) mod tests {
         let err = tool(&st, cr, "review_ticket", json!({ "number": spec.id, "verdict": "pass", "notes": "Clean.", "tech_debt": debt })).await.unwrap_err();
         assert!(err.starts_with("tech_debt is gone"), "{err}");
         assert!(!st.db.list_tasks().unwrap().iter().any(|t| t.labels == ["tech-debt"]), "no tech-debt issue is filed");
+        // #1063: a Code reviewer of another project is refused; the plan's own one passes it.
+        let outside = busy(&st, "Outside reviewer", "elsewhere", "code_reviewer");
+        let err = tool(&st, &outside, "review_ticket", json!({ "number": spec.id, "verdict": "pass", "notes": "x" })).await.unwrap_err();
+        assert!(err.starts_with(&format!("Loft issue {} isn't a ticket of a Delivery in project elsewhere", spec.id)), "{err}");
+        assert!(!notes_on(&st, &spec.id).iter().any(|n| n.contains("Outside reviewer")), "nothing is noted");
         let out = tool(&st, cr, "review_ticket", json!({ "number": spec.id, "verdict": "pass", "notes": "Clean." })).await.unwrap();
         assert!(out.ends_with("The spec branch `spec/1-offline-mode` is ready to merge into `main`: the user is offered Merge."), "{out}");
         assert!(notes_on(&st, &spec.id).iter().any(|n| n.starts_with("**Code reviewer** (code_reviewer agent) passed the spec branch.")));
@@ -7270,7 +7275,11 @@ pub(crate) mod tests {
         tool(&st, qa, "review_ticket", json!({ "number": t.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
         let out = tool(&st, sec, "review_ticket", json!({ "number": t.id, "verdict": "pass", "notes": "ok" })).await.unwrap();
         assert!(out.ends_with("\n\"Dark mode\" passed its reviews. The ticket branch `ticket/1-dark-mode` is ready to merge into `main`: the user is offered Merge."), "{out}");
-        assert_eq!(st.db.get_task(&t.id).unwrap().unwrap().status, "in_progress", "not done before it's merged");
+        let waits = st.db.get_task(&t.id).unwrap().unwrap();
+        assert_eq!((waits.status.as_str(), waits.agent_id.as_deref()), ("ready", None), "not done before it's merged, and nobody runs it");
+        let edited = crate::tasks::update(State(st.clone()), Path(t.id.clone()), Json(json!({ "status": "inbox" }))).await;
+        assert!(edited.is_ok(), "the user can edit it while it waits for Merge");
+        st.db.save_task(&waits).unwrap();
 
         let d = crate::delivery::local_of(&st, project, &t.id).unwrap();
         let clone = dev_builds(&st, &d, &dir, "dark.css", "body { background: black }\n");

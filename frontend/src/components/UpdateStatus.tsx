@@ -117,7 +117,8 @@ export function UpdateToButton({ s, bar = false }: { s: Status; bar?: boolean })
         pendingLabel="Updating…"
         onClick={update}
       >
-        Update to <span className="font-mono">{sha}</span>
+        {/* One child, so the button's gap doesn't add to the space before the sha. */}
+        <span>Update to <span className="font-mono">{sha}</span></span>
       </ActionButton>
       {!bar && <ErrorLine error={ask.error} className="basis-full text-[12px]" />}
     </>

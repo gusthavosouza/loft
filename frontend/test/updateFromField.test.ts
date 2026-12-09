@@ -111,6 +111,8 @@ test("in Settings 'Update to <sha>' is a 44-point secondary button, and a refusa
   const button = row.querySelector("button") as HTMLButtonElement;
   assert.deepEqual([button.classList.contains("btn"), button.classList.contains("hit-44")], [true, true]);
   assert.equal(button.querySelector(".font-mono")!.textContent, "def5678", "the sha in mono");
+  // One child: the button's flex gap doesn't add to the space before the sha (#1059).
+  assert.deepEqual([button.childNodes.length, button.firstElementChild!.textContent], [1, "Update to def5678"]);
   await act(async () => void button.click());
   assert.equal(row.querySelector("[role=alert]")?.textContent, "That isn't the update Loft offers.");
 });

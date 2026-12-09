@@ -148,7 +148,7 @@ pub fn claim(state: &AppState, voice: bool) -> Option<UpdateStatus> {
         }
         let before = s.clone();
         if voice {
-            *s = UpdateStatus { phase: Phase::Updating, current: short(BUILT_FROM), why: Some(VOICE_WHY.into()), since: Some(now_rfc3339()), ..Default::default() };
+            *s = UpdateStatus { phase: Phase::Updating, current: short(BUILT_FROM), why: Some(VOICE_WHY.into()), since: Some(now_rfc3339()), ..followed(&s) };
         } else {
             // Not a failed voice build's error or reason any more.
             s.phase = Phase::Updating;
@@ -316,13 +316,22 @@ async fn ask(root: &Path, branch: Option<&str>, default: &str, result: &Result<O
     Some(run(root, "git", &["log", "-1", "--format=%s", up]).await.unwrap_or_default())
 }
 
+/// A status with only what the last check found about the branch Loft follows, which a voice rebuild's phases keep
+/// (Settings' "Loft stays on" note reads them).
+fn followed(s: &UpdateStatus) -> UpdateStatus {
+    UpdateStatus { branch: s.branch.clone(), asks: s.asks, default_branch: s.default_branch.clone(), ..Default::default() }
+}
+
+/// How many offered commits [`Click`] keeps.
+const SEEN: usize = 20;
+
 /// The update an Update click is about: the commit the status offers, and the one the user clicked or chose in
 /// Update from (full shas). Only the approved commit of a branch other than the default is installed.
 #[derive(Debug, Default)]
 pub struct Click {
     offered: Option<String>,
     approved: Option<String>,
-    /// Every commit the status has offered since Loft started, so a click on an older one says the branch moved on.
+    /// The last [`SEEN`] commits the status offered, so a click on an older one says the branch moved on.
     seen: Vec<String>,
 }
 
@@ -500,14 +509,14 @@ pub fn rebuild(state: AppState, root: PathBuf, undo: impl FnOnce(&AppState) + Se
             Ok(()) => {
                 // Built: the restart waits for running agents, and the status says so.
                 let n = running_agents(&state);
-                set(&state, |s| *s = UpdateStatus { phase: Phase::Restart, running_agents: n, why: Some(VOICE_WHY.into()), since: Some(now_rfc3339()), ..restart_status(&head, n, None) });
+                set(&state, |s| *s = UpdateStatus { phase: Phase::Restart, running_agents: n, why: Some(VOICE_WHY.into()), since: Some(now_rfc3339()), current: head.clone(), ..followed(s) });
                 let _clean = before_restart(&state, false).await;
                 restart(&state);
             }
             Err(e) => {
                 tracing::error!("voice rebuild failed: {e:#}");
                 undo(&state);
-                set(&state, |s| *s = UpdateStatus { phase: Phase::Error, current: head, error: Some(e.to_string()), why: Some(VOICE_WHY.into()), ..Default::default() });
+                set(&state, |s| *s = UpdateStatus { phase: Phase::Error, current: head, error: Some(e.to_string()), why: Some(VOICE_WHY.into()), ..followed(s) });
             }
         }
     });
@@ -849,6 +858,9 @@ fn checked(state: &AppState, head: &str, branch: Option<String>, default: &str, 
                     let click = &mut state.rt.lock().unwrap().update_click;
                     if !click.seen.contains(&up) {
                         click.seen.push(up.clone());
+                        if click.seen.len() > SEEN {
+                            click.seen.remove(0);
+                        }
                     }
                     click.offered = Some(up.clone());
                     set(state, |s| *s = UpdateStatus { phase: Phase::Available, latest: Some(short(&up)), latest_sha: Some(up.clone()), subject: Some(subject), ..base });
@@ -984,6 +996,40 @@ mod tests {
         assert_eq!(st.update.lock().unwrap().phase, super::Phase::UpToDate, "dropped: released");
         super::claim_voice(&st).unwrap().keep();
         assert_eq!(st.update.lock().unwrap().phase, super::Phase::Updating, "kept: the build goes on");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_voice_rebuild_keeps_what_the_last_check_found_about_the_branch() {
+        let st = crate::tasks::tests::state();
+        let followed = |s: &super::UpdateStatus| (s.branch.clone(), s.asks, s.default_branch.clone());
+        let want = (Some("develop".to_string()), true, Some("main".to_string()));
+        *st.update.lock().unwrap() = super::UpdateStatus { phase: super::Phase::UpToDate, branch: want.0.clone(), asks: true, default_branch: want.2.clone(), ..Default::default() };
+        super::claim_voice(&st).unwrap().keep();
+        let s = st.update.lock().unwrap().clone();
+        assert_eq!((s.phase.clone(), followed(&s)), (super::Phase::Updating, want.clone()), "building: Settings' note stays");
+        // No scripts/voice-feature.sh here: the rebuild fails at once.
+        let root = crate::testdir::TempDir::new("voice-keeps");
+        super::rebuild(st.clone(), root.to_path_buf(), |_| {});
+        for _ in 0..100 {
+            if st.update.lock().unwrap().phase == super::Phase::Error {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let s = st.update.lock().unwrap().clone();
+        assert_eq!((s.phase.clone(), s.why.as_deref(), followed(&s)), (super::Phase::Error, Some(super::VOICE_WHY), want), "failed: still");
+    }
+
+    #[test]
+    fn a_click_remembers_only_the_last_offered_commits() {
+        let st = crate::tasks::tests::state();
+        for i in 0..super::SEEN + 5 {
+            super::checked(&st, "abc1234", Some("develop".into()), "main", Ok(Some(format!("{i:040x}"))), None, Some("s".into()));
+        }
+        let seen = st.rt.lock().unwrap().update_click.seen.clone();
+        assert_eq!(seen.len(), super::SEEN);
+        assert_eq!((seen[0].as_str(), seen[super::SEEN - 1].as_str()), (format!("{:040x}", 5).as_str(), format!("{:040x}", super::SEEN + 4).as_str()));
+        assert_eq!(super::click(&st, &format!("{:040x}", 6)).unwrap_err(), format!("Not installed: develop moved on. Loft now offers {}.", &format!("{:040x}", super::SEEN + 4)[..7]));
     }
 
     #[tokio::test(flavor = "multi_thread")]

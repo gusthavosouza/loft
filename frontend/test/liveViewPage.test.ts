@@ -48,11 +48,15 @@ let showLiveView = false;
 let showSimulator = false;
 let settingsFail = false;
 let settingsReads = 0;
+// GET /api/system: null is a Mac with no reading yet. `systemReads` counts the readings the page has read.
+let system: object | null = null;
+let systemReads = 0;
 globalThis.fetch = (async (url: string) => {
   if (url.includes("/api/agents")) return new Response(JSON.stringify(AGENTS));
   if (url.includes("/api/permissions")) return new Response(JSON.stringify([{ id: "p1", agent_id: "Asker", source: "prompt", tool_name: "Bash", input: {}, reason: "", rule: "", status: "pending", created_at: asked }]));
   if (url.includes("/api/settings") && settingsFail) throw new Error("offline");
   if (url.includes("/api/settings") && ++settingsReads) return new Response(JSON.stringify({ settings: { show_live_view: showLiveView, show_simulator: showSimulator } }));
+  if (url.includes("/api/system") && system) return { ok: true, json: async () => (systemReads++, system) } as unknown as Response;
   if (url.includes("/api/info")) return new Response(JSON.stringify({ platform: "macos", features: ["simulator"] }));
   if (url.includes("/api/deliveries/live") && liveWork) return new Response(JSON.stringify(liveWork));
   if (url.includes("/api/needs-you/seen")) return new Response("{}");
