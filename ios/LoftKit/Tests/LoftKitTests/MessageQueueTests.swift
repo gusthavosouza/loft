@@ -80,4 +80,18 @@ final class MessageQueueTests: XCTestCase {
         let again = try await store.cancelQueued(agentId: "orch", messageId: 15)
         XCTAssertFalse(again, "no longer queued")
     }
+
+    /// #1135: Cancel on a held message takes it out of the held ones too, not only the queue (Send now shares that path).
+    @MainActor
+    func testCancellingAHeldMessageClearsItFromTheHeldOnes() async throws {
+        let store = LoftStore(api: FixtureAPI(queued: true, held: true), cache: SnapshotStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+        store.activate()
+        for _ in 0..<50 where !store.canWrite { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(store.canWrite)
+        XCTAssertEqual(store.agent("orch")?.heldMessages, [15])
+
+        let cancelled = try await store.cancelQueued(agentId: "orch", messageId: 15)
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(store.agent("orch")?.heldMessages, [])
+    }
 }

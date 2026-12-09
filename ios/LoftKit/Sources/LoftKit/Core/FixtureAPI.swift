@@ -74,11 +74,11 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
     /// The demo's answers come from `demoReply` instead of one fixed line.
     private let scripted: Bool
 
-    /// `grillEnded`, `setupSent`, `moreSpecs` and `queued` are `-fixture-grill-ended`, `-fixture-setup-sent`, `-fixture-more-specs` and
-    /// `-fixture-queued` for unit tests.
+    /// `grillEnded`, `setupSent`, `moreSpecs`, `queued` and `held` are `-fixture-grill-ended`, `-fixture-setup-sent`, `-fixture-more-specs`,
+    /// `-fixture-queued` and `-fixture-held` for unit tests.
     /// `designer` (`-fixture-designer`) adds Iris, the Loft group's Designer, for `/grill-ui`.
     public init(mode: Mode = .normal, grill: Bool = false, replies: Bool = false, scripted: Bool = false, grillEnded: Bool = false, setupSent: Bool = false,
-         moreSpecs: Bool = false, designer: Bool = false, queued: Bool = false) {
+         moreSpecs: Bool = false, designer: Bool = false, queued: Bool = false, held: Bool = false) {
         self.mode = mode
         self.replies = replies || scripted
         self.scripted = scripted
@@ -289,7 +289,7 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
             agentList[0].queuedMessages = (agentList[0].queuedMessages ?? []) + [16]
         }
         // `-fixture-held`: the queue waits for Loft's restart into a built update (#1135).
-        if args.contains("-fixture-held") { agentList[0].heldMessages = agentList[0].queuedMessages }
+        if held || args.contains("-fixture-held") { agentList[0].heldMessages = agentList[0].queuedMessages }
         perms = [
             PermissionRequest(id: "p1", agentId: "ios", source: "prompt", toolName: "Bash", input: ["command": "xcodebuild test -scheme Loft"],
                               reason: nil, rule: "Bash(xcodebuild *)", status: "pending", createdAt: ago(4)),

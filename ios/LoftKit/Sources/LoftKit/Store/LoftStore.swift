@@ -1062,11 +1062,18 @@ public final class LoftStore {
 
     public func stopRun(_ agentId: String) async throws { try await requireWrite().stopRun(agentId: agentId) }
 
+    /// Takes a message out of the agent's queue, and out of its held ones (#1135).
+    private func dequeue(_ agentId: String, _ messageId: Int64) {
+        guard let i = agents.firstIndex(where: { $0.id == agentId }) else { return }
+        agents[i].queuedMessages?.removeAll { $0 == messageId }
+        agents[i].heldMessages?.removeAll { $0 == messageId }
+    }
+
     /// Cancels a queued message before the agent's run takes it (#668). False when the run already took it.
     /// Either way it leaves the queue at once, and a cancelled one shows cancelled; the server's events say the same.
     public func cancelQueued(agentId: String, messageId: Int64) async throws -> Bool {
         let ok = try await requireWrite().cancelQueued(agentId: agentId, messageId: messageId)
-        if let i = agents.firstIndex(where: { $0.id == agentId }) { agents[i].queuedMessages?.removeAll { $0 == messageId } }
+        dequeue(agentId, messageId)
         guard ok else { return false }
         if var m = messages[agentId]?.first(where: { $0.id == messageId }) {
             var o: [String: JSONValue] = if case .object(let o)? = m.meta { o } else { [:] }
@@ -1084,7 +1091,7 @@ public final class LoftStore {
             if let list = try? await api?.agents() { agents = list }
             return agent(agentId)?.queuedMessages?.contains(messageId) != true
         }
-        if let i = agents.firstIndex(where: { $0.id == agentId }) { agents[i].queuedMessages?.removeAll { $0 == messageId } }
+        dequeue(agentId, messageId)
         if var m = messages[agentId]?.first(where: { $0.id == messageId }) {
             var o: [String: JSONValue] = if case .object(let o)? = m.meta { o } else { [:] }
             o["sent_now"] = true
