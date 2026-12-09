@@ -10458,6 +10458,10 @@ pub(crate) mod tests {
         let g = json!({ "id": "g1", "agent_id": by.id, "topic": "screens", "status": "active", "kind": "ui", "created_at": "2026-12-08", "updated_at": "2026-12-08" });
         st.db.save_grill(&serde_json::from_value(g).unwrap()).unwrap();
         assert_eq!(pick(), team[0].id);
+        // Every Designer busy: the grill's Designer still comes first, not the first one in list order.
+        running(&team[0], true);
+        assert_eq!(pick(), by.id);
+        running(&team[0], false);
 
         // Once #41 has its Designer, its later rounds stay with it, even with the grill's Designer free again.
         crate::delivery::update(&st, slug, 40, |d| drop(d.ticket_mut(41).unwrap().reviewers.insert("designer".into(), team[0].id.clone())));

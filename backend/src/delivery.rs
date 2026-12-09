@@ -1937,8 +1937,8 @@ pub(crate) fn reviewer(state: &AppState, d: &Delivery, t: &DeliveryTicket, role:
     }
     // Busy: running, or with a UI grill open (waiting for the user between rounds).
     let busy = |id: &str| crate::agents::is_running(state, id) || state.db.active_grill(id).ok().flatten().is_some_and(|s| s.is_ui());
-    // The Designer whose UI grill drew the spec's design comes first, unless it's busy.
-    if let Some(a) = d.design.as_ref().filter(|_| role == "designer").and_then(|x| find(&x.by)).filter(|a| !busy(&a.id)) {
+    // The Designer whose UI grill drew the spec's design comes first, unless it's busy and another one isn't.
+    if let Some(a) = d.design.as_ref().filter(|_| role == "designer").and_then(|x| find(&x.by)).filter(|a| !busy(&a.id) || all.iter().all(|b| busy(&b.id))) {
         return Some(a);
     }
     let deliveries = state.db.all_deliveries().unwrap_or_default();
