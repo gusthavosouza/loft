@@ -724,6 +724,8 @@ pub struct SavedItem {
     pub updated_at: Option<String>,
     /// The pull request of its last export to a project's docs (`pull_requests.id`), if any.
     pub export_pr: Option<String>,
+    /// A copy of the Components the message had (its meta's `components`): `[]` for an item saved before them.
+    pub components: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -1289,7 +1291,8 @@ CREATE TABLE IF NOT EXISTS saved_items (
     message_id INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT,
-    export_pr TEXT
+    export_pr TEXT,
+    components TEXT NOT NULL DEFAULT '[]'
 );
 -- The smart heartbeat's log (heartbeat.rs): every check, whether it woke the model or not.
 CREATE TABLE IF NOT EXISTS heartbeats (
@@ -1410,7 +1413,7 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
     })
 }
 
-const SAVED_COLS: &str = "id, title, tag, content, agent_id, agent_name, message_id, created_at, updated_at, export_pr";
+const SAVED_COLS: &str = "id, title, tag, content, agent_id, agent_name, message_id, created_at, updated_at, export_pr, components";
 
 fn saved_from_row(r: &Row) -> rusqlite::Result<SavedItem> {
     Ok(SavedItem {
@@ -1424,6 +1427,7 @@ fn saved_from_row(r: &Row) -> rusqlite::Result<SavedItem> {
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
         export_pr: r.get(9)?,
+        components: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
     })
 }
 
@@ -1604,6 +1608,11 @@ impl Db {
         let has_export: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('saved_items') WHERE name = 'export_pr'", [], |r| r.get(0))?;
         if !has_export {
             conn.execute("ALTER TABLE saved_items ADD COLUMN export_pr TEXT", [])?;
+        }
+        // Saved items made before they kept their message's Components have none.
+        let has_components: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('saved_items') WHERE name = 'components'", [], |r| r.get(0))?;
+        if !has_components {
+            conn.execute("ALTER TABLE saved_items ADD COLUMN components TEXT NOT NULL DEFAULT '[]'", [])?;
         }
         // FYIs used to wait in the agent's `data`; move any still there to their table, once.
         conn.execute_batch(
@@ -3204,11 +3213,12 @@ impl Db {
 
     // ---- saved --------------------------------------------------------
 
-    pub fn add_saved(&self, title: &str, tag: &str, content: &str, agent_id: &str, agent_name: &str, message_id: i64) -> Result<SavedItem> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_saved(&self, title: &str, tag: &str, content: &str, components: &[Value], agent_id: &str, agent_name: &str, message_id: i64) -> Result<SavedItem> {
         let c = self.0.lock().unwrap();
         c.execute(
-            "INSERT INTO saved_items (title, tag, content, agent_id, agent_name, message_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![title, tag, content, agent_id, agent_name, message_id, now()],
+            "INSERT INTO saved_items (title, tag, content, components, agent_id, agent_name, message_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![title, tag, content, serde_json::to_string(components)?, agent_id, agent_name, message_id, now()],
         )?;
         let id = c.last_insert_rowid();
         Ok(c.query_row(&format!("SELECT {SAVED_COLS} FROM saved_items WHERE id = ?1"), [id], saved_from_row)?)
@@ -3240,10 +3250,11 @@ impl Db {
         Ok(c.query_row(&format!("SELECT {SAVED_COLS} FROM saved_items WHERE id = ?1"), [id], saved_from_row).optional()?)
     }
 
-    /// Sets the title, tag and content and stamps `updated_at`; None when there's no such item.
-    pub fn update_saved(&self, id: i64, title: &str, tag: &str, content: &str) -> Result<Option<SavedItem>> {
+    /// Sets the title, tag, content and Components and stamps `updated_at`; None when there's no such item.
+    pub fn update_saved(&self, id: i64, title: &str, tag: &str, content: &str, components: &[Value]) -> Result<Option<SavedItem>> {
         let c = self.0.lock().unwrap();
-        if c.execute("UPDATE saved_items SET title = ?2, tag = ?3, content = ?4, updated_at = ?5 WHERE id = ?1", params![id, title, tag, content, now()])? == 0 {
+        let components = serde_json::to_string(components)?;
+        if c.execute("UPDATE saved_items SET title = ?2, tag = ?3, content = ?4, components = ?5, updated_at = ?6 WHERE id = ?1", params![id, title, tag, content, components, now()])? == 0 {
             return Ok(None);
         }
         Ok(Some(c.query_row(&format!("SELECT {SAVED_COLS} FROM saved_items WHERE id = ?1"), [id], saved_from_row)?))
@@ -3653,6 +3664,24 @@ mod tests {
         db.update_agent("a", |a| a.group = "Acme".into()).unwrap();
         drop(db);
         assert_eq!(Db::open(&path).unwrap().get_agent("a").unwrap().unwrap().group, "Acme", "migrated once");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saved_items_from_before_components_have_none() {
+        let path = crate::testdir::for_this_test("saved-components").join("saved.db");
+        {
+            let db = Db::open(&path).unwrap();
+            db.add_saved("Old", "", "Kept text", &[], "a", "Dev", 1).unwrap();
+            // As the table was before saved items kept Components.
+            db.0.lock().unwrap().execute("ALTER TABLE saved_items DROP COLUMN components", []).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let old = db.list_saved("", "").unwrap();
+        assert_eq!((old[0].content.as_str(), old[0].components.len()), ("Kept text", 0));
+        let table = serde_json::json!({ "name": "table", "data": { "columns": ["A"], "rows": [] }, "text": "No rows." });
+        let new = db.add_saved("New", "", "No rows.", std::slice::from_ref(&table), "a", "Dev", 2).unwrap();
+        assert_eq!(db.get_saved(new.id).unwrap().unwrap().components, vec![table]);
         let _ = std::fs::remove_file(&path);
     }
 

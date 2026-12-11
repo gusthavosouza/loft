@@ -2,16 +2,19 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, FileUp, MessageSquare, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, Blocks, FileUp, MessageSquare, Pencil, Search, Trash2, X } from "lucide-react";
 import { api, type PullRequest, type Repo, type SavedItem } from "../lib/api";
 import { cx } from "../lib/format";
 import { fmtDate, fmtDateTime } from "../lib/time";
 import { errorText, useAction } from "../lib/useAction";
-import { excerpt, sourceHref, SUGGESTED_TAGS, tagOptions } from "../lib/saved";
+import { componentName, componentsMark, excerpt, sourceHref, SUGGESTED_TAGS, tagOptions } from "../lib/saved";
+import { usePullRequests } from "../hooks/lists";
 import { ErrorLine } from "../components/Callout";
 import { ActionButton } from "../components/ActionButton";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { MD_COMPONENTS } from "./agents/Chat";
+import { MessageComponents, splitComponents, type Placed } from "./agents/Components";
+import { PrsContext } from "./agents/TaggedPrs";
 import { PullRequestCard } from "./agents/PullRequestCard";
 import { Count, PageHeader } from "../components/PageHeader";
 
@@ -72,18 +75,28 @@ function ListPage() {
         </p>
       )}
       <ul className="flex flex-col gap-2">
-        {list?.items.map((i) => (
+        {list?.items.map((i) => {
+          const mark = componentsMark(i.components);
+          return (
           <li key={i.id}>
             <Link to={`/saved/${i.id}`} className="flex flex-col gap-1 rounded-xl border border-line bg-white/[0.02] px-4 py-3 transition-colors hover:bg-white/[0.05]">
               <div className="flex items-baseline gap-2">
                 <span className="min-w-0 flex-1 truncate text-[14px] text-fg">{i.title}</span>
                 {i.tag && <span className="chip shrink-0">{i.tag}</span>}
               </div>
-              <span className="line-clamp-2 text-[12.5px] text-fg-3">{excerpt(i.content)}</span>
-              <span className="font-mono text-[10.5px] text-fg-3">{i.agent_name} · {fmtDate(i.created_at)}</span>
+              <span className="line-clamp-2 text-[12.5px] text-fg-3">{excerpt(splitComponents(i.content, i).text)}</span>
+              <span className="flex flex-wrap items-center gap-x-2 font-mono text-[10.5px] text-fg-3">
+                {i.agent_name} · {fmtDate(i.created_at)}
+                {mark && (
+                  <span className="flex items-center gap-1">
+                    <Blocks className="size-3" aria-hidden /> {mark}
+                  </span>
+                )}
+              </span>
             </Link>
           </li>
-        ))}
+          );
+        })}
       </ul>
     </div>
   );
@@ -150,7 +163,7 @@ function ItemPage({ id }: { id: number }) {
               <PullRequestCard pr={item.pr} />
             </div>
           )}
-          <Body content={item.content} />
+          <Body content={item.content} components={item.components ?? []} from={item.agent_name} />
         </article>
       )}
       {item && exporting && <ExportDialog id={item.id} onDone={(pr) => (setItem({ ...item, pr, export_pr: pr.id }), setExporting(false))} onClose={() => setExporting(false)} />}
@@ -172,27 +185,44 @@ function ItemPage({ id }: { id: number }) {
   );
 }
 
-/** An item's content as it reads on its page; the edit form's preview shows the same. */
-function Body({ content }: { content: string }) {
+/** An item's content as it reads on its page, the edit form's preview the same: its text, then its Components drawn
+ *  as in the chat, the text without their text versions. `from`: the agent's name, for the HTML Component's frame. */
+function Body({ content, components, from }: { content: string; components: Placed[]; from: string }) {
+  const split = splitComponents(content, { components });
+  const prs = usePullRequests().items ?? [];
   return (
-    <div className="prose-chat rounded-2xl border border-line bg-white/[0.02] px-5 py-4 [overflow-wrap:anywhere]">
-      <Markdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{content}</Markdown>
+    <div className="rounded-2xl border border-line bg-white/[0.02] px-5 py-4">
+      {split.text && (
+        <div className="prose-chat [overflow-wrap:anywhere]">
+          <Markdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{split.text}</Markdown>
+        </div>
+      )}
+      <PrsContext.Provider value={prs}>
+        <MessageComponents list={split.drawn} from={from} className={split.text ? "mt-3" : ""} />
+      </PrsContext.Provider>
     </div>
   );
 }
 
+/** The content an edit saves: the text, then the text version of each Component it keeps, as the chat joins them. */
+const joined = (text: string, kept: Placed[]) => (kept.length ? [text.trimEnd(), ...kept.map((c) => c.text)].filter(Boolean).join("\n\n") : text);
+
 const FIELD = "w-full rounded-xl border border-line-strong bg-ink-850 px-3 py-2 text-[13px] outline-none placeholder:text-fg-3";
 
-/** Edit: the title, the tag and the content as Markdown, with a preview. */
+/** Edit: the title, the tag and the text as Markdown, with a preview. The Components show read-only under the text,
+ *  each with Remove. */
 function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: SavedItem) => void; onCancel: () => void }) {
+  const [split] = useState(() => splitComponents(item.content, item));
   const [title, setTitle] = useState(item.title);
   const [tag, setTag] = useState(item.tag);
-  const [content, setContent] = useState(item.content);
+  const [content, setContent] = useState(split.text);
+  const [kept, setKept] = useState(split.drawn);
   const [preview, setPreview] = useState(false);
+  const prs = usePullRequests().items ?? [];
   const save = useAction();
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const i = await save.run(() => api.updateSaved(item.id, title.trim(), tag.trim(), content));
+    const i = await save.run(() => api.updateSaved(item.id, title.trim(), tag.trim(), joined(content, kept), kept));
     if (i) onSaved(i);
   };
   return (
@@ -214,7 +244,7 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
       </div>
       <div className="flex flex-col gap-1.5 text-[12px] text-fg-3">
         <div className="flex items-center gap-1" role="group" aria-label="Content view">
-          <span className="flex-1">Content, in Markdown</span>
+          <span className="flex-1">{kept.length ? "Text, in Markdown" : "Content, in Markdown"}</span>
           {(["Write", "Preview"] as const).map((v) => (
             <button key={v} type="button" aria-pressed={preview === (v === "Preview")} onClick={() => setPreview(v === "Preview")} className={cx("rounded-full px-2.5 py-0.5 text-[12px]", preview === (v === "Preview") ? "bg-white/[0.08] text-fg" : "text-fg-3 hover:text-fg")}>
               {v}
@@ -222,15 +252,33 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
           ))}
         </div>
         {preview ? (
-          <Body content={content} />
+          <Body content={joined(content, kept)} components={kept} from={item.agent_name} />
         ) : (
-          <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={16} className={cx(FIELD, "resize-y font-mono text-[12.5px]")} aria-label="Content" />
+          <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={kept.length ? 8 : 16} className={cx(FIELD, "resize-y font-mono text-[12.5px]")} aria-label="Content" />
         )}
       </div>
+      {!preview && kept.length > 0 && (
+        <div className="flex flex-col gap-1.5 text-[12px] text-fg-3" role="group" aria-label="Components">
+          Components
+          {kept.map((c, i) => (
+            <div key={i} className="flex flex-col gap-1.5 rounded-xl border border-line bg-white/[0.02] p-2.5">
+              <div className="flex items-center gap-2">
+                <span className="flex-1 font-mono text-[10.5px] uppercase tracking-wider">{componentName(c.name)}</span>
+                <button type="button" className="btn-ghost" onClick={() => setKept(kept.filter((_, j) => j !== i))} aria-label={`Remove ${componentName(c.name)}`}>
+                  <X className="size-3.5" aria-hidden /> Remove
+                </button>
+              </div>
+              <PrsContext.Provider value={prs}>
+                <MessageComponents list={[c]} from={item.agent_name} />
+              </PrsContext.Provider>
+            </div>
+          ))}
+        </div>
+      )}
       <ErrorLine error={save.error} />
       <div className="flex justify-end gap-2">
         <button type="button" className="btn-ghost" onClick={onCancel}>Cancel</button>
-        <ActionButton type="submit" pending={save.busy} pendingLabel="Saving…" disabled={!title.trim() || !content.trim()}>
+        <ActionButton type="submit" pending={save.busy} pendingLabel="Saving…" disabled={!title.trim() || (!content.trim() && !kept.length)}>
           Save
         </ActionButton>
       </div>

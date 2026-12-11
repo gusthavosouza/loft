@@ -673,6 +673,9 @@ export type SavedItem = {
   updated_at: string | null;
   /** The pull request of its last export to docs (an id in /pull-requests). */
   export_pr: string | null;
+  /** A copy of the Components the message had (its meta's `components`); `content` still ends with their text
+   *  versions. Missing or empty for an item saved before saved items kept them. */
+  components?: { name: string; data: any; text: string }[];
 };
 
 /** The home line's figures next to the per-agent summaries (`GET /agents/summary?totals=true`). */
@@ -1328,7 +1331,9 @@ export const api = {
   savedItem: (id: number) => req<SavedItem & { source_exists: boolean; pr: PullRequest | null }>("GET", `/saved/${id}`),
   /** Opens a pull request adding (or updating) `docs/<slug>.md` on the project's repo. */
   exportSaved: (id: number, project: string) => req<PullRequest>("POST", `/saved/${id}/export`, { project }),
-  updateSaved: (id: number, title: string, tag: string, content: string) => req<SavedItem>("PUT", `/saved/${id}`, { title, tag, content }),
+  /** `components`: the ones it keeps, out of its own (an edit can remove one, not add one). */
+  updateSaved: (id: number, title: string, tag: string, content: string, components: NonNullable<SavedItem["components"]>) =>
+    req<SavedItem>("PUT", `/saved/${id}`, { title, tag, content, components }),
   deleteSaved: (id: number) => req<{ ok: boolean }>("DELETE", `/saved/${id}`),
   /** Current memories (its own and its team's); with `q`, found by meaning and words, best first. */
   memories: (id: string, q = "") => req<Memory[]>("GET", `/agents/${id}/memories${q ? `?${new URLSearchParams({ q })}` : ""}`),
