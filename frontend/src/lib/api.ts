@@ -673,7 +673,13 @@ export type SavedItem = {
   updated_at: string | null;
   /** The pull request of its last export to docs (an id in /pull-requests). */
   export_pr: string | null;
+  /** A copy of the Components the message had (its meta's `components`); `content` still ends with their text
+   *  versions. Missing or empty for an item saved before saved items kept them. */
+  components?: { name: string; data: any; text: string }[];
 };
+
+/** A saved item as the list sends it: its Components by name only. */
+export type SavedListItem = Omit<SavedItem, "components"> & { components?: { name: string }[] };
 
 /** The home line's figures next to the per-agent summaries (`GET /agents/summary?totals=true`). */
 export type AgentsSummary = {
@@ -1323,12 +1329,15 @@ export const api = {
   redrawAvatar: (id: string) => req<{ ok: boolean }>("POST", `/agents/${id}/avatar/redraw`),
   saveMessage: (agentId: string, messageId: number, title: string, tag: string) =>
     req<SavedItem>("POST", "/saved", { agent_id: agentId, message_id: messageId, title, tag }),
-  savedList: (q = "", tag = "") => req<{ items: SavedItem[]; tags: string[] }>("GET", `/saved?${new URLSearchParams({ q, tag })}`),
+  /** The list: each item's Components by name only (their data can be large); `savedItem` has them whole. */
+  savedList: (q = "", tag = "") => req<{ items: SavedListItem[]; tags: string[] }>("GET", `/saved?${new URLSearchParams({ q, tag })}`),
   /** `source_exists`: the message it came from is still in its agent's chat; `pr`: its last export to docs. */
   savedItem: (id: number) => req<SavedItem & { source_exists: boolean; pr: PullRequest | null }>("GET", `/saved/${id}`),
   /** Opens a pull request adding (or updating) `docs/<slug>.md` on the project's repo. */
   exportSaved: (id: number, project: string) => req<PullRequest>("POST", `/saved/${id}/export`, { project }),
-  updateSaved: (id: number, title: string, tag: string, content: string) => req<SavedItem>("PUT", `/saved/${id}`, { title, tag, content }),
+  /** `components`: the ones it keeps, out of its own (an edit can remove one, not add one); undefined keeps them all. */
+  updateSaved: (id: number, title: string, tag: string, content: string, components?: NonNullable<SavedItem["components"]>) =>
+    req<SavedItem>("PUT", `/saved/${id}`, { title, tag, content, components }),
   deleteSaved: (id: number) => req<{ ok: boolean }>("DELETE", `/saved/${id}`),
   /** Current memories (its own and its team's); with `q`, found by meaning and words, best first. */
   memories: (id: string, q = "") => req<Memory[]>("GET", `/agents/${id}/memories${q ? `?${new URLSearchParams({ q })}` : ""}`),

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultTitle, excerpt, linkedMessage, savedMatches, savedTag, sourceHref, tagOptions } from "../src/lib/saved.ts";
+import { componentsMark, defaultTitle, excerpt, linkedMessage, savedMatches, savedTag, sourceHref, tagOptions } from "../src/lib/saved.ts";
 
 test("the Save form's title is the message's first line, without Markdown's marks", () => {
   assert.equal(defaultTitle("\n\n## How to deploy\n\nRun it."), "How to deploy");
@@ -57,4 +57,13 @@ test("a saved item is mentioned as #saved-<id>-<slug>, and the # menu lists them
   assert.deepEqual(savedMatches(items, "SAVED-decision").map((i) => i.id), [3]);
   assert.deepEqual(savedMatches(items, "18"), [], "an issue number");
   assert.deepEqual(savedMatches(items, "savedx"), []);
+});
+
+test("the list's mark names one Component and counts several", () => {
+  assert.equal(componentsMark(undefined), null);
+  assert.equal(componentsMark([]), null);
+  assert.equal(componentsMark([{ name: "html" }]), "1 HTML page");
+  assert.equal(componentsMark([{ name: "code" }]), "1 code block");
+  assert.equal(componentsMark([{ name: "chart" }]), "1 Component");
+  assert.equal(componentsMark([{ name: "html" }, { name: "table" }]), "2 Components");
 });

@@ -20,7 +20,8 @@ pub struct NewSaved {
     tag: String,
 }
 
-/// Saves a chat message: yours or the agent's text. An empty title becomes the message's first line.
+/// Saves a chat message: yours or the agent's text, with a copy of the Components the agent placed in it. An empty
+/// title becomes the message's first line.
 pub async fn create(State(state): State<AppState>, Json(b): Json<NewSaved>) -> ApiResult<SavedItem> {
     let agent = state.db.get_agent(&b.agent_id)?.ok_or_else(not_found)?;
     let m = state.db.get_message(&agent.id, b.message_id)?.ok_or_else(|| bad("That message isn't in this chat."))?;
@@ -31,7 +32,8 @@ pub async fn create(State(state): State<AppState>, Json(b): Json<NewSaved>) -> A
         "" => title_from(&m.content),
         t => t.to_string(),
     };
-    Ok(Json(state.db.add_saved(&title, b.tag.trim(), &m.content, &agent.id, &agent.name, m.id)?))
+    let components = m.meta["components"].as_array().cloned().unwrap_or_default();
+    Ok(Json(state.db.add_saved(&title, b.tag.trim(), &m.content, &components, &agent.id, &agent.name, m.id)?))
 }
 
 #[derive(Deserialize)]
@@ -42,10 +44,15 @@ pub struct ListQuery {
     tag: String,
 }
 
-/// Every item, newest first, matching the search and the tag; `tags` is every tag in use, for the filter.
+/// Every item, newest first, matching the search and the tag; `tags` is every tag in use, for the filter. Each item's
+/// Components come by name only: an HTML page can be 200,000 characters, and the list only marks them.
 pub async fn list(State(state): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Value> {
+    let mut items = state.db.list_saved(q.q.trim(), q.tag.trim())?;
+    for i in &mut items {
+        i.components = i.components.iter().map(|c| json!({ "name": c["name"] })).collect();
+    }
     Ok(Json(json!({
-        "items": state.db.list_saved(q.q.trim(), q.tag.trim())?,
+        "items": items,
         "tags": state.db.saved_tags()?,
     })))
 }
@@ -144,9 +151,12 @@ pub struct SavedEdit {
     #[serde(default)]
     tag: String,
     content: String,
+    /// The Components it keeps: only ones it already has, so an edit can remove one but not add one. None keeps them all.
+    #[serde(default)]
+    components: Option<Vec<Value>>,
 }
 
-/// Edits an item's title, tag and content; the item then says when it was edited (`updated_at`).
+/// Edits an item's title, tag, content and Components; the item then says when it was edited (`updated_at`).
 pub async fn update(State(state): State<AppState>, Path(id): Path<i64>, Json(b): Json<SavedEdit>) -> ApiResult<SavedItem> {
     let title = b.title.trim();
     if title.is_empty() {
@@ -155,7 +165,20 @@ pub async fn update(State(state): State<AppState>, Path(id): Path<i64>, Json(b):
     if b.content.trim().is_empty() {
         return Err(bad("A saved item needs some text."));
     }
-    Ok(Json(state.db.update_saved(id, title, b.tag.trim(), &b.content)?.ok_or_else(not_found)?))
+    let item = state.db.get_saved(id)?.ok_or_else(not_found)?;
+    let components = match b.components {
+        Some(kept) => {
+            // Each one kept takes one of the item's, so a copy can't be added either.
+            let mut has = item.components;
+            for c in &kept {
+                let at = has.iter().position(|h| h == c).ok_or_else(|| bad("An edit can only remove this item's Components, not add one."))?;
+                has.remove(at);
+            }
+            kept
+        }
+        None => item.components,
+    };
+    Ok(Json(state.db.update_saved(id, title, b.tag.trim(), &b.content, &components)?.ok_or_else(not_found)?))
 }
 
 pub async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -257,8 +280,70 @@ mod tests {
         assert_eq!(titles(&listed(&st, "", "").await), ["Kept"]);
     }
 
+    /// A reply with an HTML page and a table placed by `show`, as agents.rs joins them: each Component in the meta's
+    /// `components` and its text version at the end of the text.
+    fn reply_with_components(st: &AppState, agent_id: &str) -> (crate::db::Message, Vec<Value>) {
+        let html = json!({ "name": "html", "data": { "title": "Deploys", "html": "<b>23</b>", "text": "23 deploys." }, "text": "**Deploys**\n\n23 deploys." });
+        let table = json!({ "name": "table", "data": { "columns": ["Page"], "rows": [["cart"]] }, "text": "| Page |\n| --- |\n| cart |" });
+        let content = "Here is the week.\n\n**Deploys**\n\n23 deploys.\n\n| Page |\n| --- |\n| cart |";
+        let m = st.db.add_message(agent_id, None, "assistant", "text", content, json!({ "components": [html, table] })).unwrap();
+        let list = m.meta["components"].as_array().unwrap().clone();
+        (m, list)
+    }
+
+    #[tokio::test]
+    async fn saving_keeps_a_copy_of_the_messages_components_that_outlives_the_chat() {
+        let st = state();
+        let a = agent(&st, "Dev");
+        let (m, placed) = reply_with_components(&st, &a.id);
+        let i = save(&st, &a.id, m.id, "Deploys", "").await.unwrap();
+        assert_eq!(i.components, placed);
+        // The text stays whole, with each text version, for search, export and the apps that draw only text.
+        assert_eq!(i.content, m.content);
+        let Json(v) = get(State(st.clone()), Path(i.id)).await.unwrap();
+        assert_eq!(v["components"], json!(placed));
+        // The list names them only.
+        assert_eq!(listed(&st, "", "").await["items"][0]["components"], json!([{ "name": "html" }, { "name": "table" }]));
+
+        // A copy, not a reference: clearing the chat (and so the message) leaves it as it was.
+        st.db.clear_messages(&a.id).unwrap();
+        let Json(v) = get(State(st.clone()), Path(i.id)).await.unwrap();
+        assert_eq!((v["components"].clone(), v["source_exists"].as_bool()), (json!(placed), Some(false)));
+
+        // A message without Components saves none.
+        let plain = st.db.add_message(&a.id, None, "assistant", "text", "Just text", json!({})).unwrap();
+        assert!(save(&st, &a.id, plain.id, "Plain", "").await.unwrap().components.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edit_can_remove_a_component_but_not_add_one_and_keeps_them_when_it_doesnt_say() {
+        let st = state();
+        let a = agent(&st, "Dev");
+        let (m, placed) = reply_with_components(&st, &a.id);
+        let i = save(&st, &a.id, m.id, "Deploys", "").await.unwrap();
+        let with = |components: Option<Vec<Value>>| Json(SavedEdit { title: "Deploys".into(), tag: String::new(), content: "Here is the week.".into(), components });
+
+        // An edit from an app that doesn't know Components (no list) keeps them.
+        let Json(e) = update(State(st.clone()), Path(i.id), with(None)).await.unwrap();
+        assert_eq!(e.components, placed);
+        // Remove the table.
+        let Json(e) = update(State(st.clone()), Path(i.id), with(Some(vec![placed[0].clone()]))).await.unwrap();
+        assert_eq!(e.components, vec![placed[0].clone()]);
+        assert_eq!(st.db.get_saved(i.id).unwrap().unwrap().components, vec![placed[0].clone()]);
+        // It can't come back, and nothing new can be added.
+        let other = json!({ "name": "html", "data": { "html": "<script>x</script>", "text": "x" }, "text": "x" });
+        for bad in [vec![placed[0].clone(), placed[1].clone()], vec![placed[0].clone(), placed[0].clone()], vec![other]] {
+            let e = update(State(st.clone()), Path(i.id), with(Some(bad))).await.unwrap_err();
+            assert_eq!(e.0, axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(e.1, "An edit can only remove this item's Components, not add one.");
+        }
+        assert_eq!(st.db.get_saved(i.id).unwrap().unwrap().components, vec![placed[0].clone()]);
+        // Remove the last one.
+        assert!(update(State(st.clone()), Path(i.id), with(Some(vec![]))).await.unwrap().0.components.is_empty());
+    }
+
     fn edit(title: &str, tag: &str, content: &str) -> Json<SavedEdit> {
-        Json(SavedEdit { title: title.into(), tag: tag.into(), content: content.into() })
+        Json(SavedEdit { title: title.into(), tag: tag.into(), content: content.into(), components: None })
     }
 
     #[tokio::test]
@@ -403,7 +488,7 @@ mod tests {
 
     #[test]
     fn the_doc_is_named_after_the_title() {
-        let mut i = SavedItem { id: 4, title: "How to: deploy the *backend* (v2)".into(), tag: String::new(), content: String::new(), agent_id: String::new(), agent_name: String::new(), message_id: 0, created_at: String::new(), updated_at: None, export_pr: None };
+        let mut i = SavedItem { id: 4, title: "How to: deploy the *backend* (v2)".into(), tag: String::new(), content: String::new(), agent_id: String::new(), agent_name: String::new(), message_id: 0, created_at: String::new(), updated_at: None, export_pr: None, components: vec![] };
         assert_eq!(doc_path(&i), "docs/how-to-deploy-the-backend-v2.md");
         i.title = "Ünïcode ✨".into();
         assert_eq!(doc_path(&i), "docs/n-code.md");

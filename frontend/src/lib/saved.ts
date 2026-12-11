@@ -59,3 +59,24 @@ export function savedMatches<T extends { id: number; title: string; tag: string 
   const words = (m[1] ?? "").toLowerCase().split("-").filter(Boolean);
   return items.filter((i) => words.every((w) => `${i.title} ${i.tag}`.toLowerCase().includes(w))).slice(0, limit);
 }
+
+/** What each Component is called in a saved item's list mark and its Remove button. */
+const COMPONENT_NAMES: Record<string, string> = {
+  html: "HTML page",
+  table: "table",
+  checklist: "checklist",
+  image: "image",
+  code: "code block",
+  pull_requests: "pull request list",
+  issue: "issue card",
+  quote: "quote",
+};
+
+/** A Component's name in words: "HTML page", or "Component" for one this web doesn't know. */
+export const componentName = (name: string) => COMPONENT_NAMES[name] ?? "Component";
+
+/** The list's mark for an item's Components: "1 HTML page", "2 Components", or null when it has none. */
+export function componentsMark(list: { name: string }[] | undefined): string | null {
+  if (!list?.length) return null;
+  return list.length === 1 ? `1 ${componentName(list[0].name)}` : `${list.length} Components`;
+}
