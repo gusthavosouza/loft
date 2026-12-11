@@ -83,20 +83,23 @@ const DRAWN: Record<string, (data: any) => boolean> = {
 export const draws = (c: Placed) => !!DRAWN[c.name]?.(c.data);
 
 /** A message's text without the text versions of the Components the web draws (the backend appends each to the
- * text), and those Components. One it can't draw keeps its text version, as chat text. */
-export function splitComponents(content: string, meta: any): { text: string; drawn: Placed[] } {
+ * text), and those Components. One it can't draw keeps its text version, as chat text. `own`: the text without any
+ * text version; `placed`: every Component whose text version was at the end, drawn or not, in their order. */
+export function splitComponents(content: string, meta: any): { text: string; drawn: Placed[]; own: string; placed: Placed[] } {
   const list: Placed[] = Array.isArray(meta?.components) ? meta.components.filter((c: any) => c && typeof c.name === "string") : [];
   let rest = content;
   const kept: string[] = [];
   const drawn: Placed[] = [];
+  const placed: Placed[] = [];
   for (const c of [...list].reverse()) {
     const text = c.text ?? "";
     if (!rest.endsWith(text)) continue;
     rest = rest.slice(0, rest.length - text.length).trimEnd();
+    placed.unshift(c);
     if (draws(c)) drawn.unshift(c);
     else kept.unshift(text);
   }
-  return { text: [rest, ...kept].filter(Boolean).join("\n\n"), drawn };
+  return { text: [rest, ...kept].filter(Boolean).join("\n\n"), drawn, own: rest, placed };
 }
 
 /** The pull requests and issues a reply places (as prKey, and as their links), so their guessed cards are skipped. */

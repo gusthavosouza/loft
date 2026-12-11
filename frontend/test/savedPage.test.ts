@@ -8,6 +8,8 @@ import { act, createElement as h, type ReactNode } from "react";
 const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/", pretendToBeVisual: true });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
 for (const k of ["HTMLElement", "Node", "Event", "localStorage", "matchMedia"]) Object.assign(globalThis, { [k]: (dom.window as any)[k] });
+// The PR cards' live list listens for events; the HTML Component measures its frame.
+Object.assign(globalThis, { EventSource: class { addEventListener() {} removeEventListener() {} close() {} }, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} disconnect() {} } });
 
 // Every request the page sends, and what the fake API answers.
 let calls: { method: string; url: string; body: any }[] = [];
@@ -84,7 +86,7 @@ test("the Save form takes a typed tag, and keeps open with the error when saving
 });
 
 const item = (id: number, title: string, tag: string) =>
-  ({ id, title, tag, content: `**${title}** text`, agent_id: "dev", agent_name: "Loft Dev", message_id: id, created_at: "2026-11-23T10:00:00Z", updated_at: null });
+  ({ id, title, tag, content: `**${title}** text`, preview: `**${title}** text`, agent_id: "dev", agent_name: "Loft Dev", message_id: id, created_at: "2026-11-23T10:00:00Z", updated_at: null });
 
 function page(path: string) {
   return render(h(MemoryRouter, { initialEntries: [path] }, h(Routes, null, h(Route, { path: "/saved", element: h(SavedPage) }), h(Route, { path: "/saved/:id", element: h(SavedPage) }))));
@@ -287,5 +289,111 @@ test("an exported item shows its PR when opened, and an export error stays in th
   await act(async () => dialog.querySelector("form")!.requestSubmit());
   await settle();
   assert.match(dialog.querySelector('[role="alert"]')!.textContent!, /Resource not accessible/);
+  r.unmount();
+});
+
+// A reply with an HTML page and a table placed by `show`, as the backend keeps it: each Component, and its text
+// version at the end of the text.
+const HTML = { name: "html", data: { title: "Deploys", html: "<b>23 deploys</b>", text: "23 deploys." }, text: "**Deploys**\n\n23 deploys." };
+const TABLE = { name: "table", data: { columns: ["Page", "Sessions"], rows: [["cart", 388]] }, text: "| Page | Sessions |\n| --- | --- |\n| cart | 388 |" };
+const withComponents = (id: number) => ({
+  ...item(id, "Deploys this week", "Good to know"),
+  content: `Here is the **week**.\n\n${HTML.text}\n\n${TABLE.text}`,
+  components: [HTML, TABLE],
+});
+const lists = (url: string) => (url === "/api/pull-requests" || url === "/api/tasks" ? { body: [] } : null);
+
+test("an item's Components are drawn under its text as in the chat, the HTML page in the sealed frame", async () => {
+  answer = (url) => lists(url) ?? { body: { ...withComponents(9), source_exists: false } };
+  const r = page("/saved/9");
+  await settle();
+  // The text, without the Components' text versions.
+  const prose = r.div.querySelector(".prose-chat")!;
+  assert.equal(prose.textContent!.trim(), "Here is the week.");
+  assert.equal(prose.querySelector("table"), null);
+  // The HTML page in the chat's frame: scripts only, no same-origin.
+  const frame = r.div.querySelector("iframe")!;
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  assert.match(frame.getAttribute("srcdoc")!, /<b>23 deploys<\/b>/);
+  // The table as the chat draws it.
+  const table = r.div.querySelector("table")!;
+  assert.deepEqual([...table.querySelectorAll("th")].map((c) => c.textContent), ["Page", "Sessions"]);
+  assert.deepEqual([...table.querySelectorAll("td")].map((c) => c.textContent), ["cart", "388"]);
+  // Under the text.
+  assert.ok(prose.compareDocumentPosition(frame) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  r.unmount();
+});
+
+test("the list marks items with Components and previews only their own text", async () => {
+  // The list sends them by name only, and the item's own text as its preview.
+  const one = { ...item(11, "Deploys", ""), content: `Week.\n\n${HTML.text}`, preview: "Week.", components: [{ name: "html" }] };
+  const two = { ...withComponents(10), preview: "Here is the **week**.", components: [{ name: "html" }, { name: "table" }] };
+  answer = () => ({ body: { items: [two, one, item(12, "Plain", "")], tags: [] } });
+  const r = page("/saved");
+  await settle();
+  const rows = [...r.div.querySelectorAll("li")];
+  const previews = rows.map((row) => row.querySelector(".line-clamp-2")!.textContent);
+  assert.deepEqual(previews, ["Here is the week .", "Week.", "Plain text"]);
+  assert.match(rows[0].textContent!, /2 Components/);
+  assert.match(rows[1].textContent!, /1 HTML page/);
+  assert.doesNotMatch(rows[2].textContent!, /Component|HTML page/);
+  r.unmount();
+});
+
+test("Edit edits the text, shows the Components read-only, and Remove drops one with its text version", async () => {
+  answer = (url) => lists(url) ?? { body: calls.at(-1)!.method === "PUT" ? { ...withComponents(13), content: calls.at(-1)!.body.content, components: calls.at(-1)!.body.components } : { ...withComponents(13), source_exists: true } };
+  const r = page("/saved/13");
+  await settle();
+  click(button(r.div, "Edit"));
+  const form = r.div.querySelector("form")!;
+  const area = form.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text"]')!;
+  assert.equal(area.value, "Here is the **week**.");
+  const group = form.querySelector('[role="group"][aria-label="Components"]')!;
+  assert.ok(group.querySelector("iframe") && group.querySelector("table"));
+  assert.ok(group.querySelector('button[aria-label="Remove HTML page: Deploys"]'), "named with its title");
+  click(group.querySelector('button[aria-label="Remove table"]')!);
+  assert.equal(group.querySelector("table"), null);
+  // Focus goes back to the text, not lost with the button.
+  assert.equal(document.activeElement, area);
+  typeArea(area, "Here is the **week**, edited.");
+  await act(async () => form.requestSubmit());
+  assert.deepEqual(calls.find((c) => c.method === "PUT")!.body, {
+    title: "Deploys this week", tag: "Good to know", content: `Here is the **week**, edited.\n\n${HTML.text}`, components: [HTML],
+  });
+  await settle();
+  // The page reads the edit: the HTML page stays, the table is gone.
+  assert.equal(r.div.querySelector("form"), null);
+  assert.equal(r.div.querySelector(".prose-chat")!.textContent!.trim(), "Here is the week, edited.");
+  assert.ok(r.div.querySelector("iframe"));
+  assert.equal(r.div.querySelector("table"), null);
+  r.unmount();
+});
+
+test("Save in Edit keeps the Components it doesn't draw, and sends no list when none was removed", async () => {
+  // A Component this web doesn't know, and a table whose text version an app's edit changed: neither is drawn here.
+  const CHART = { name: "chart", data: { points: [1, 2] }, text: "A chart." };
+  const edited = { ...withComponents(14), content: `Here is the week.\n\n| Page | Sessions |\n| --- | --- |\n| cart | 390 |\n\n${HTML.text}\n\n${CHART.text}`, components: [TABLE, HTML, CHART] };
+  answer = (url) => lists(url) ?? { body: calls.at(-1)!.method === "PUT" ? { ...edited, ...calls.at(-1)!.body } : { ...edited, source_exists: true } };
+  const r = page("/saved/14");
+  await settle();
+  click(button(r.div, "Edit"));
+  const form = r.div.querySelector("form")!;
+  // Nothing removed: the item keeps every Component, and their text versions stay in their order.
+  await act(async () => form.requestSubmit());
+  const first = calls.find((c) => c.method === "PUT")!.body;
+  assert.equal("components" in first, false);
+  assert.equal(first.content, edited.content);
+  await settle();
+  // Remove the HTML page: the others stay in the list, the HTML page's text version leaves the text.
+  calls = [];
+  click(button(r.div, "Edit"));
+  const again = r.div.querySelector("form")!;
+  click(again.querySelector('button[aria-label="Remove HTML page: Deploys"]')!);
+  await act(async () => again.requestSubmit());
+  const put = calls.find((c) => c.method === "PUT")!.body;
+  assert.deepEqual(put.components, [TABLE, CHART]);
+  assert.doesNotMatch(put.content, /23 deploys/);
+  assert.match(put.content, /\| cart \| 390 \|/);
+  assert.match(put.content, /A chart\./);
   r.unmount();
 });

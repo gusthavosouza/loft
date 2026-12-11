@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from "react";
 import { Bookmark, CircleDot, FileText, GitPullRequest } from "lucide-react";
-import { api, type Agent, type SavedItem } from "../lib/api";
+import { api, type Agent, type SavedListItem } from "../lib/api";
 import { savedMatches, savedTag } from "../lib/saved";
 import { cx } from "../lib/format";
 import { relTime } from "../lib/time";
@@ -31,7 +31,7 @@ export function useTagMenu(project: string, agents: Agent[], text: string, setTe
   const [index, setIndex] = useState(0);
   useEffect(() => setIndex(0), [text]);
   // `#saved` lists the saved items, read when it is first typed.
-  const [saved, setSaved] = useState<SavedItem[]>([]);
+  const [saved, setSaved] = useState<SavedListItem[]>([]);
   const wantsSaved = query !== undefined && /^saved(-|$)/i.test(query);
   useEffect(() => {
     if (wantsSaved) api.savedList().then((r) => setSaved(r.items)).catch(() => {});
