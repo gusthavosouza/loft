@@ -84,7 +84,7 @@ function ListPage() {
                 <span className="min-w-0 flex-1 truncate text-[14px] text-fg">{i.title}</span>
                 {i.tag && <span className="chip shrink-0">{i.tag}</span>}
               </div>
-              <span className="line-clamp-2 text-[12.5px] text-fg-3">{excerpt(i.content)}</span>
+              <span className="line-clamp-2 text-[12.5px] text-fg-3">{excerpt(i.preview)}</span>
               <span className="flex flex-wrap items-center gap-x-2 font-mono text-[10.5px] text-fg-3">
                 {i.agent_name} · {fmtDate(i.created_at)}
                 {mark && (
@@ -220,6 +220,13 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
   // text version an app's edit changed) stays as it is.
   const [removed, setRemoved] = useState<Placed[]>([]);
   const kept = split.drawn.filter((c) => !removed.includes(c));
+  const staying = (item.components ?? []).filter((c) => !removed.includes(c));
+  // The text box ends with the text versions of the Components this web can't draw. While they're there as they were,
+  // every text version goes back in the Components' order; edited, they stay in the text and the drawn ones follow.
+  const tail = split.text.slice(split.own.length);
+  const body = content.endsWith(tail)
+    ? joined(content.slice(0, content.length - tail.length), split.placed.filter((c) => !removed.includes(c)))
+    : joined(content, kept);
   const [preview, setPreview] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const prs = usePullRequests().items ?? [];
@@ -227,8 +234,7 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     // No list unless one was removed: the backend then keeps them all.
-    const components = removed.length ? (item.components ?? []).filter((c) => !removed.includes(c)) : undefined;
-    const i = await save.run(() => api.updateSaved(item.id, title.trim(), tag.trim(), joined(content, kept), components));
+    const i = await save.run(() => api.updateSaved(item.id, title.trim(), tag.trim(), body, removed.length ? staying : undefined));
     if (i) onSaved(i);
   };
   const label = split.drawn.length ? "Text" : "Content";
@@ -259,7 +265,7 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
           ))}
         </div>
         {preview ? (
-          <Body content={joined(content, kept)} components={kept} from={item.agent_name} />
+          <Body content={body} components={staying} from={item.agent_name} />
         ) : (
           <textarea ref={area} value={content} onChange={(e) => setContent(e.target.value)} rows={split.drawn.length ? 8 : 16} className={cx(FIELD, "resize-y font-mono text-[12.5px]")} aria-label={label} />
         )}

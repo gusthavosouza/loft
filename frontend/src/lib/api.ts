@@ -678,8 +678,9 @@ export type SavedItem = {
   components?: { name: string; data: any; text: string }[];
 };
 
-/** A saved item as the list sends it: its Components by name only. */
-export type SavedListItem = Omit<SavedItem, "components"> & { components?: { name: string }[] };
+/** A saved item as the list sends it: its Components by name only, and `preview`, its own text without their text
+ *  versions. */
+export type SavedListItem = Omit<SavedItem, "components"> & { components?: { name: string }[]; preview: string };
 
 /** The home line's figures next to the per-agent summaries (`GET /agents/summary?totals=true`). */
 export type AgentsSummary = {

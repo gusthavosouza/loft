@@ -45,16 +45,32 @@ pub struct ListQuery {
 }
 
 /// Every item, newest first, matching the search and the tag; `tags` is every tag in use, for the filter. Each item's
-/// Components come by name only: an HTML page can be 200,000 characters, and the list only marks them.
+/// Components come by name only: an HTML page can be 200,000 characters, and the list only marks them. `preview` is
+/// the item's own text, for its preview line.
 pub async fn list(State(state): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Value> {
-    let mut items = state.db.list_saved(q.q.trim(), q.tag.trim())?;
-    for i in &mut items {
+    let mut items = Vec::new();
+    for mut i in state.db.list_saved(q.q.trim(), q.tag.trim())? {
+        let preview = own_text(&i).to_string();
         i.components = i.components.iter().map(|c| json!({ "name": c["name"] })).collect();
+        let mut v = json!(i);
+        v["preview"] = json!(preview);
+        items.push(v);
     }
     Ok(Json(json!({
         "items": items,
         "tags": state.db.saved_tags()?,
     })))
+}
+
+/// An item's own text: its content without the text versions of its Components, which agents.rs adds at the end.
+fn own_text(i: &SavedItem) -> &str {
+    let mut rest = i.content.as_str();
+    for c in i.components.iter().rev() {
+        if let Some(head) = c["text"].as_str().and_then(|t| rest.strip_suffix(t)) {
+            rest = head.trim_end();
+        }
+    }
+    rest
 }
 
 /// One item, whether the message it came from is still in its agent's chat (`source_exists`), and the pull request
@@ -302,17 +318,20 @@ mod tests {
         assert_eq!(i.content, m.content);
         let Json(v) = get(State(st.clone()), Path(i.id)).await.unwrap();
         assert_eq!(v["components"], json!(placed));
-        // The list names them only.
-        assert_eq!(listed(&st, "", "").await["items"][0]["components"], json!([{ "name": "html" }, { "name": "table" }]));
+        // The list names them only, and previews the item's own text without their text versions.
+        let l = listed(&st, "", "").await;
+        assert_eq!(l["items"][0]["components"], json!([{ "name": "html" }, { "name": "table" }]));
+        assert_eq!(l["items"][0]["preview"], "Here is the week.");
 
         // A copy, not a reference: clearing the chat (and so the message) leaves it as it was.
         st.db.clear_messages(&a.id).unwrap();
         let Json(v) = get(State(st.clone()), Path(i.id)).await.unwrap();
         assert_eq!((v["components"].clone(), v["source_exists"].as_bool()), (json!(placed), Some(false)));
 
-        // A message without Components saves none.
+        // A message without Components saves none, and previews its whole text.
         let plain = st.db.add_message(&a.id, None, "assistant", "text", "Just text", json!({})).unwrap();
         assert!(save(&st, &a.id, plain.id, "Plain", "").await.unwrap().components.is_empty());
+        assert_eq!(listed(&st, "", "").await["items"][0]["preview"], "Just text");
     }
 
     #[tokio::test]

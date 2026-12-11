@@ -86,7 +86,7 @@ test("the Save form takes a typed tag, and keeps open with the error when saving
 });
 
 const item = (id: number, title: string, tag: string) =>
-  ({ id, title, tag, content: `**${title}** text`, agent_id: "dev", agent_name: "Loft Dev", message_id: id, created_at: "2026-11-23T10:00:00Z", updated_at: null });
+  ({ id, title, tag, content: `**${title}** text`, preview: `**${title}** text`, agent_id: "dev", agent_name: "Loft Dev", message_id: id, created_at: "2026-11-23T10:00:00Z", updated_at: null });
 
 function page(path: string) {
   return render(h(MemoryRouter, { initialEntries: [path] }, h(Routes, null, h(Route, { path: "/saved", element: h(SavedPage) }), h(Route, { path: "/saved/:id", element: h(SavedPage) }))));
@@ -324,13 +324,16 @@ test("an item's Components are drawn under its text as in the chat, the HTML pag
   r.unmount();
 });
 
-test("the list marks items with Components", async () => {
-  // The list sends them by name only.
-  const one = { ...item(11, "Deploys", ""), content: `Week.\n\n${HTML.text}`, components: [{ name: "html" }] };
-  answer = () => ({ body: { items: [{ ...withComponents(10), components: [{ name: "html" }, { name: "table" }] }, one, item(12, "Plain", "")], tags: [] } });
+test("the list marks items with Components and previews only their own text", async () => {
+  // The list sends them by name only, and the item's own text as its preview.
+  const one = { ...item(11, "Deploys", ""), content: `Week.\n\n${HTML.text}`, preview: "Week.", components: [{ name: "html" }] };
+  const two = { ...withComponents(10), preview: "Here is the **week**.", components: [{ name: "html" }, { name: "table" }] };
+  answer = () => ({ body: { items: [two, one, item(12, "Plain", "")], tags: [] } });
   const r = page("/saved");
   await settle();
   const rows = [...r.div.querySelectorAll("li")];
+  const previews = rows.map((row) => row.querySelector(".line-clamp-2")!.textContent);
+  assert.deepEqual(previews, ["Here is the week .", "Week.", "Plain text"]);
   assert.match(rows[0].textContent!, /2 Components/);
   assert.match(rows[1].textContent!, /1 HTML page/);
   assert.doesNotMatch(rows[2].textContent!, /Component|HTML page/);
@@ -375,9 +378,11 @@ test("Save in Edit keeps the Components it doesn't draw, and sends no list when 
   await settle();
   click(button(r.div, "Edit"));
   const form = r.div.querySelector("form")!;
-  // Nothing removed: the item keeps every Component.
+  // Nothing removed: the item keeps every Component, and their text versions stay in their order.
   await act(async () => form.requestSubmit());
-  assert.equal("components" in calls.find((c) => c.method === "PUT")!.body, false);
+  const first = calls.find((c) => c.method === "PUT")!.body;
+  assert.equal("components" in first, false);
+  assert.equal(first.content, edited.content);
   await settle();
   // Remove the HTML page: the others stay in the list, the HTML page's text version leaves the text.
   calls = [];
