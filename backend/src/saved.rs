@@ -44,10 +44,15 @@ pub struct ListQuery {
     tag: String,
 }
 
-/// Every item, newest first, matching the search and the tag; `tags` is every tag in use, for the filter.
+/// Every item, newest first, matching the search and the tag; `tags` is every tag in use, for the filter. Each item's
+/// Components come by name only: an HTML page can be 200,000 characters, and the list only marks them.
 pub async fn list(State(state): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Value> {
+    let mut items = state.db.list_saved(q.q.trim(), q.tag.trim())?;
+    for i in &mut items {
+        i.components = i.components.iter().map(|c| json!({ "name": c["name"] })).collect();
+    }
     Ok(Json(json!({
-        "items": state.db.list_saved(q.q.trim(), q.tag.trim())?,
+        "items": items,
         "tags": state.db.saved_tags()?,
     })))
 }
@@ -297,7 +302,8 @@ mod tests {
         assert_eq!(i.content, m.content);
         let Json(v) = get(State(st.clone()), Path(i.id)).await.unwrap();
         assert_eq!(v["components"], json!(placed));
-        assert_eq!(listed(&st, "", "").await["items"][0]["components"], json!(placed));
+        // The list names them only.
+        assert_eq!(listed(&st, "", "").await["items"][0]["components"], json!([{ "name": "html" }, { "name": "table" }]));
 
         // A copy, not a reference: clearing the chat (and so the message) leaves it as it was.
         st.db.clear_messages(&a.id).unwrap();

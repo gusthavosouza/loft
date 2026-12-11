@@ -188,7 +188,7 @@ test("Edit changes the title, tag and content, previews the Markdown as the page
   assert.equal(form.querySelector(".prose-chat strong")!.textContent, "Run");
   click(button(form, "Write"));
   await act(async () => form.requestSubmit());
-  assert.deepEqual(calls.at(-1), { method: "PUT", url: "/api/saved/5", body: { title: "Deploy v2", tag: "Decision", content: "# Steps\n\n**Run** it", components: [] } });
+  assert.deepEqual(calls.at(-1), { method: "PUT", url: "/api/saved/5", body: { title: "Deploy v2", tag: "Decision", content: "# Steps\n\n**Run** it" } });
   await settle();
   assert.equal(r.div.querySelector("form"), null);
   assert.equal(r.div.querySelector("h1")!.textContent, "Deploy v2");
@@ -324,17 +324,16 @@ test("an item's Components are drawn under its text as in the chat, the HTML pag
   r.unmount();
 });
 
-test("the list marks items with Components and leaves their text versions out of the preview", async () => {
-  const one = { ...item(11, "Deploys", ""), content: `Week.\n\n${HTML.text}`, components: [HTML] };
-  answer = () => ({ body: { items: [withComponents(10), one, item(12, "Plain", "")], tags: [] } });
+test("the list marks items with Components", async () => {
+  // The list sends them by name only.
+  const one = { ...item(11, "Deploys", ""), content: `Week.\n\n${HTML.text}`, components: [{ name: "html" }] };
+  answer = () => ({ body: { items: [{ ...withComponents(10), components: [{ name: "html" }, { name: "table" }] }, one, item(12, "Plain", "")], tags: [] } });
   const r = page("/saved");
   await settle();
   const rows = [...r.div.querySelectorAll("li")];
   assert.match(rows[0].textContent!, /2 Components/);
   assert.match(rows[1].textContent!, /1 HTML page/);
   assert.doesNotMatch(rows[2].textContent!, /Component|HTML page/);
-  assert.match(rows[0].textContent!, /Here is the week/);
-  assert.doesNotMatch(rows[0].textContent!, /23 deploys|cart/);
   r.unmount();
 });
 
@@ -344,12 +343,15 @@ test("Edit edits the text, shows the Components read-only, and Remove drops one 
   await settle();
   click(button(r.div, "Edit"));
   const form = r.div.querySelector("form")!;
-  const area = form.querySelector<HTMLTextAreaElement>('textarea[aria-label="Content"]')!;
+  const area = form.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text"]')!;
   assert.equal(area.value, "Here is the **week**.");
   const group = form.querySelector('[role="group"][aria-label="Components"]')!;
   assert.ok(group.querySelector("iframe") && group.querySelector("table"));
+  assert.ok(group.querySelector('button[aria-label="Remove HTML page: Deploys"]'), "named with its title");
   click(group.querySelector('button[aria-label="Remove table"]')!);
   assert.equal(group.querySelector("table"), null);
+  // Focus goes back to the text, not lost with the button.
+  assert.equal(document.activeElement, area);
   typeArea(area, "Here is the **week**, edited.");
   await act(async () => form.requestSubmit());
   assert.deepEqual(calls.find((c) => c.method === "PUT")!.body, {
@@ -361,5 +363,32 @@ test("Edit edits the text, shows the Components read-only, and Remove drops one 
   assert.equal(r.div.querySelector(".prose-chat")!.textContent!.trim(), "Here is the week, edited.");
   assert.ok(r.div.querySelector("iframe"));
   assert.equal(r.div.querySelector("table"), null);
+  r.unmount();
+});
+
+test("Save in Edit keeps the Components it doesn't draw, and sends no list when none was removed", async () => {
+  // A Component this web doesn't know, and a table whose text version an app's edit changed: neither is drawn here.
+  const CHART = { name: "chart", data: { points: [1, 2] }, text: "A chart." };
+  const edited = { ...withComponents(14), content: `Here is the week.\n\n| Page | Sessions |\n| --- | --- |\n| cart | 390 |\n\n${HTML.text}\n\n${CHART.text}`, components: [TABLE, HTML, CHART] };
+  answer = (url) => lists(url) ?? { body: calls.at(-1)!.method === "PUT" ? { ...edited, ...calls.at(-1)!.body } : { ...edited, source_exists: true } };
+  const r = page("/saved/14");
+  await settle();
+  click(button(r.div, "Edit"));
+  const form = r.div.querySelector("form")!;
+  // Nothing removed: the item keeps every Component.
+  await act(async () => form.requestSubmit());
+  assert.equal("components" in calls.find((c) => c.method === "PUT")!.body, false);
+  await settle();
+  // Remove the HTML page: the others stay in the list, the HTML page's text version leaves the text.
+  calls = [];
+  click(button(r.div, "Edit"));
+  const again = r.div.querySelector("form")!;
+  click(again.querySelector('button[aria-label="Remove HTML page: Deploys"]')!);
+  await act(async () => again.requestSubmit());
+  const put = calls.find((c) => c.method === "PUT")!.body;
+  assert.deepEqual(put.components, [TABLE, CHART]);
+  assert.doesNotMatch(put.content, /23 deploys/);
+  assert.match(put.content, /\| cart \| 390 \|/);
+  assert.match(put.content, /A chart\./);
   r.unmount();
 });

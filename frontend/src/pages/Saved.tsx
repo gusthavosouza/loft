@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Blocks, FileUp, MessageSquare, Pencil, Search, Trash2, X } from "lucide-react";
-import { api, type PullRequest, type Repo, type SavedItem } from "../lib/api";
+import { api, type PullRequest, type Repo, type SavedItem, type SavedListItem } from "../lib/api";
 import { cx } from "../lib/format";
 import { fmtDate, fmtDateTime } from "../lib/time";
 import { errorText, useAction } from "../lib/useAction";
@@ -31,7 +31,7 @@ export default function SavedPage() {
 function ListPage() {
   const [q, setQ] = useState("");
   const [tag, setTag] = useState("");
-  const [list, setList] = useState<{ items: SavedItem[]; tags: string[] } | null>(null);
+  const [list, setList] = useState<{ items: SavedListItem[]; tags: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -84,7 +84,7 @@ function ListPage() {
                 <span className="min-w-0 flex-1 truncate text-[14px] text-fg">{i.title}</span>
                 {i.tag && <span className="chip shrink-0">{i.tag}</span>}
               </div>
-              <span className="line-clamp-2 text-[12.5px] text-fg-3">{excerpt(splitComponents(i.content, i).text)}</span>
+              <span className="line-clamp-2 text-[12.5px] text-fg-3">{excerpt(i.content)}</span>
               <span className="flex flex-wrap items-center gap-x-2 font-mono text-[10.5px] text-fg-3">
                 {i.agent_name} · {fmtDate(i.created_at)}
                 {mark && (
@@ -216,15 +216,22 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
   const [title, setTitle] = useState(item.title);
   const [tag, setTag] = useState(item.tag);
   const [content, setContent] = useState(split.text);
-  const [kept, setKept] = useState(split.drawn);
+  // Only the ones drawn here can be removed; every other Component of the item (one this web can't draw, or whose
+  // text version an app's edit changed) stays as it is.
+  const [removed, setRemoved] = useState<Placed[]>([]);
+  const kept = split.drawn.filter((c) => !removed.includes(c));
   const [preview, setPreview] = useState(false);
+  const area = useRef<HTMLTextAreaElement>(null);
   const prs = usePullRequests().items ?? [];
   const save = useAction();
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const i = await save.run(() => api.updateSaved(item.id, title.trim(), tag.trim(), joined(content, kept), kept));
+    // No list unless one was removed: the backend then keeps them all.
+    const components = removed.length ? (item.components ?? []).filter((c) => !removed.includes(c)) : undefined;
+    const i = await save.run(() => api.updateSaved(item.id, title.trim(), tag.trim(), joined(content, kept), components));
     if (i) onSaved(i);
   };
+  const label = split.drawn.length ? "Text" : "Content";
   return (
     <form onSubmit={submit} className="flex flex-col gap-3" aria-label="Edit saved item">
       <label className="flex flex-col gap-1 text-[12px] text-fg-3">
@@ -244,7 +251,7 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
       </div>
       <div className="flex flex-col gap-1.5 text-[12px] text-fg-3">
         <div className="flex items-center gap-1" role="group" aria-label="Content view">
-          <span className="flex-1">{kept.length ? "Text, in Markdown" : "Content, in Markdown"}</span>
+          <span className="flex-1">{label}, in Markdown</span>
           {(["Write", "Preview"] as const).map((v) => (
             <button key={v} type="button" aria-pressed={preview === (v === "Preview")} onClick={() => setPreview(v === "Preview")} className={cx("rounded-full px-2.5 py-0.5 text-[12px]", preview === (v === "Preview") ? "bg-white/[0.08] text-fg" : "text-fg-3 hover:text-fg")}>
               {v}
@@ -254,17 +261,22 @@ function EditForm({ item, onSaved, onCancel }: { item: SavedItem; onSaved: (i: S
         {preview ? (
           <Body content={joined(content, kept)} components={kept} from={item.agent_name} />
         ) : (
-          <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={kept.length ? 8 : 16} className={cx(FIELD, "resize-y font-mono text-[12.5px]")} aria-label="Content" />
+          <textarea ref={area} value={content} onChange={(e) => setContent(e.target.value)} rows={split.drawn.length ? 8 : 16} className={cx(FIELD, "resize-y font-mono text-[12.5px]")} aria-label={label} />
         )}
       </div>
       {!preview && kept.length > 0 && (
         <div className="flex flex-col gap-1.5 text-[12px] text-fg-3" role="group" aria-label="Components">
           Components
-          {kept.map((c, i) => (
-            <div key={i} className="flex flex-col gap-1.5 rounded-xl border border-line bg-white/[0.02] p-2.5">
+          {kept.map((c) => (
+            <div key={split.drawn.indexOf(c)} className="flex flex-col gap-1.5 rounded-xl border border-line bg-white/[0.02] p-2.5">
               <div className="flex items-center gap-2">
-                <span className="flex-1 font-mono text-[10.5px] uppercase tracking-wider">{componentName(c.name)}</span>
-                <button type="button" className="btn-ghost" onClick={() => setKept(kept.filter((_, j) => j !== i))} aria-label={`Remove ${componentName(c.name)}`}>
+                <span className="eyebrow flex-1">{componentName(c.name)}</span>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => (setRemoved([...removed, c]), area.current?.focus())}
+                  aria-label={`Remove ${componentName(c.name)}${typeof c.data?.title === "string" && c.data.title.trim() ? `: ${c.data.title.trim()}` : ""}`}
+                >
                   <X className="size-3.5" aria-hidden /> Remove
                 </button>
               </div>
