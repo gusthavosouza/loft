@@ -845,6 +845,15 @@ function StateLine({ role, state, short }: { role: string; state: NodeState; sho
   return <span className={state.tone === "fail" ? "text-bad" : "text-good"}>{words}{t && ` · ${t}`}</span>;
 }
 
+/** Scrolls `el` to the top of its nearest scroll box, and nothing else: `scrollIntoView` also scrolls the boxes around
+ *  it, even an `overflow-hidden` one, which shifted the whole Agents page (#1198). */
+function toTop(el: HTMLElement) {
+  let box = el.parentElement;
+  while (box && !/auto|scroll/.test(window.getComputedStyle(box).overflowY)) box = box.parentElement;
+  const to = box ?? document.scrollingElement;
+  if (to) to.scrollTop += el.getBoundingClientRect().top - (box?.getBoundingClientRect().top ?? 0);
+}
+
 /** A node's or a frame's panel: what the step does and its edits, by what was tapped. Beside the canvas at xl, in the
  *  sheet below. */
 function Panel({ steps, picked, role, projects, focusChecks, save, onMove, onClose }: {
@@ -865,11 +874,13 @@ function Panel({ steps, picked, role, projects, focusChecks, save, onMove, onClo
   const checksBox = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLElement>(null);
   const key = pickKey(picked);
+  const xl = useMedia(XL);
   useEffect(() => {
-    (focusChecks ? checksBox.current?.querySelector<HTMLElement>("input:checked") : heading.current)?.focus();
+    (focusChecks ? checksBox.current?.querySelector<HTMLElement>("input:checked") : heading.current)?.focus({ preventScroll: true });
     // In the sheet, the tapped node shows above it.
-    document.querySelector(`[data-pick="${key}"]`)?.scrollIntoView?.({ block: "start" });
-  }, [key, focusChecks]);
+    const node = document.querySelector<HTMLElement>(`[data-pick="${key}"]`);
+    if (!xl && node) toTop(node);
+  }, [key, focusChecks, xl]);
   // Esc closes the side panel; the sheet's dialog has its own.
   useEffect(() => {
     const el = box.current;
