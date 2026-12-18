@@ -1023,6 +1023,21 @@ private struct MessageBubble: View {
 
     private var isUser: Bool { message.role == "user" && message.fromAgentName == nil }
     private var canSave: Bool { store.info?.supports(.saved) == true && Saved.canSave(message) }
+    /// The @-mentioned agents that still exist: a deleted one stays plain text in the note.
+    private var liveMentions: [(id: String, name: String)] { message.mentionedAgents.filter { store.agent($0.id) != nil } }
+    /// "Sent to QA Agent and Dev", each live agent's name a link to its chat.
+    private var mentionNote: AttributedString {
+        let names = message.mentionedAgents
+        let lead = message.mentionsOnly ? "Sent to " : "Also sent to "
+        var note = AttributedString(lead + ListFormatter.localizedString(byJoining: names.map(\.name)))
+        var from = note.index(note.startIndex, offsetByCharacters: lead.count)
+        for a in names {
+            guard let r = note[from...].range(of: a.name) else { continue }
+            if store.agent(a.id) != nil, let url = URL(string: "loft-mention://agent/\(a.id)") { note[r].link = url }
+            from = r.upperBound
+        }
+        return note
+    }
     @State private var cancelling = false
     @State private var cancelError: String?
 
@@ -1253,11 +1268,17 @@ private struct MessageBubble: View {
                     }
                     if !isUser && message.role == "assistant" { UnreadAloudNote(message: message) }
                     if isUser, !message.mentionedNames.isEmpty {
-                        Label("\(message.mentionsOnly ? "Sent to" : "Also sent to") \(ListFormatter.localizedString(byJoining: message.mentionedNames))",
-                              systemImage: "arrow.turn.up.right")
+                        Label { Text(mentionNote) } icon: { Image(systemName: "arrow.turn.up.right") }
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .tint(Theme.accent)
                             .accessibilityIdentifier("mentionNote")
+                            // Each name opens that agent's chat (#1267).
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == "loft-mention" else { return .systemAction }
+                                router.openChat(url.lastPathComponent)
+                                return .handled
+                            })
                     }
                 }
                 // An agent message card takes the full width.
@@ -1270,6 +1291,10 @@ private struct MessageBubble: View {
                 // Copy to box once cancelled. Cancel and Send now while queued come from the footer's buttons, which
                 // the combined row already lists: adding them here read each one twice (#743).
                 if mark == .cancelled { Button("Copy to box") { copyToBox(message) } }
+                // The combined row hides the note's links from VoiceOver: one action per agent instead.
+                if isUser {
+                    ForEach(liveMentions, id: \.id) { a in Button("Open \(a.name)’s chat") { router.openChat(a.id) } }
+                }
             }
             .accessibilityAction(named: "Read aloud") { if !isUser { speaker.speak(message) } }
             .accessibilityAction(named: "Reply") { reply?(message) }

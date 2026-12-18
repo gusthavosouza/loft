@@ -1060,6 +1060,12 @@ function findAgent(agents: Agent[], key: string | undefined) {
   return agents.find((a) => a.id === key) ?? agents.find((a) => a.name.toLowerCase() === key.trim().toLowerCase());
 }
 
+/** An agent named in a mention line, as a link to its chat; one that was deleted stays plain text. */
+function AgentChatLink({ who, agents }: { who: { id: string; name: string }; agents: Agent[] }) {
+  if (!agents.some((a) => a.id === who.id)) return <>{who.name}</>;
+  return <Link to={`/agents/${who.id}`} className="text-accent hover:underline">{who.name}</Link>;
+}
+
 /** While the messages load: the agent's sticker, a spinner, and a line that changes every couple of seconds. */
 function ChatLoading({ agent }: { agent: Agent }) {
   const start = useMemo(() => Math.floor(Math.random() * CHAT_LOADING_LINES), [agent.id]);
@@ -1280,9 +1286,11 @@ export const MessageRow = memo(function MessageRow({ m, agent, agents, grill, ch
         <MessagePrs text={m.content ?? ""} project={agent.project} className="w-full max-w-[80%]" />
         <MessageIssues text={m.content ?? ""} className="w-full max-w-[80%]" />
         {m.meta?.mentions?.length > 0 && (
-          <div className="font-mono text-[10.5px] text-fg-3">→ {m.meta.mentions_only ? "sent to" : "also sent to"} {m.meta.mentions.map((x: { name: string }) => x.name).join(", ")}</div>
+          <div className="font-mono text-[10.5px] text-fg-3">→ {m.meta.mentions_only ? "sent to" : "also sent to"} {m.meta.mentions.map((x: { id: string; name: string }, i: number) => (
+            <Fragment key={x.id}>{i > 0 && ", "}<AgentChatLink who={x} agents={agents} /></Fragment>
+          ))}</div>
         )}
-        {m.meta?.mentioned_in && <div className="font-mono text-[10.5px] text-fg-3">mentioned in {m.meta.mentioned_in.name}'s chat</div>}
+        {m.meta?.mentioned_in && <div className="font-mono text-[10.5px] text-fg-3">mentioned in <AgentChatLink who={m.meta.mentioned_in} agents={agents} />'s chat</div>}
         <MessageFooter m={m} side="right" reply={<>{save}{reply}</>} status={status} />
       </div>
     );

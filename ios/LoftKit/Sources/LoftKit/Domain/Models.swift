@@ -210,9 +210,11 @@ public struct ChatMessage: Codable, Identifiable, Hashable {
     /// Another agent's reply to an @-mention, copied into this chat (#92).
     public var isMentionReply: Bool { meta?["mention_reply"] == .bool(true) }
     /// The agents your message @-mentioned, and whether it went only to them (the chat's agent wasn't woken).
-    public var mentionedNames: [String] {
+    public var mentionedNames: [String] { mentionedAgents.map(\.name) }
+    /// The same agents with their ids, so the note can open each one's chat.
+    public var mentionedAgents: [(id: String, name: String)] {
         guard case .array(let a)? = meta?["mentions"] else { return [] }
-        return a.compactMap { $0["name"]?.stringValue }
+        return a.compactMap { m in m["name"]?.stringValue.map { (id: m["id"]?.stringValue ?? "", name: $0) } }
     }
     public var mentionsOnly: Bool { meta?["mentions_only"] == .bool(true) }
     /// The specs, issues and pull requests your message tagged with `#` that Loft knows (`meta.tags`).
