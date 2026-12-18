@@ -121,7 +121,8 @@ struct AgentDetailView: View {
             }
 
             // A Lead that coordinates is never cleared by Delivery: the same setting compacts it before a run instead.
-            if let fresh = agent.freshContext {
+            // Codex compacts on its own, so a coordinating Codex Lead has nothing to set.
+            if let fresh = agent.freshContext, !agent.compactsOnItsOwn {
                 let compacts = agent.compactsBeforeRun
                 Section {
                     Picker(compacts ? "Compact context" : "Fresh context", selection: Binding(get: { fresh }, set: { v in act { try await store.setFreshContext(agent.id, v) } })) {

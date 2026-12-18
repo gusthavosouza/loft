@@ -106,6 +106,8 @@ public struct Agent: Codable, Identifiable, Hashable {
     public var freshContext: String? = nil
     /// Whether that setting applies: to every agent but a Lead that only coordinates (its team has a Dev).
     public var freshContextApplies: Bool? = nil
+    /// The CLI its runs go through: "claude" or "codex" (empty or nil from older servers: Claude Code).
+    public var harness: String? = nil
     /// Loft's own agent, which can't be deleted (nil from older servers).
     public var builtin: Bool? = nil
     /// Free-text name of its team ("Acme"); empty when it has no team (older servers don't send it).
@@ -127,6 +129,9 @@ public struct Agent: Codable, Identifiable, Hashable {
     /// A Lead that coordinates (its team has a Dev): Loft compacts its context before a run instead of clearing it
     /// for each Delivery ticket, so its Fresh context setting reads "Compact context before a run" (#1251).
     public var compactsBeforeRun: Bool { isLead && freshContextApplies == false }
+
+    /// A coordinating Lead on Codex: Codex compacts its context on its own, so Loft never does and the setting is hidden (#1259).
+    public var compactsOnItsOwn: Bool { compactsBeforeRun && harness == "codex" }
 
     /// The web's hint for that setting (`LEAD_COMPACT_HINT` in `frontend/src/pages/agents/Inspector.tsx`).
     public static let leadCompactHint = "This Lead coordinates, so Loft compacts its context instead of clearing it. Always does it before every run; Above 80k or a higher threshold only once its context reaches that size. Claude Code summarises the session, so the Lead keeps the thread, and long-term memory is saved first."

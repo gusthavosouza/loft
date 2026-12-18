@@ -192,6 +192,8 @@ function ConfigTab({ agent, groups, projects, lastOfTeam, onCleared }: { agent: 
   const discard = () => (setDraft(initial), setTyped(""));
   const team = draft.group.trim();
   const coordinates = draft.role === "lead" && agent.role === "lead" && agent.fresh_context_applies === false;
+  // Codex compacts its context on its own, so Loft never compacts a coordinating Codex Lead: nothing to set (#1259).
+  const compactsOnItsOwn = coordinates && harnessOf(agent) === "codex";
 
   const save = () => {
     setRedrawErr(null);
@@ -312,7 +314,7 @@ function ConfigTab({ agent, groups, projects, lastOfTeam, onCleared }: { agent: 
 
       {/* A Lead that coordinates (its team has a Dev) is never cleared: the setting compacts it before a run instead.
           Whether one being made Lead will coordinate is only known once it's saved, so the field waits until then. */}
-      {(draft.role !== "lead" || agent.role === "lead") && (
+      {(draft.role !== "lead" || agent.role === "lead") && !compactsOnItsOwn && (
         <Field
           label={coordinates ? "Compact context before a run" : "Fresh context for each Delivery ticket"}
           hint={coordinates ? LEAD_COMPACT_HINT : FRESH_CONTEXT_HINT}

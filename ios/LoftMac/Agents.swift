@@ -275,11 +275,14 @@ struct AgentSettingsView: View {
                     ForEach(intervals, id: \.0) { Text($0.1).tag($0.0) }
                 }
                 // A Lead that coordinates is never cleared by Delivery: the same setting compacts it before a run instead.
+                // Codex compacts on its own, so a coordinating Codex Lead has nothing to set.
                 let compacts = agent.compactsBeforeRun && draft.role == "lead"
-                Picker(compacts ? "Compact context" : "Fresh context", selection: $draft.freshContext) {
-                    ForEach(AgentDraft.freshContexts, id: \.0) { Text($0.1).tag($0.0) }
+                if !(compacts && agent.compactsOnItsOwn) {
+                    Picker(compacts ? "Compact context" : "Fresh context", selection: $draft.freshContext) {
+                        ForEach(AgentDraft.freshContexts, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .help(compacts ? "Before a run: " + Agent.leadCompactHint : "Before Delivery starts it on a new ticket, Loft clears its context: always, or once it reaches the threshold.")
                 }
-                .help(compacts ? "Before a run: " + Agent.leadCompactHint : "Before Delivery starts it on a new ticket, Loft clears its context: always, or once it reaches the threshold.")
             }
             Section {
                 HStack {

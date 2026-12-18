@@ -1535,12 +1535,13 @@ async fn flush_memory(state: &AppState, agent_id: &str, kill: Arc<Notify>, befor
     stopped
 }
 
-/// Before a run of a Lead that only coordinates: when its Fresh context setting is due (`fresh_due`), compact the
+/// Before a run of a Claude Lead that only coordinates: when its Fresh context setting is due (`fresh_due`), compact the
 /// Session first, its memory flush included, so the run starts from the summary. Everyone else is left alone.
 /// Whether a Stop stopped the flush or the compaction.
 async fn compact_if_due(state: &AppState, agent_id: &str, kill: Arc<Notify>) -> bool {
     let Ok(Some(a)) = state.db.get_agent(agent_id) else { return false };
-    if a.role != "lead" || crate::delivery::fresh_context_applies(state, &a) || !fresh_due(&a) {
+    // Codex compacts its context on its own (run_once refuses the `compact` trigger for it), so it needs no flush either.
+    if a.role != "lead" || a.harness() == crate::harness::CODEX || crate::delivery::fresh_context_applies(state, &a) || !fresh_due(&a) {
         return false;
     }
     if flush_memory(state, agent_id, kill.clone(), true).await {
@@ -6941,6 +6942,35 @@ esac
         set(&st, &a.id, |a| (a.context_tokens, a.fresh_context) = (Some(120_000), "always".into()));
         assert_eq!(go(&a.id, "builder-beat", "schedule").await.len(), 1, "a Lead that builds");
         assert_eq!(count(&st, &a.id, "compact"), 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_codex_coordinating_lead_is_not_compacted_before_a_run() {
+        let (st, a) = fake_claude_state();
+        let dev = crate::tasks::tests::agent(&st, "Dev");
+        let script = st.cfg.root.join("fake-codex");
+        let log = st.cfg.root.join("codex-prompts.log");
+        let mut s = st.settings.get();
+        s.codex_bin = script.to_string_lossy().into();
+        st.settings.save(s).unwrap();
+        let body = format!("#!/bin/sh\ncat >> '{}'\necho '---' >> '{}'\necho '{{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}}'\necho '{{\"type\":\"turn.completed\",\"usage\":{{}}}}'\n", log.display(), log.display());
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        set(&st, &a.id, |a| (a.role, a.group, a.harness, a.model) = ("lead".into(), "team".into(), "codex".into(), String::new()));
+        set(&st, &dev.id, |d| (d.role, d.group) = ("dev".into(), "team".into()));
+
+        // Past its Fresh context size, and Always: the run's own prompt is the only one Codex gets.
+        for (fresh, beat) in [("above_80k", "beat-1"), ("always", "beat-2")] {
+            set(&st, &a.id, |a| (a.session_id, a.context_tokens, a.fresh_context, a.memory_flushed) = (Some("t-1".into()), Some(120_000), fresh.into(), false));
+            wake(&st, &a.id, beat.into(), "schedule");
+            until(beat, 60, || !is_running(&st, &a.id) && std::fs::read_to_string(&log).unwrap_or_default().contains(beat)).await;
+        }
+        let p = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(p.matches("---").count(), 2, "{p:?}");
+        assert!(!p.contains("[Loft: memory flush]") && !p.contains("/compact"), "{p:?}");
+        assert_eq!(count(&st, &a.id, "compact"), 0);
+        assert_eq!(count(&st, &a.id, "error"), 0);
     }
 
     #[cfg(unix)]

@@ -64,3 +64,11 @@ test("a Dev being made Lead shows no context field until it's saved", () => {
   assert.equal(f.value, undefined);
   assert.doesNotMatch(f.text, /Loft clears its context|compacts its context/);
 });
+
+test("a Codex Lead that coordinates shows no context field: Codex compacts on its own", () => {
+  const f = field({ role: "lead", fresh_context_applies: false, harness: "codex", model: "" });
+  assert.equal(f.label, undefined);
+  assert.equal(f.value, undefined);
+  assert.doesNotMatch(f.text, /Loft clears its context|compacts its context/);
+  assert.equal(field({ role: "lead", fresh_context_applies: true, harness: "codex", model: "" }).label, "Fresh context for each Delivery ticket", "a Codex Lead that builds");
+});
