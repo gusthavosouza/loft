@@ -314,7 +314,7 @@ pub(crate) async fn run_process(
     {
         // The prompt, then end of input: Codex runs one turn and exits.
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(prompt.as_bytes()).await?;
+        stdin.write_all(crate::uploads::plain_markers(prompt).as_bytes()).await?;
     }
     *delivered = true;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -533,6 +533,29 @@ mod tests {
         // It just failed, saying nothing: the thread is gone, start a new one.
         fake("");
         assert!(matches!(resume().await, RunOutcome::StaleSession));
+    }
+
+    /// Codex takes no images: Loft's markers reach it as plain text naming the file, and the marker token never does,
+    /// so a Codex agent can't write a marker another agent's run would read as Loft's (#1264).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn codex_gets_image_markers_as_paths_never_the_token() {
+        let (st, mut a) = crate::agents::tests::fake_claude_state();
+        let script = st.cfg.root.join("fake-codex");
+        let got = st.cfg.root.join("codex-stdin");
+        let mut s = st.settings.get();
+        s.codex_bin = script.to_string_lossy().into();
+        st.settings.save(s).unwrap();
+        (a.harness, a.model) = ("codex".into(), String::new());
+        st.db.save_agent(&a).unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\ncat > '{}'\nexit 1\n", got.display())).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let (img, video) = ("2f1c4a8e-1d7b-4c43-9a43-0f6f0d7c1a11.png", "2f1c4a8e-1d7b-4c43-9a43-0f6f0d7c1a12.mp4");
+        let prompt = crate::uploads::prompt("look", &serde_json::json!({ "images": [img, video] }));
+        let _ = run_process(&st, &a.id, &prompt, "user", true, false, Arc::new(Notify::new()), false, &mut false).await;
+        let stdin = std::fs::read_to_string(&got).unwrap();
+        assert_eq!(stdin, format!("look\n[Image attached: uploads/{img}]\n[Video attached: uploads/{video}]"));
+        assert!(!stdin.contains(crate::uploads::mark()));
     }
 
     #[cfg(unix)]

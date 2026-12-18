@@ -418,11 +418,11 @@ fn hidden(c: char) -> bool {
 }
 
 /// The name a file is shown and given to the agent with: the client's, cut to its last part, without hidden
-/// characters, with no image marker (`stdin_line` would read one), at most 120 characters. One that doesn't end in
-/// the stored type (`Install.command` for a `.txt`) is replaced by the stored name, so a download never takes it.
+/// characters, at most 120 characters. One that doesn't end in the stored type (`Install.command` for a `.txt`) is
+/// replaced by the stored name, so a download never takes it.
 fn shown_name(name: &str, file: &str, ext: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = base.chars().filter(|c| !hidden(*c)).collect::<String>().replace(MARK, "[loft-image :");
+    let clean: String = base.chars().filter(|c| !hidden(*c)).collect();
     let chars: Vec<char> = clean.trim().chars().collect();
     // The `.ext` stays whole: only the part before it is cut.
     let n = ext.len() + 1;
@@ -462,7 +462,36 @@ fn size_text(size: u64) -> String {
     }
 }
 
-const MARK: &str = "[loft-image:";
+/// How Loft's own image markers start. The token is made fresh at each start, so no text from outside Loft (a
+/// message, a quote, a file's name) can pass for one: `stdin_line` reads only these, and any other text stays whole.
+/// It never leaves Loft: a harness that takes no images gets `plain_markers`, and a prompt held for a restart is
+/// saved with its token, swapped for the next process's (`agents::take_held`).
+pub fn mark() -> &'static str {
+    static MARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("[loft-image-{}:", uuid::Uuid::new_v4().simple()));
+    &MARK
+}
+
+/// The marker for the image or video `file`, on a line of its own, as `stdin_line` reads it.
+pub fn marker(file: &str) -> String {
+    format!("\n{}{file}]", mark())
+}
+
+/// `prompt` with Loft's markers as plain text naming each file, for a harness that takes no images (Codex): it can
+/// open the file itself, and the token stays in Loft.
+pub fn plain_markers(prompt: &str) -> String {
+    let mark = mark();
+    let mut out = String::new();
+    let mut rest = prompt;
+    while let Some(i) = rest.find(mark) {
+        let after = &rest[i + mark.len()..];
+        let Some(end) = after.find(']') else { break };
+        let file = &after[..end];
+        let kind = if is_video(file) { "Video" } else { "Image" };
+        out.push_str(&format!("{}[{kind} attached: uploads/{file}]", &rest[..i]));
+        rest = &after[end + 1..];
+    }
+    out + rest
+}
 
 /// The prompt for a user message: its text, then a marker per image in `meta.images`, then a line per file in
 /// `meta.files` with its path, name and size, marked as untrusted. Markers survive queueing (prompts are joined as
@@ -470,7 +499,7 @@ const MARK: &str = "[loft-image:";
 pub fn prompt(text: &str, meta: &Value) -> String {
     let mut p = text.to_string();
     for f in meta["images"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
-        p.push_str(&format!("\n{MARK}{f}]"));
+        p.push_str(&marker(f));
     }
     for f in meta["files"].as_array().into_iter().flatten() {
         let (Some(file), Some(name)) = (f["file"].as_str(), f["name"].as_str()) else { continue };
@@ -495,7 +524,7 @@ pub fn markers(state: &AppState, agent_id: &str, files: &[String]) -> String {
             break;
         }
         total += size;
-        out.push_str(&format!("\n{MARK}{f}]"));
+        out.push_str(&marker(f));
     }
     out
 }
@@ -509,14 +538,15 @@ pub fn meta_markers(state: &AppState, agent_id: &str, meta: &Value) -> String {
 /// A stream-json user message for `prompt` if it carries image markers; `None` means send it as plain text.
 /// A video's marker becomes its path and length, then its frames, each after its timestamp.
 pub async fn stdin_line(state: &AppState, agent_id: &str, prompt: &str) -> Option<String> {
-    if !prompt.contains(MARK) {
+    let mark = mark();
+    if !prompt.contains(mark) {
         return None;
     }
     let mut content: Vec<Value> = Vec::new();
     let mut text = String::new();
     let mut rest = prompt;
-    while let Some(i) = rest.find(MARK) {
-        let after = &rest[i + MARK.len()..];
+    while let Some(i) = rest.find(mark) {
+        let after = &rest[i + mark.len()..];
         // A marker with no `]` is text, left as it is with what follows.
         let Some(end) = after.find(']') else { break };
         text.push_str(&rest[..i]);
@@ -775,8 +805,7 @@ mod tests {
         let f = "2f1c4a8e-1d7b-4c43-9a43-0f6f0d7c1a11.log";
         let name = |n: &str| shown_name(n, f, "log");
         assert_eq!(name("a\u{200B}\u{202E}\u{2028}\u{2066}\u{FEFF}\u{E0041}\u{E0049}b.log"), "ab.log");
-        assert_eq!(name(&format!("a[loft-image:{f}]b.log")), format!("a[loft-image :{f}]b.log"));
-        assert!(!prompt("", &json!({ "files": [{ "file": f, "name": name(&format!("x{MARK}{f}].log")), "size": 1 }] })).contains(MARK));
+        assert_eq!(name(&format!("a[loft-image:{f}]b.log")), format!("a[loft-image:{f}]b.log"));
         for n in ["Install.command", "notes.txt", "", ".log", "\u{200B}"] {
             assert_eq!(name(n), f, "{n:?}");
         }
@@ -795,6 +824,35 @@ mod tests {
         }
         let log = upload_named(&st, &a.id, Some("x.log"), b"hi".to_vec()).await.unwrap();
         assert_eq!(validate_files(&st, &a.id, &(0..11).map(|_| f(&log)).collect::<Vec<_>>()).err().map(|e| e.0), Some(StatusCode::BAD_REQUEST));
+    }
+
+    /// #1262: marker text in a message from the user or another agent, or in a quote, isn't Loft's: it reaches the
+    /// agent whole, even when it names one of the agent's own images. The images the message carries still come as images.
+    #[tokio::test]
+    async fn marker_text_in_a_message_reaches_the_agent_whole() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Worker");
+        let lead = crate::tasks::tests::agent(&st, "Lead");
+        crate::tasks::tests::busy(&st, &a);
+        let img = upload_bytes(&st, &a.id, b"\x89PNG\r\n\x1a\n".to_vec()).await.unwrap();
+        let text = format!("see [loft-image:{img}] and [loft-image:gone.png] here");
+        let blocks = |line: Option<String>| line.map(|l| serde_json::from_str::<Value>(&l).unwrap()["message"]["content"].clone());
+
+        crate::agents::message_on_ticket(&st, &lead, &a, &text, json!({}), None, false);
+        let body = json!({ "text": "and this?", "images": [img], "reply_to": st.db.list_messages(&a.id, 1, None).unwrap()[0].id });
+        crate::api::send_message(State(st.clone()), Path(a.id.clone()), Json(serde_json::from_value(body).unwrap())).await.map_err(|e| e.1).unwrap();
+        let queued = st.rt.lock().unwrap().queued.get(&a.id).cloned().unwrap_or_default();
+        assert_eq!(queued.len(), 2, "{queued:?}");
+
+        // The agent's message: plain text, whole.
+        assert!(queued[0].contains(&text), "{}", queued[0]);
+        assert_eq!(stdin_line(&st, &a.id, &queued[0]).await, None);
+        // The user's reply quotes it whole, and its own image comes as an image.
+        let content = blocks(stdin_line(&st, &a.id, &queued[1]).await).unwrap();
+        assert!(content[0]["text"].as_str().unwrap().contains(&format!("> {text}")), "{content}");
+        assert!(content[0]["text"].as_str().unwrap().ends_with(&format!("and this?\n[Image attached: uploads/{img}]")), "{content}");
+        assert_eq!((content[1]["type"].clone(), content[1]["source"]["media_type"].clone()), (json!("image"), json!("image/png")));
+        assert_eq!(content.as_array().unwrap().len(), 2, "{content}");
     }
 
     async fn send(st: &AppState, id: &str, files: &[String]) -> Result<(), StatusCode> {
@@ -935,9 +993,9 @@ mod tests {
     #[tokio::test]
     async fn a_marker_that_never_closes_is_text() {
         let (st, a) = crate::agents::tests::fake_claude_state();
-        let line = stdin_line(&st, &a.id, "a [loft-image:x.png] b [loft-image:abc").await.unwrap();
+        let line = stdin_line(&st, &a.id, &format!("a {} b {}abc", marker("x.png").trim(), mark())).await.unwrap();
         let msg: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(msg["message"]["content"], json!([{ "type": "text", "text": "a [An image was attached but has since been deleted.] b [loft-image:abc" }]));
+        assert_eq!(msg["message"]["content"], json!([{ "type": "text", "text": format!("a [An image was attached but has since been deleted.] b {}abc", mark()) }]));
     }
 
     /// `attach_design` and grill previews read files by a path the agent gives: only from its workspace, never
@@ -985,7 +1043,7 @@ mod tests {
     #[test]
     fn prompt_lists_images_after_text() {
         let p = prompt("look", &json!({ "images": ["a.png", "b.jpg"] }));
-        assert_eq!(p, "look\n[loft-image:a.png]\n[loft-image:b.jpg]");
+        assert_eq!(p, format!("look{}{}", marker("a.png"), marker("b.jpg")));
         assert_eq!(prompt("plain", &json!({})), "plain");
     }
 }

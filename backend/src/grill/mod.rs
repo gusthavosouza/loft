@@ -2992,7 +2992,7 @@ pub(crate) mod tests {
         assert!(wake.contains(&format!("\"\", with images: uploads/{logo}")), "{wake}");
         assert!(wake.contains(&format!("wants to discuss first: \"\", with images: uploads/{mock}")), "{wake}");
         for f in [&shot, &logo, &mock] {
-            assert!(wake.contains(&format!("[loft-image:{f}]")), "{wake}");
+            assert!(wake.contains(&crate::uploads::marker(f)), "{wake}");
         }
         assert!(crate::uploads::stdin_line(&st, &o.id, &wake).await.unwrap().contains("\"type\":\"image\""));
         // The chat's copy of the answers says how many images each had.
@@ -3023,7 +3023,7 @@ pub(crate) mod tests {
         assert_eq!(woken.len(), 1, "{woken:?}");
         assert!(woken[0].starts_with("Grill me on the PR card\n\n[Grill mode:"), "{}", woken[0]);
         for f in [&shot, &mock] {
-            assert!(woken[0].contains(&format!("[loft-image:{f}]")), "{}", woken[0]);
+            assert!(woken[0].contains(&crate::uploads::marker(f)), "{}", woken[0]);
         }
         assert!(crate::uploads::stdin_line(&st, &o.id, &woken[0]).await.unwrap().contains("\"type\":\"image\""));
 
@@ -3108,7 +3108,7 @@ pub(crate) mod tests {
         let mut s = active(&st, &o.id).unwrap();
         set_note(&st, &mut s, Some(&RoundNote { text: String::new(), images: vec![shot.clone()] })).unwrap();
         let wake = apply_command(&st, &mut s, "send", None, None).unwrap().unwrap();
-        assert!(wake.contains(&format!("\"\", with images: uploads/{shot}")) && wake.contains(&format!("[loft-image:{shot}]")), "{wake}");
+        assert!(wake.contains(&format!("\"\", with images: uploads/{shot}")) && wake.contains(&crate::uploads::marker(&shot)), "{wake}");
 
         // An empty note is none: the round, its echo, prompt and saved form are as before.
         round(&st, &o, &["Offer a trial?"]).unwrap();
