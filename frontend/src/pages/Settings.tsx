@@ -504,6 +504,7 @@ export default function SettingsPage() {
   const save = useAction();
   const [err, setErr] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
+  const [typesErr, setTypesErr] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const restartAsk = useAction();
@@ -573,8 +574,7 @@ export default function SettingsPage() {
             <UploadTypes
               value={draft.upload_types ?? ["log", "txt", "json"]}
               onChange={(v) => set("upload_types", v)}
-              // The save's error is this field's when the file types are what changed.
-              error={JSON.stringify(draft.upload_types) !== JSON.stringify(view.settings.upload_types) ? save.error : null}
+              error={typesErr}
             />
             <Handoffs value={draft.handoff_auto_approve ?? "low"} onChange={(v) => set("handoff_auto_approve", v)} />
             <SettingsCard id="top-bar" title="Top bar">
@@ -693,11 +693,22 @@ export default function SettingsPage() {
     if (!draft) return;
     setErr(null);
     setFolderErr(null);
+    setTypesErr(null);
     const daysErr = buildOutputDaysError(draft.build_output_days ?? BUILD_OUTPUT_DAYS.default) ?? idleCloneDaysError(draft.idle_clone_days ?? IDLE_CLONE_DAYS.default) ?? transcriptDaysError(draft.transcript_days ?? TRANSCRIPT_DAYS.default) ?? notesWarnMbError(draft.notes_warn_mb ?? NOTES_WARN_MB.default) ?? loftWarnGbError(draft.loft_warn_gb ?? LOFT_WARN_GB.default);
     if (daysErr) return setErr(daysErr);
     save.run(async () => {
-      // The backups folder goes on its own, after the rest: a folder the server refuses fails only that field.
-      let v = await api.saveSettings({ ...draft, github_token: token, backup_dir: undefined });
+      // The file types and the backups folder go on their own, after the rest: a list or a folder the server refuses
+      // fails only that field, and says why only there.
+      let v = await api.saveSettings({ ...draft, github_token: token, backup_dir: undefined, upload_types: undefined });
+      let typesRefused = false;
+      if (draft.upload_types && JSON.stringify(draft.upload_types) !== JSON.stringify(v.settings.upload_types)) {
+        try {
+          v = await api.saveSettings({ ...v.settings, github_token: undefined, upload_types: draft.upload_types });
+        } catch (e) {
+          typesRefused = true;
+          setTypesErr(errorText(e));
+        }
+      }
       if (draft.backup_dir !== v.settings.backup_dir) {
         try {
           // No github_token: the view's is blank, and blank would clear it.
@@ -707,7 +718,7 @@ export default function SettingsPage() {
         }
       }
       setView(v);
-      setDraft({ ...v.settings, backup_dir: draft.backup_dir });
+      setDraft({ ...v.settings, backup_dir: draft.backup_dir, upload_types: typesRefused ? draft.upload_types : v.settings.upload_types });
       setToken(undefined);
       window.dispatchEvent(new CustomEvent(SETTINGS_SAVED, { detail: v.settings }));
     });
@@ -781,7 +792,7 @@ export default function SettingsPage() {
             )}
             {dirty && view && (
               <>
-                <button className="btn-ghost" onClick={() => { setDraft(view.settings); setToken(undefined); setErr(null); save.setError(null); }}>
+                <button className="btn-ghost" onClick={() => { setDraft(view.settings); setToken(undefined); setErr(null); setTypesErr(null); save.setError(null); }}>
                   Discard
                 </button>
                 <ActionButton pending={save.busy} pendingLabel="Saving…" onClick={saveAll}>

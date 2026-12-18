@@ -582,8 +582,8 @@ private struct Composer: View {
     var sent: (String) -> Void = { _ in }
     @State private var attachments: [Attachment] = []
     @State private var picksFiles = false
-    /// The text file types the paperclip and drops take (Settings' `upload_types`).
-    @State private var fileTypes = FileAttachment.defaultTypes
+    /// What the paperclip's picker offers: images, videos and the types Settings allows, read when it opens.
+    @State private var fileTypes: [UTType] = [.image, .movie]
     @State private var dictation = SpeechTranscriber()
     @State private var dictationBase = ""
     @State private var holdTimer: Task<Void, Never>?
@@ -660,7 +660,7 @@ private struct Composer: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                Button { picksFiles = true } label: { Image(systemName: "paperclip") }
+                Button { Task { fileTypes = await store.filePickerTypes(); picksFiles = true } } label: { Image(systemName: "paperclip") }
                     .buttonStyle(.borderless)
                     .help("Attach images, videos or files")
                     .accessibilityLabel("Attach images, videos or files")
@@ -712,7 +712,7 @@ private struct Composer: View {
             text = VoiceText.join([dictationBase, t])
             dictated = true
         }
-        .fileImporter(isPresented: $picksFiles, allowedContentTypes: FileAttachment.pickerTypes(fileTypes), allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $picksFiles, allowedContentTypes: fileTypes, allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { attach(urls) }
         }
         // Any dropped file is taken: a type Settings doesn't allow shows why on its chip, as from the picker.
@@ -721,7 +721,6 @@ private struct Composer: View {
             return !urls.isEmpty
         }
         .task {
-            fileTypes = await store.uploadTypes()
             #if DEBUG
             // `-fixture-files <path>,<path>`: as if those files were picked (screenshots; the picker is another process).
             if let paths = FixtureAPI.launchText("fixture-files"), attachments.isEmpty {
@@ -829,32 +828,37 @@ private struct Composer: View {
         }
     }
 
+    /// Picked or dropped files, sorted by the types Settings allows now.
     private func attach(_ urls: [URL]) {
-        for url in urls {
-            // A picked file is readable only inside its security scope (the app is sandboxed).
-            let scoped = url.startAccessingSecurityScopedResource()
-            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            var a = Attachment(file: url, isFile: FileAttachment.isFile(url, types: fileTypes), bytes: bytes)
-            // A type Settings doesn't allow never goes up: the picker offers anything the system counts as text.
-            if a.isFile, let why = FileAttachment.refusal(name: url.lastPathComponent, types: fileTypes) {
-                a.failure = why
-                attachments.append(a)
-                continue
-            }
+        Task {
+            for (url, kind) in await store.sortPicked(urls) { attach(url, kind) }
+        }
+    }
+
+    private func attach(_ url: URL, _ kind: FileAttachment.Kind) {
+        // A picked file is readable only inside its security scope (the app is sandboxed).
+        let scoped = url.startAccessingSecurityScopedResource()
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if scoped { url.stopAccessingSecurityScopedResource() }
+        var a = Attachment(file: url, isFile: kind != .photo && kind != .video, bytes: bytes)
+        // A type Settings doesn't allow never goes up: the picker offers anything the system counts as text.
+        if case .file(let why?) = kind {
+            a.failure = why
             attachments.append(a)
-            Task {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do {
-                    if a.isFile, let why = FileAttachment.refusal(bytes: a.bytes) {
-                        throw APIError.server(status: 413, message: why)
-                    }
-                    let name = try await store.upload(url, name: a.isFile ? url.lastPathComponent : nil, to: agent.id) { _ in }
-                    if let i = attachments.firstIndex(where: { $0.id == a.id }) { attachments[i].uploaded = name }
-                } catch {
-                    if let i = attachments.firstIndex(where: { $0.id == a.id }) { attachments[i].failure = APIError.from(error).title }
+            return
+        }
+        attachments.append(a)
+        Task {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                if a.isFile, let why = FileAttachment.refusal(bytes: a.bytes) {
+                    throw APIError.server(status: 413, message: why)
                 }
+                let name = try await store.upload(url, name: a.isFile ? url.lastPathComponent : nil, to: agent.id) { _ in }
+                if let i = attachments.firstIndex(where: { $0.id == a.id }) { attachments[i].uploaded = name }
+            } catch {
+                if let i = attachments.firstIndex(where: { $0.id == a.id }) { attachments[i].failure = APIError.from(error).title }
             }
         }
     }

@@ -71,4 +71,30 @@ final class FileAttachmentTests: XCTestCase {
     func testTheServersTooBigAnswerIsShown() {
         XCTAssertEqual(APIError.server(status: 413, message: "file is over 10 MB").title, "file is over 10 MB")
     }
+
+    func testAPickedFileGoesAsAPhotoVideoOrFileByTheAllowedTypes() {
+        func kind(_ name: String, _ types: [String]) -> FileAttachment.Kind { FileAttachment.kind(URL(fileURLWithPath: "/tmp/" + name), types: types) }
+        XCTAssertEqual(kind("shot.png", ["txt"]), .photo)
+        XCTAssertEqual(kind("clip.mov", ["txt"]), .video)
+        XCTAssertEqual(kind("notes.txt", ["txt"]), .file(refusal: nil))
+        XCTAssertEqual(kind("report.csv", ["txt"]), .file(refusal: FileAttachment.refusal(name: "report.csv", types: ["txt"])))
+        XCTAssertEqual(kind("build.ts", ["txt", "ts"]), .file(refusal: nil), "an allowed .ts is a file, though the system calls it a video")
+    }
+
+    /// The composers sort every pick and drop through the store, which reads the allowed types each time (#1263): a
+    /// type Settings adds while a chat is open attaches, and an allowed `.ts` no longer goes as a video.
+    @MainActor func testPicksAreSortedByTheTypesSettingsAllowsNow() async throws {
+        let api = FixtureAPI()
+        let store = LoftStore(api: api, cache: SnapshotStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+        let urls = ["report.csv", "build.ts"].map { URL(fileURLWithPath: "/tmp/" + $0) }
+        let before = await store.sortPicked(urls).map(\.kind)
+        XCTAssertEqual(before, [.file(refusal: FileAttachment.refusal(name: "report.csv", types: FileAttachment.defaultTypes)), .video])
+        let pickerBefore = await store.filePickerTypes()
+        XCTAssertFalse(pickerBefore.contains(UTType(filenameExtension: "csv")!))
+        _ = try await api.putServerSettings(["upload_types": .array(["log", "txt", "json", "csv", "ts"])])
+        let after = await store.sortPicked(urls).map(\.kind)
+        XCTAssertEqual(after, [.file(refusal: nil), .file(refusal: nil)])
+        let pickerAfter = await store.filePickerTypes()
+        XCTAssertTrue(pickerAfter.contains(UTType(filenameExtension: "csv")!))
+    }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import UniformTypeIdentifiers
 import UserNotifications
 import WidgetKit
 
@@ -786,6 +787,16 @@ public final class LoftStore {
     /// they can't be read.
     public func uploadTypes() async -> [String] {
         FileAttachment.types(try? await api?.serverSettings())
+    }
+
+    /// What the file picker offers, by the types Settings allows now: asked each time it opens (#1263).
+    public func filePickerTypes() async -> [UTType] { FileAttachment.pickerTypes(await uploadTypes()) }
+
+    /// How each picked or dropped file goes up, by the types Settings allows now (#1263): asked on every pick and
+    /// drop, never kept, so a type added while a chat is open attaches.
+    public func sortPicked(_ urls: [URL]) async -> [(url: URL, kind: FileAttachment.Kind)] {
+        let types = await uploadTypes()
+        return urls.map { ($0, FileAttachment.kind($0, types: types)) }
     }
 
     /// Where an upload plays from.

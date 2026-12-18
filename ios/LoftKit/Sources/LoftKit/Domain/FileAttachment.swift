@@ -47,6 +47,19 @@ public enum FileAttachment {
         return !t.conforms(to: .image) && !t.conforms(to: .movie)
     }
 
+    /// How a picked or dropped file goes up.
+    public enum Kind: Equatable, Sendable {
+        case photo, video
+        /// An attached file; `refusal` says why it can't go when Settings doesn't allow its type.
+        case file(refusal: String?)
+    }
+
+    /// How `url` goes up when Settings allows `types`.
+    public static func kind(_ url: URL, types: [String]) -> Kind {
+        if isFile(url, types: types) { return .file(refusal: refusal(name: url.lastPathComponent, types: types)) }
+        return UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true ? .video : .photo
+    }
+
     /// Why an attached file named `name` can't go, as the server says it, or nil when its type is allowed. The pickers
     /// also offer types the system counts as text (`.csv`, `.md` for `txt`), so each is checked before it goes up.
     public static func refusal(name: String, types: [String]) -> String? {

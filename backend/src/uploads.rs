@@ -55,6 +55,8 @@ pub const DEFAULT_FILE_TYPES: [&str; 3] = ["log", "txt", "json"];
 /// Allowed file types that aren't text, each with the signature its bytes start with. Every other allowed type must be
 /// UTF-8 text with no NUL byte.
 const BINARY_TYPES: [(&str, &[u8]); 1] = [("pdf", b"%PDF-")];
+/// Types Settings never allows: jpeg is an image's (stored as jpg), the others are pages or drawings, like an HTML preview.
+const NEVER_FILES: [&str; 4] = ["jpeg", "html", "htm", "svg"];
 
 /// An HTML grill preview's or spec mockup's limit, in characters; also the html Component's `maxLength`.
 pub const MAX_HTML_CHARS: usize = 200_000;
@@ -71,9 +73,9 @@ fn is_html(file: &str) -> bool {
 }
 
 /// Whether `ext` names a file type Settings can allow: 1 to 10 lowercase letters or digits, and not an image's,
-/// video's or HTML preview's (those are stored under their own rules).
+/// video's or page's (those are stored under their own rules, or never).
 fn file_type_ok(ext: &str) -> bool {
-    (1..=10).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) && ext != "html" && !TYPES.iter().any(|(e, _)| *e == ext)
+    (1..=10).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) && !NEVER_FILES.contains(&ext) && !TYPES.iter().any(|(e, _)| *e == ext)
 }
 
 /// The type of a stored attached file's name (`<uuid>.<ext>`); `None` for anything else, an image's or a video's too.
@@ -92,11 +94,14 @@ pub fn clean_file_types(types: &[String]) -> Result<Vec<String>, String> {
         if t.is_empty() || out.contains(&t) {
             continue;
         }
-        if TYPES.iter().any(|(e, _)| *e == t) {
+        if t == "jpeg" || TYPES.iter().any(|(e, _)| *e == t) {
             return Err(format!("{t} is an image or video type: those can be attached already"));
         }
+        if NEVER_FILES.contains(&t.as_str()) {
+            return Err(format!("{t} can't be allowed: html, htm and svg files are pages or drawings"));
+        }
         if !file_type_ok(&t) {
-            return Err(format!("\"{t}\" isn't a file type: give extensions like csv or md, of letters and digits only (html isn't allowed)"));
+            return Err(format!("\"{t}\" isn't a file type: give extensions like csv or md, of letters and digits only"));
         }
         out.push(t);
     }
@@ -360,8 +365,11 @@ pub async fn get(State(state): State<AppState>, Path((id, file)): Path<(String, 
     let text = html || attached.is_some() && !download;
     let ty = media_type(&file).or(text.then_some("text/plain; charset=utf-8")).or(download.then_some("application/octet-stream"));
     let Some(ty) = ty else { return not_found().into_response() };
-    let path = dir(&state, &id).join(&file);
-    if !path.is_file() {
+    // Only a regular file in a real uploads folder: never through a link, which could point anywhere.
+    let d = dir(&state, &id);
+    let path = d.join(&file);
+    let real_dir = std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir());
+    if !real_dir || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         return not_found().into_response();
     }
     // ServeFile answers Range requests, which Safari needs to play a video.
@@ -724,6 +732,12 @@ mod tests {
         for t in ["html", "tar.gz", "../x", "a b", "verylongext1"] {
             assert!(clean(&[t]).is_err(), "{t}");
         }
+        // jpeg is refused like jpg, htm and svg like html: none of them is ever an attached file.
+        assert_eq!(clean(&["jpeg"]).unwrap_err(), "jpeg is an image or video type: those can be attached already");
+        for t in ["htm", "svg", "html"] {
+            assert_eq!(clean(&[t]).unwrap_err(), format!("{t} can't be allowed: html, htm and svg files are pages or drawings"));
+            assert!(!file_type_ok(t), "{t}");
+        }
         assert_eq!(Settings::default().upload_types, ["log", "txt", "json"]);
         // The 10 MB cap the ticket sets, and the clients show.
         assert_eq!(MAX_FILE_BYTES, 10_000_000);
@@ -895,6 +909,44 @@ mod tests {
         assert!(m.contains(&pngs[3]) && !m.contains(&video), "{m}");
         // And a lone video counts 6 MB, not its own tiny size: it fits with 3 images (11.25 MB + 6 MB) but not with 4.
         assert!(markers(&st, &a.id, &[pngs[0].clone(), video.clone()]).contains(&video));
+    }
+
+    #[tokio::test]
+    async fn a_type_saved_before_it_was_refused_still_cant_be_attached() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Worker");
+        // A settings file from before: the save never cleaned these out.
+        allow(&st, &["svg", "htm", "jpeg"]);
+        for name in ["a.svg", "a.htm", "a.jpeg"] {
+            assert!(upload_named(&st, &a.id, Some(name), b"<svg onload=alert(1)>".to_vec()).await.is_err(), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_upload_behind_a_link_is_never_served() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Worker");
+        allow(&st, &["log"]);
+        let file = upload_named(&st, &a.id, Some("a.log"), b"mine".to_vec()).await.unwrap();
+        let status = |f: &str| {
+            let (st, id, f) = (st.clone(), a.id.clone(), f.to_string());
+            async move { get(State(st), Path((id, f)), Request::new(Body::empty())).await.status() }
+        };
+        assert_eq!(status(&file).await, StatusCode::OK);
+        // A file that's a link, to a secret outside the uploads folder.
+        let d = dir(&st, &a.id);
+        let secret = d.parent().unwrap().join("secret.log");
+        std::fs::write(&secret, "token").unwrap();
+        let link = format!("{}.log", uuid::Uuid::new_v4());
+        std::os::unix::fs::symlink(&secret, d.join(&link)).unwrap();
+        assert_eq!(status(&link).await, StatusCode::NOT_FOUND);
+        // The uploads folder itself a link: even a regular file behind it isn't served.
+        let real = d.with_file_name("real-uploads");
+        std::fs::rename(&d, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &d).unwrap();
+        assert!(real.join(&file).is_file());
+        assert_eq!(status(&file).await, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

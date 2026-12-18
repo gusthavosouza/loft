@@ -144,7 +144,11 @@ pub async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>
         o.extend(body);
     }
     let mut s: crate::settings::Settings = serde_json::from_value(merged).map_err(|e| bad(e.to_string()))?;
-    s.upload_types = crate::uploads::clean_file_types(&s.upload_types).map_err(bad)?;
+    // Only a changed list is checked, so a type refused since it was saved (svg before #1263) never blocks the rest;
+    // uploads refuse it anyway.
+    if s.upload_types != state.settings.get().upload_types {
+        s.upload_types = crate::uploads::clean_file_types(&s.upload_types).map_err(bad)?;
+    }
     // Where relay keys and push text go is only changed through `PUT /api/push`, with its checks.
     s.push.relay_url = state.settings.get().push.relay_url;
     // Older clients still send the GitHub publishing Settings had: it's each project's own now (#467), so it's dropped.
@@ -1595,6 +1599,26 @@ pub(crate) mod tests {
         assert_eq!(st.settings.get().upload_types, ["log", "txt", "json"]);
         let Json(v) = put(serde_json::json!({ "upload_types": ["log", ".CSV", "csv"] })).await.ok().unwrap();
         assert_eq!(v["settings"]["upload_types"], serde_json::json!(["log", "csv"]));
+        assert_eq!(st.settings.get().upload_types, ["log", "csv"]);
+    }
+
+    #[tokio::test]
+    async fn a_type_refused_since_it_was_saved_never_blocks_another_setting() {
+        use axum::{Json, extract::State};
+        let st = crate::tasks::tests::state();
+        // A settings file from before #1263, when svg could be allowed.
+        let mut s = st.settings.get();
+        s.upload_types = vec!["log".into(), "svg".into()];
+        st.settings.save(s).unwrap();
+        let put = |body: serde_json::Value| super::put_settings(State(st.clone()), Json(body));
+        // Another setting saves, alone or with the unchanged list a client sends back.
+        assert!(put(serde_json::json!({ "notes_warn_mb": 750 })).await.is_ok());
+        assert!(put(serde_json::json!({ "notes_warn_mb": 800, "upload_types": ["log", "svg"] })).await.is_ok());
+        assert_eq!(st.settings.get().notes_warn_mb, 800);
+        // A changed list is checked whole.
+        let err = put(serde_json::json!({ "upload_types": ["log", "svg", "csv"] })).await.unwrap_err();
+        assert_eq!(err.1, "svg can't be allowed: html, htm and svg files are pages or drawings");
+        assert!(put(serde_json::json!({ "upload_types": ["log", "csv"] })).await.is_ok());
         assert_eq!(st.settings.get().upload_types, ["log", "csv"]);
     }
 

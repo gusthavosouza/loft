@@ -228,23 +228,71 @@ test("another page opens at its top, unless a #card link names the card to scrol
   unmount();
 });
 
-test("a refused File types list says why under the field, and the card scrolls clear of the save bar (#1261)", async () => {
+/** Types `text` into General → Chat's File types field. */
+async function typeTypes(div: Element, text: string) {
+  const input = div.querySelector<HTMLInputElement>("#chat input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  return input;
+}
+const clickSave = (div: Element) => act(async () => [...div.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click());
+const saveBar = (div: Element) => div.querySelector(".fixed")?.textContent ?? "";
+
+test("a refused File types list says why under the field, and the card scrolls clear of the save bar (#1261)", async (t) => {
   const why = "png is an image or video type: those can be attached already";
-  api.saveSettings = async () => { throw new Error(why); };
+  const sent: any[] = [];
+  // As the server does: only a body carrying the file types is refused.
+  api.saveSettings = async (s: any) => {
+    sent.push(s);
+    if (s.upload_types) throw new Error(why);
+    return { ...view(s), settings: { ...view().settings, ...s, github_token: "" } };
+  };
   const scrolledTo: string[] = [];
   (dom.window.HTMLElement.prototype as any).scrollIntoView = function (this: HTMLElement, o: { block: string }) { scrolledTo.push(`${this.querySelector("[id]")?.id}:${o.block}`); };
   const { div, unmount } = await render("/settings/general");
-  const input = div.querySelector<HTMLInputElement>("#chat input")!;
-  assert.equal(input.value, "log, txt, json");
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "log, png");
-    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  });
-  await act(async () => [...div.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click());
+  // Unmounted even when an assertion fails: a mounted page keeps the run alive.
+  t.after(unmount);
+  assert.equal(div.querySelector<HTMLInputElement>("#chat input")!.value, "log, txt, json");
+  const input = await typeTypes(div, "log, png");
+  await clickSave(div);
   await flush();
   assert.equal(div.querySelector("#upload-types-error")?.textContent, why);
   assert.equal(input.getAttribute("aria-invalid"), "true");
   assert.deepEqual(scrolledTo, ["chat:center"]);
+  // Said once: the save bar keeps the list unsaved but doesn't repeat why (#1263).
+  assert.ok(!saveBar(div).includes(why), saveBar(div));
+  assert.match(saveBar(div), /Unsaved changes/);
+  assert.equal(input.value, "log, png", "what was typed stays");
+  // The rest went first, without the types; the types then went on their own.
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].upload_types, undefined);
+  assert.deepEqual(sent[1].upload_types, ["log", "png"]);
   delete (dom.window.HTMLElement.prototype as any).scrollIntoView;
-  unmount();
+});
+
+test("another setting's refused save shows in the save bar, never under File types (#1263)", async (t) => {
+  const why = "Claude command must be a full path to a file, or a command on PATH, like claude";
+  const sent: any[] = [];
+  api.saveSettings = async (s: any) => {
+    sent.push(s);
+    throw new Error(why);
+  };
+  const { div, unmount } = await render("/settings/general");
+  // Unmounted even when an assertion fails: a mounted page keeps the run alive.
+  t.after(unmount);
+  const input = await typeTypes(div, "log, csv");
+  const claude = [...div.querySelectorAll<HTMLInputElement>("#general input")].find((i) => i.value === "claude")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(claude, "./claude");
+    claude.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await clickSave(div);
+  await flush();
+  assert.equal(div.querySelector("#upload-types-error")?.textContent, undefined);
+  assert.equal(input.getAttribute("aria-invalid"), "false");
+  assert.match(saveBar(div), new RegExp(why));
+  // The rest failed, so the file types weren't sent on their own.
+  assert.equal(sent.length, 1);
 });
