@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { ArrowUp, Check, Clock, CloudUpload, ExternalLink, Eye, Link2, Pause, Pencil, Play, RotateCcw, Trash2, TriangleAlert, UserRound, UserRoundPlus, X } from "lucide-react";
-import { api, roleLabel, type Agent, type IssueDelivery, type Task } from "../lib/api";
+import { api, roleLabel, type Agent, type IssueDelivery, type Task, type TaskComment } from "../lib/api";
 import { cx } from "../lib/format";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { isSpec } from "../lib/issueOrder";
@@ -383,6 +383,16 @@ export function DeliveryButtons({ d, a, secondary = false, pause = true, classNa
   );
 }
 
+
+/** Who handed `t` to its agent by message (a Lead's hand-over), when that's how its running agent got it. The newest
+ *  status line that gave it to an agent decides, as on the server (`tasks::got_by_message`): once sent from Loft, it's
+ *  an ordinary running issue. Only status lines count, since a note handed over with a send names the agent too; and
+ *  the line must name the issue's agent now. */
+export function handedBy(t: Task, thread: TaskComment[] | null, agentById: Map<string, Agent>): { by: string } | undefined {
+  const hand = thread ? [...thread].reverse().find((c) => c.kind === "status" && c.meta.to_agent) : undefined;
+  if (!hand?.meta.handed_by || t.status !== "in_progress" || hand.meta.to_agent !== t.agent_id) return undefined;
+  return { by: agentById.get(hand.meta.handed_by)?.name ?? hand.meta.author_name ?? "an agent" };
+}
 
 /** On a standalone ticket: Start delivery, which makes its branch (and on GitHub its draft PR) and hands it to the
  *  team's Dev, after asking which group delivers it when agents of more than one group work in its project and nobody

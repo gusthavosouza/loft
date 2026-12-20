@@ -496,7 +496,8 @@ pub fn hand_by_message(state: &AppState, from: &Agent, to: &Agent, ticket: &str)
 }
 
 /// Whether `t`'s agent got it by message: the newest status line that gave it to an agent (a hand-over, or a send
-/// from Loft) is a hand-over to that agent. Once sent from Loft, it's an ordinary running issue.
+/// from Loft) is a hand-over to that agent. Once sent from Loft, it's an ordinary running issue. Only status lines
+/// count: a comment sent to the agent names it too.
 fn got_by_message(state: &AppState, t: &Task) -> bool {
     let comments = state.db.list_task_comments(&t.id, 200, None).unwrap_or_default();
     let last = comments.iter().rev().find(|c| c.kind == "status" && c.meta["to_agent"].is_string());

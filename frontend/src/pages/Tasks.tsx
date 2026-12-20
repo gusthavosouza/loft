@@ -17,7 +17,7 @@ import { createdByMe, filterIssues, SOURCES } from "../lib/issueFilter";
 import { isStandaloneTicket } from "../lib/standaloneTicket";
 import { FOLLOW_UP_LABEL, isFollowUp, rewriteOf } from "../lib/followUps";
 import { FollowUpPanel } from "./FollowUpPanel";
-import { ClosedOnGithubCard, CommentBox, DeliveryCard, HandOffCard, NewTaskDialog, PublishCard, SpecTicketWait, StuckCard, TaskActions } from "./TaskActions";
+import { ClosedOnGithubCard, CommentBox, DeliveryCard, HandOffCard, handedBy, NewTaskDialog, PublishCard, SpecTicketWait, StuckCard, TaskActions } from "./TaskActions";
 import { isSpec } from "../lib/issueOrder";
 import { SpecPanel } from "./SpecViews";
 import { BoardPage, boardSpecs } from "./SpecBoard";
@@ -281,10 +281,7 @@ function TaskDetail({ task: t, tasks, agents, agentById, repos, deliveries, relo
   );
 
   const agent = t.agent_id ? agentById.get(t.agent_id) : undefined;
-  // Its agent got it by message (a Lead's hand-over), not from Loft: who handed it. The newest status line that gave
-  // it to an agent decides, as on the server: once sent from Loft, it's an ordinary running issue.
-  const hand = thread ? [...thread].reverse().find((c) => c.kind === "status" && c.meta.to_agent) : undefined;
-  const handed = hand?.meta.handed_by && t.status === "in_progress" && hand.meta.to_agent === t.agent_id ? { by: agentById.get(hand.meta.handed_by!)?.name ?? hand.meta.author_name ?? "an agent" } : undefined;
+  const handed = handedBy(t, thread, agentById);
   const creator = t.created_by === "user" ? "you" : t.created_by === "github" ? (t.github?.author ? `@${t.github.author} on GitHub` : "GitHub") : agentById.get(t.created_by)?.name ?? "an agent";
   const parent = t.parent_id ? tasks.find((x) => x.id === t.parent_id) : undefined;
   const subtasks = tasks.filter((x) => x.parent_id === t.id);

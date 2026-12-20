@@ -1283,8 +1283,8 @@ mod tests {
         let (st, to) = fake_claude_state();
         let from = crate::tasks::tests::agent(&st, "Lead");
         let other = crate::tasks::tests::agent(&st, "Other Dev");
-        // The Lead and both Devs work in `app`; only the Lead also works in `billing`.
-        for (a, ps) in [(&from, vec!["app", "billing"]), (&to, vec!["app"]), (&other, vec!["app"])] {
+        // The Lead and both Devs work in `app`; only the Lead also works in `billing`, only the recipient in `ops`.
+        for (a, ps) in [(&from, vec!["app", "billing"]), (&to, vec!["app", "ops"]), (&other, vec!["app"])] {
             st.db.save_agent(&Agent { projects: ps.into_iter().map(String::from).collect(), ..st.db.get_agent(&a.id).unwrap().unwrap() }).unwrap();
         }
         let issue_in = |n: i64, project: &str| {
@@ -1353,6 +1353,50 @@ mod tests {
         message(&st, &from, json!({ "agent": to.id, "text": "Build #18", "kind": "needs_action", "ticket": "octo/app#18" })).await;
         crate::tasks::execute(&st, &again, Some(&to.id), "", crate::tasks::By::User).unwrap();
         assert!(crate::tasks::execute(&st, &again, Some(&to.id), "", crate::tasks::By::User).is_err());
+
+        // Nor a closed issue, a spec, an issue of a project the sender doesn't work in, or one under a parent.
+        let (done, spec, ops, child) = (issue(21), issue(22), issue_in(23, "ops"), issue(24));
+        let edit = |id: &str, f: &dyn Fn(&mut crate::db::Task)| {
+            let mut t = st.db.get_task(id).unwrap().unwrap();
+            f(&mut t);
+            st.db.save_task(&t).unwrap();
+        };
+        edit(&done, &|t| t.status = "done".into());
+        edit(&spec, &|t| t.labels = vec!["spec".into()]);
+        edit(&child, &|t| t.parent_id = Some(spec.clone()));
+        for (id, n, status) in [(&done, 21, "done"), (&spec, 22, "ready"), (&ops, 23, "ready"), (&child, 24, "ready")] {
+            until("the run", 60, || !is_running(&st, &to.id)).await;
+            message(&st, &from, json!({ "agent": to.id, "text": format!("Build #{n}"), "kind": "needs_action", "ticket": format!("octo/app#{n}") })).await;
+            let v = get(id).await;
+            assert_eq!((&v["status"], &v["agent_id"]), (&json!(status), &Value::Null), "#{n}");
+        }
+
+        // A Loft issue id names the ticket too.
+        let by_id = issue(25);
+        until("the run", 60, || !is_running(&st, &to.id)).await;
+        message(&st, &from, json!({ "agent": to.id, "text": "Build this", "kind": "needs_action", "ticket": by_id })).await;
+        assert_eq!(get(&by_id).await["agent_id"], json!(to.id));
+        // A comment sent to its agent since (it names the agent too) doesn't end the hand-over: Run with another agent… still works.
+        let t = st.db.get_task(&by_id).unwrap().unwrap();
+        crate::tasks::log(&st, &t, "user", "comment", "Mind the iPad layout", json!({ "to_agent": to.id }));
+        crate::tasks::execute(&st, &by_id, Some(&other.id), "", crate::tasks::By::User).unwrap();
+
+        // A report back on a hand-over hands nothing back, even when the issue has no agent by then.
+        let reported = issue(26);
+        until("the run", 60, || !is_running(&st, &to.id)).await;
+        message(&st, &from, json!({ "agent": to.id, "text": "Build #26", "kind": "needs_action", "ticket": "octo/app#26" })).await;
+        edit(&reported, &|t| (t.agent_id, t.status) = (None, "ready".into()));
+        until("the run", 60, || !is_running(&st, &to.id)).await;
+        message(&st, &to, json!({ "agent": from.id, "text": "#26 done: PR #27 ready", "kind": "needs_action", "ticket": "octo/app#26" })).await;
+        assert_eq!(get(&reported).await["agent_id"], Value::Null);
+
+        // Sent again by the user after it was blocked, it's an ordinary running issue too.
+        let blocked = issue(27);
+        until("the run", 60, || !is_running(&st, &to.id)).await;
+        message(&st, &from, json!({ "agent": to.id, "text": "Build #27", "kind": "needs_action", "ticket": "octo/app#27" })).await;
+        edit(&blocked, &|t| t.status = "blocked".into());
+        crate::tasks::execute(&st, &blocked, Some(&to.id), "", crate::tasks::By::User).unwrap();
+        assert!(crate::tasks::execute(&st, &blocked, Some(&to.id), "", crate::tasks::By::User).is_err());
     }
 
     #[cfg(unix)]

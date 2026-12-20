@@ -30,6 +30,8 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
 
 let vite: ViteDevServer;
 let DeliveryCard: (p: object) => ReactNode;
+let TaskActions: (p: object) => ReactNode;
+let handedBy: (t: object, thread: object[] | null, agentById: Map<string, object>) => { by: string } | undefined;
 let announceIssueDelivery: (t: object) => void;
 let designWaitText: (tickets: string[], started: boolean, standalone?: boolean, noDesigner?: boolean) => string;
 let designWaiting: (tickets: string[], started: boolean) => string;
@@ -38,7 +40,7 @@ let createRoot: typeof import("react-dom/client").createRoot;
 before(async () => {
   ({ createRoot } = await import("react-dom/client"));
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
-  ({ DeliveryCard, announceIssueDelivery } = await vite.ssrLoadModule("/src/pages/TaskActions.tsx"));
+  ({ DeliveryCard, announceIssueDelivery, TaskActions, handedBy } = await vite.ssrLoadModule("/src/pages/TaskActions.tsx"));
   ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
   ({ designWaitText, designWaiting } = await vite.ssrLoadModule("/src/components/DesignWait.tsx"));
 });
@@ -310,4 +312,38 @@ test("a ticket nobody was handed starts at once, with no line", async () => {
   assert.equal(document.querySelector("[role=dialog]"), null);
   assert.equal(posted.length, 1);
   unmount();
+});
+
+// The page reads who handed it from the thread, by the server's rule: the newest status line that gave it to an agent.
+test("an issue counts as handed while the newest status line that gave it to an agent is the hand-over to its agent", () => {
+  const agents = new Map([["lead1", { id: "lead1", name: "Nova Lead" }]]);
+  const t = { agent_id: "dev1", status: "in_progress" };
+  const hand = { kind: "status", meta: { handed_by: "lead1", to_agent: "dev1", author_name: "Old Lead name" } };
+  assert.deepEqual(handedBy(t, [hand], agents), { by: "Nova Lead" });
+  assert.deepEqual(handedBy(t, [hand], new Map()), { by: "Old Lead name" }, "a deleted sender: its name then");
+  assert.equal(handedBy(t, null, agents), undefined, "thread not loaded yet");
+  // A note handed over with a later comment names the agent too: it isn't a status line, so it changes nothing.
+  assert.deepEqual(handedBy(t, [hand, { kind: "comment", meta: { to_agent: "dev1" } }], agents), { by: "Nova Lead" });
+  // Sent from Loft afterwards, even to the same agent: an ordinary running issue.
+  assert.equal(handedBy(t, [hand, { kind: "status", meta: { to_agent: "dev1" } }], agents), undefined);
+  // The hand-over named someone else, or it's no longer in progress.
+  assert.equal(handedBy({ ...t, agent_id: "dev2" }, [hand], agents), undefined);
+  assert.equal(handedBy({ ...t, status: "blocked" }, [hand], agents), undefined);
+  assert.equal(handedBy(t, [{ kind: "status", meta: { status: "ready" } }], agents), undefined);
+});
+
+test("a handed issue in progress still offers Run with another agent…; another running issue offers no run", async () => {
+  const dev = { id: "dev1", name: "Pixel Dev", avatar: { svg: "" }, projects: ["app"] };
+  const running = { ...task, description: "", state: "open", status: "in_progress", agent_id: "dev1", depends_on: [] };
+  const buttons = async (handed: boolean) => {
+    const div = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(div);
+    act(() => root.render(h(MemoryRouter as any, {}, h(TaskActions as any, { task: running, agents: [dev], handed }))));
+    await settle();
+    const labels = [...div.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    act(() => root.unmount());
+    return labels;
+  };
+  assert.equal((await buttons(true)).includes("Run with another agent…"), true);
+  assert.equal((await buttons(false)).some((l) => /^Run with/.test(l ?? "")), false);
 });
