@@ -27,7 +27,7 @@ import { ClaudeLoginSection } from "./ClaudeLogin";
 import { HerdrSetup } from "./HerdrSetup";
 import { LeadDeliveryOption } from "./LeadDeliveryOption";
 import { OlderBuildNotice, UpdateFrom } from "./UpdateFrom";
-import { BUILD_OUTPUT_DAYS, IDLE_CLONE_DAYS, LOFT_WARN_GB, NOTES_WARN_MB, TRANSCRIPT_DAYS, buildOutputDaysError, cx, idleCloneDaysError, loftWarnGbError, notesWarnMbError, transcriptDaysError } from "../lib/format";
+import { BUILD_OUTPUT_DAYS, DISK_WRITES_WARN_GB, IDLE_CLONE_DAYS, LOFT_WARN_GB, NOTES_WARN_MB, TRANSCRIPT_DAYS, buildOutputDaysError, cx, diskWritesWarnGbError, idleCloneDaysError, loftWarnGbError, notesWarnMbError, transcriptDaysError } from "../lib/format";
 import { DiskSettings } from "./DiskSettings";
 import { fmtClock, fmtDateTime, relTime } from "../lib/time";
 import { comboFromEvent, fixedShortcuts, formatCombo, isReserved, loadCombos, normalizeCombo, REBINDABLE, recording, saveCombo, SHORTCUTS_CHANGED, type Rebindable } from "../lib/shortcuts";
@@ -663,6 +663,8 @@ export default function SettingsPage() {
               onNotesMb={(v) => set("notes_warn_mb", v)}
               loftGb={draft.loft_warn_gb ?? LOFT_WARN_GB.default}
               onLoftGb={(v) => set("loft_warn_gb", v)}
+              writesGb={draft.disk_writes_warn_gb ?? DISK_WRITES_WARN_GB.default}
+              onWritesGb={(v) => set("disk_writes_warn_gb", v)}
             />
             {offers.voice && <VoiceOnThisMac />}
             {offers.mac_access && <MacAccess />}
@@ -694,7 +696,7 @@ export default function SettingsPage() {
     setErr(null);
     setFolderErr(null);
     setTypesErr(null);
-    const daysErr = buildOutputDaysError(draft.build_output_days ?? BUILD_OUTPUT_DAYS.default) ?? idleCloneDaysError(draft.idle_clone_days ?? IDLE_CLONE_DAYS.default) ?? transcriptDaysError(draft.transcript_days ?? TRANSCRIPT_DAYS.default) ?? notesWarnMbError(draft.notes_warn_mb ?? NOTES_WARN_MB.default) ?? loftWarnGbError(draft.loft_warn_gb ?? LOFT_WARN_GB.default);
+    const daysErr = buildOutputDaysError(draft.build_output_days ?? BUILD_OUTPUT_DAYS.default) ?? idleCloneDaysError(draft.idle_clone_days ?? IDLE_CLONE_DAYS.default) ?? transcriptDaysError(draft.transcript_days ?? TRANSCRIPT_DAYS.default) ?? notesWarnMbError(draft.notes_warn_mb ?? NOTES_WARN_MB.default) ?? loftWarnGbError(draft.loft_warn_gb ?? LOFT_WARN_GB.default) ?? diskWritesWarnGbError(draft.disk_writes_warn_gb ?? DISK_WRITES_WARN_GB.default);
     if (daysErr) return setErr(daysErr);
     save.run(async () => {
       // The file types and the backups folder go on their own, after the rest: a list or a folder the server refuses

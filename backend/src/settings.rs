@@ -69,6 +69,9 @@ pub struct Settings {
     /// Gigabytes Loft's total on disk passes for a warning in Needs you ([`crate::sweep::measure_total`]); within
     /// [`LOFT_WARN_GB`]. Nothing is removed for it.
     pub loft_warn_gb: u32,
+    /// Gigabytes Loft and its agents write in 24 h past which Needs you warns ([`crate::disk_writes`]); 0 turns the
+    /// warning off. Within [`DISK_WRITES_WARN_GB`].
+    pub disk_writes_warn_gb: u32,
     /// Hosted, in an org: the highest risk of a colleague's hand-off that runs without asking ("none", "low",
     /// "medium" or "high"; org.rs). Riskier ones wait in Needs you.
     pub handoff_auto_approve: String,
@@ -127,6 +130,7 @@ impl Default for Settings {
             transcript_days: 14,
             notes_warn_mb: 500,
             loft_warn_gb: 30,
+            disk_writes_warn_gb: 50,
             handoff_auto_approve: "low".into(),
             voice: false,
             upload_types: crate::uploads::DEFAULT_FILE_TYPES.map(String::from).to_vec(),
@@ -182,6 +186,15 @@ pub const LOFT_WARN_GB: std::ops::RangeInclusive<u32> = 1..=100_000;
 pub fn loft_warn_gb_refused(v: &serde_json::Value) -> Option<String> {
     let ok = v.as_u64().and_then(|n| u32::try_from(n).ok()).is_some_and(|n| LOFT_WARN_GB.contains(&n));
     (!ok).then(|| format!("Loft's total warning must be a whole number of GB from {} to {}", LOFT_WARN_GB.start(), LOFT_WARN_GB.end()))
+}
+
+/// The gigabytes Settings → Disk accepts for `disk_writes_warn_gb`: 0 (off) up to 100 TB.
+pub const DISK_WRITES_WARN_GB: std::ops::RangeInclusive<u32> = 0..=100_000;
+
+/// Why a value for `disk_writes_warn_gb` is refused: anything but a whole number in [`DISK_WRITES_WARN_GB`].
+pub fn disk_writes_warn_gb_refused(v: &serde_json::Value) -> Option<String> {
+    let ok = v.as_u64().and_then(|n| u32::try_from(n).ok()).is_some_and(|n| DISK_WRITES_WARN_GB.contains(&n));
+    (!ok).then(|| format!("The disk writes warning must be a whole number of GB from {} (off) to {}", DISK_WRITES_WARN_GB.start(), DISK_WRITES_WARN_GB.end()))
 }
 
 fn days_refused(what: &str, v: &serde_json::Value) -> Option<String> {

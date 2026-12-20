@@ -849,6 +849,8 @@ export type Settings = {
   notes_warn_mb: number;
   /** GB Loft's total on disk passes for a warning in Needs you; nothing is deleted for it: 30 by default. */
   loft_warn_gb: number;
+  /** GB Loft and its agents write in 24 h past which Needs you warns; 0 turns the warning off: 50 by default. Missing from older servers. */
+  disk_writes_warn_gb?: number;
   /** Hosted, in an org: the highest risk of a teammate's hand-off that runs without asking. */
   handoff_auto_approve?: "none" | "low" | "medium" | "high";
   /** Windows and Linux: build with voice (CMake and LLVM needed). Off until the user turns it on. */
@@ -865,6 +867,15 @@ export type BackupStatus = {
   /** iCloud Drive → Loft backups, the one-click choice; null when iCloud Drive is off on the Mac. */
   icloud: string | null;
 };
+
+/** What Loft's own process and its agents' processes wrote to disk, from macOS's counters (#1271): today, and the last
+ * 24 hours with the top agents and the whole disk Loft's data is on. `since`: when the history starts, as it is kept in
+ * memory only. The server says null on Linux and Windows, where it isn't read. */
+export type DiskWrites = {
+  since: string | null;
+  today: { loft: number; agents: number };
+  day: { loft: number; agents: number; top: { id: string; name: string | null; bytes: number }[]; disk: number | null };
+} | null;
 
 /** Every agent's workspace size, whether it is busy, how many processes it left running, and the disk's free space. */
 export type WorkspaceSizes = {
@@ -1199,6 +1210,7 @@ export const api = {
   update: () => req<UpdateStatus>("GET", "/update"),
   usage: () => req<Usage>("GET", "/usage"),
   system: () => req<SystemReading>("GET", "/system"),
+  diskWrites: () => req<DiskWrites>("GET", "/disk-writes"),
   /** Lists a fixed set of macOS-guarded folders; can show macOS's prompts on the Mac. */
   claudeLogin: () => req<ClaudeLogin>("GET", "/claude/login"),
   claudeLoginTerminal: () => req<{ ok: boolean }>("POST", "/claude/login/terminal"),

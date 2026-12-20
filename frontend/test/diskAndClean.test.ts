@@ -21,6 +21,8 @@ before(async () => {
   ({ createRoot } = await import("react-dom/client"));
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
   ({ api } = await vite.ssrLoadModule("/src/lib/api.ts"));
+  // As on Linux: no disk writes (diskWrites.test.ts has them).
+  api.diskWrites = async () => null;
   ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
 });
 after(() => vite.close());

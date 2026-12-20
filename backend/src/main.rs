@@ -19,6 +19,7 @@ mod file_search;
 mod folders;
 mod follow_ups;
 mod devices;
+mod disk_writes;
 mod git_check;
 mod git_gc;
 mod github;
@@ -127,6 +128,7 @@ fn api_routes() -> Router<AppState> {
         .route("/claude/login", get(login::get))
         .route("/claude/login/terminal", post(login::open_terminal))
         .route("/system", get(system::get))
+        .route("/disk-writes", get(disk_writes::get))
         .route("/system/mac-access", post(mac_access::check))
         .route("/system/https", get(tailnet::https))
         .route("/settings", get(api::get_settings).put(api::put_settings))
@@ -408,6 +410,10 @@ async fn serve() -> anyhow::Result<()> {
         tokio::spawn(updater::updater(state.clone(), root.clone()));
     }
     tokio::spawn(system::sampler(state.clone()));
+    // Disk writes are read from macOS's counters only: elsewhere nothing reads them, and the apps hide them.
+    if api::ON_MAC {
+        tokio::spawn(disk_writes::sampler(state.clone()));
+    }
     tokio::spawn(grill::sweeper(state.clone()));
     tokio::spawn(needs_you::watcher(state.clone()));
     tokio::spawn(agents::quiet_watcher(state.clone()));

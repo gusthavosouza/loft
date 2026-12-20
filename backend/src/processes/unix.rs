@@ -37,7 +37,7 @@ pub(super) fn sessions(storage: &Path, agent_id: &str) -> HashSet<i32> {
 }
 
 /// Every recorded session, and the agent it belongs to.
-fn session_owners(storage: &Path) -> HashMap<i32, String> {
+pub fn session_owners(storage: &Path) -> HashMap<i32, String> {
     let mut owners = HashMap::new();
     let Ok(dir) = std::fs::read_dir(storage.join(crate::agents::AGENT_FILES)) else { return owners };
     for e in dir.flatten() {

@@ -1719,6 +1719,12 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
         });
     }
 
+    // Loft and its agents writing too much to disk (disk_writes.rs): one item per spike, naming the top writer, leading
+    // to the breakdown in Settings → Disk. A dismissed one shows again at the next spike.
+    if let Some(item) = disk_writes_item(state) {
+        items.push(item);
+    }
+
     // The agents' workspaces stayed in the checkout on start (storage.rs): until a start moves them. Not dismissible:
     // the guard asks about commands in a workspace with no clone until they move.
     let not_moved = state.rt.lock().unwrap().workspaces_not_moved.clone();
@@ -1808,6 +1814,53 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
     // Most urgent first; within the same urgency, the newest first.
     items.sort_by(|a, b| b.urgency.cmp(&a.urgency).then_with(|| b.created_at.cmp(&a.created_at)));
     Ok(items)
+}
+
+/// The disk writes item while they spike: who wrote most, and how much.
+fn disk_writes_item(state: &AppState) -> Option<Item> {
+    use crate::disk_writes::{ITEM, Spike};
+    let names = crate::disk_writes::names(state);
+    let (spike, day, (hour, _)) = {
+        let rt = state.rt.lock().unwrap();
+        let m = &rt.disk_writes;
+        (m.spike?, m.day(), m.loft_hour(m.last_read()?))
+    };
+    let total = day.loft + day.agents_total();
+    let (title, reason) = match spike {
+        Spike::Total => {
+            let line = crate::disk_writes::line(&state.settings.get()).unwrap_or(0);
+            let top = match day.agents.first() {
+                Some((id, b)) if *b > day.loft => format!("{} ({})", names.get(id).map_or("A deleted agent", String::as_str), size_text(*b)),
+                _ => format!("Loft itself ({})", size_text(day.loft)),
+            };
+            (format!("Loft and its agents wrote {} in 24 h", size_text(total)), format!("Over the {} warning in Settings → Disk. Most: {top}.", size_text(line)))
+        }
+        Spike::LoftRate => (format!("Loft wrote {} in the last hour", size_text(hour)), "Over ten times its usual rate. Most: Loft itself.".to_string()),
+    };
+    let path = "/settings/mac#disk-writes";
+    let url = crate::tailnet::web_url(state.cfg.port).map_or_else(|| path.to_string(), |web| format!("{web}{path}"));
+    let actions = vec![json!({ "kind": "open", "label": "Open breakdown", "target": { "url": url } }), dismiss(ITEM)];
+    Some(Item {
+        kind: ITEM,
+        urgency: 1,
+        agent: None,
+        task_id: None,
+        push: (title.clone(), reason.clone()),
+        title: text(&title, MAX_TITLE),
+        reason: text(&reason, MAX_REASON),
+        text: text("Disk writes are what wear an SSD out. Settings → Disk shows who wrote what in the last 24 h. Nothing is stopped for this warning; it goes once the writes fall back.", MAX_TEXT),
+        created_at: Utc::now().to_rfc3339(),
+        links: vec![],
+        actions,
+        project: None,
+        pr: None,
+        loftflow: None,
+        command: None,
+        tool: None,
+        severity: None,
+        diff: None,
+        id: ITEM.to_string(),
+    })
 }
 
 /// The separate PR fields on a PR item. Only ready PRs are listed, so `draft` is always false and
@@ -2861,6 +2914,68 @@ mod tests {
         std::fs::write(bw.join("scratch/13/run.log"), vec![b'x'; 600_000]).unwrap();
         crate::sweep::measure_notes_of(&st, &big.id);
         assert_eq!(warned(&st).iter().map(|i| i.id.clone()).collect::<Vec<_>>(), vec![format!("notes_big:{}", big.id)], "a new time over the warning");
+    }
+
+    /// #1271: Loft and its agents writing past Settings → Disk's line in 24 h (fake counter readings, no real writes)
+    /// show one item naming the top writer, leading to the breakdown. Dismissed, it stays hidden for that spike; once
+    /// the writes fall back it goes, and the next spike shows again. Loft's own rate spiking names Loft itself.
+    #[test]
+    fn disk_writes_past_the_line_show_once_per_spike_and_name_the_top_writer() {
+        use crate::disk_writes::{Owner, Proc, Reading, record};
+        use chrono::TimeZone;
+        const GB: u64 = 1_000_000_000;
+        let st = state();
+        let dev = agent(&st, "Kiln Dev");
+        let at = |h: i64| chrono::Local.with_ymd_and_hms(2026, 12, 20, 1, 0, 0).unwrap() + chrono::Duration::hours(h);
+        let read = |loft: u64, dev_bytes: u64| Reading {
+            procs: vec![Proc { pid: 1, start: 1, written: loft, owner: Owner::Loft }, Proc { pid: 2, start: 1, written: dev_bytes, owner: Owner::Agent(dev.id.clone()) }],
+            disk: Some(0),
+        };
+        let warned = |st: &AppState| collect(st).unwrap().into_iter().filter(|i| i.kind == "disk_writes").collect::<Vec<_>>();
+        record(&st, at(0), read(0, 0));
+        record(&st, at(1), read(GB, 40 * GB));
+        assert!(warned(&st).is_empty(), "41 GB is under the 50 GB default");
+
+        record(&st, at(2), read(2 * GB, 60 * GB));
+        let w = warned(&st);
+        assert_eq!(w.len(), 1);
+        assert_eq!((w[0].id.as_str(), w[0].title.as_str(), w[0].urgency), ("disk_writes", "Loft and its agents wrote 62 GB in 24 h", 1));
+        assert_eq!(w[0].reason, "Over the 50 GB warning in Settings → Disk. Most: Kiln Dev (60 GB).");
+        assert_eq!((w[0].actions[0]["label"].as_str(), w[0].actions[1]["kind"].as_str()), (Some("Open breakdown"), Some("dismiss")));
+        assert!(w[0].actions[0]["target"]["url"].as_str().unwrap().ends_with("/settings/mac#disk-writes"));
+
+        // Dismissed, it stays hidden while the spike lasts.
+        st.db.dismiss_needs_you("disk_writes").unwrap();
+        record(&st, at(3), read(2 * GB, 61 * GB));
+        assert!(warned(&st).is_empty());
+        // A day later the writes fell back: no item, and the dismissal is forgotten.
+        record(&st, at(27), read(2 * GB, 61 * GB));
+        assert!(warned(&st).is_empty());
+        assert!(st.rt.lock().unwrap().disk_writes.spike.is_none());
+        // The next spike shows again.
+        record(&st, at(28), read(2 * GB, 120 * GB));
+        assert_eq!(warned(&st).len(), 1);
+
+        // Turned off in Settings → Disk: nothing shows, however much is written.
+        let mut s = st.settings.get();
+        s.disk_writes_warn_gb = 0;
+        st.settings.save(s).unwrap();
+        record(&st, at(29), read(2 * GB, 200 * GB));
+        assert!(warned(&st).is_empty());
+
+        // Loft's own process at ten times its usual rate names Loft itself.
+        let mut s = st.settings.get();
+        s.disk_writes_warn_gb = 50;
+        st.settings.save(s).unwrap();
+        st.rt.lock().unwrap().disk_writes = Default::default();
+        record(&st, at(30), read(0, 0));
+        for h in 1..=4 {
+            record(&st, at(30 + h), read(h as u64 * GB / 10, 0));
+        }
+        record(&st, at(35), read(5 * GB, 0));
+        let w = warned(&st);
+        assert_eq!(w.len(), 1);
+        assert_eq!((w[0].title.as_str(), w[0].reason.as_str()), ("Loft wrote 4.6 GB in the last hour", "Over ten times its usual rate. Most: Loft itself."));
     }
 
     /// #726: Loft's total past Settings → Disk's warning (30 GB by default) shows one item, with the total and the

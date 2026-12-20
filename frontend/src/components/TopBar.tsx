@@ -15,6 +15,7 @@ import { useAgents } from "../hooks/lists";
 import { useNavSetting } from "../hooks/useNavSetting";
 import { useOffered } from "../hooks/useOffered";
 import { useCloseNeedsYou } from "../pages/NeedsYou";
+import { DiskWritesRow } from "./DiskWritesRow";
 import { ElasticPill } from "./ElasticPill";
 import { HelpMenu } from "./HelpMenu";
 import { Tip } from "./HoverTip";
@@ -193,6 +194,7 @@ export function StatusPill({ live, update, readings, inBar }: { live: boolean; u
           {update && <UpdateRow s={update} live={live} />}
           {/* In the bar they show from 1280 px: below it, here. */}
           <ReadingRows readings={readings} className={inBar ? "xl:hidden" : undefined} />
+          <DiskWritesRow onOpen={() => setOpen(false)} />
           <div className="flex items-baseline justify-between gap-3 px-3 pb-1.5 pt-2 text-[12px] text-fg-3">
             {/* A failed or blocked update says why here, in place of the usual line (which isn't true then). */}
             {update && view && (update.phase === "error" || update.phase === "blocked") ? (
