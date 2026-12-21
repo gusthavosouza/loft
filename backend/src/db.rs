@@ -1388,9 +1388,9 @@ impl Serialize for Task {
     }
 }
 
-/// How many days of run ends the run ledger keeps: enough for the previous Usage week and the Stats tab's
-/// 12 calendar weeks.
-pub const RUN_LEDGER_DAYS: i64 = 85;
+/// How many days of run ends the run ledger keeps: enough for the previous Usage week, the Stats tab's
+/// 12 calendar weeks and a whole year for the Recap (#1292).
+pub const RUN_LEDGER_DAYS: i64 = 400;
 
 /// A tracked PR's repo, number, when Loft started tracking it and when it merged (`Db::pr_times`).
 pub type PrTimes = (String, i64, String, Option<String>);
@@ -4553,6 +4553,23 @@ mod tests {
         let db = Db::open(&path).unwrap();
         assert_eq!(rows(&db), 4);
         assert_eq!(db.spend_between(&ago(14), None).unwrap(), (4, 3.5));
+    }
+
+    #[test]
+    fn the_run_ledger_keeps_400_days_and_prunes_older_runs() {
+        let path = crate::testdir::for_this_test("ledger-400").join("ledger.db");
+        let ago = |d: i64| (Utc::now() - chrono::Duration::days(d)).to_rfc3339();
+        {
+            let db = Db::open(&path).unwrap();
+            for d in [100, 420] {
+                db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, 'a')", [ago(d)]).unwrap();
+            }
+        }
+        // Run ends are pruned when Loft opens its data.
+        let db = Db::open(&path).unwrap();
+        let left: Vec<String> = db.conn().prepare("SELECT ended_at FROM run_ledger").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(left.len(), 1, "only the 420-day-old run is pruned: {left:?}");
+        assert!(left[0] < ago(99) && left[0] > ago(101), "the 100-day-old run stays: {left:?}");
     }
 
     #[test]
