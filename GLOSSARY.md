@@ -24,6 +24,10 @@ _Avoid_: Workspace (that is the agent's private folder), group
 The page at Loft's root, the first one the user sees. Its Overview shows, in order, what needs the user, the work moving now (by Delivery) and the projects; its Stats tab (`/stats`) shows this week's numbers and the charts.
 _Avoid_: Dashboard, Repos page
 
+**Recap**:
+A short, shareable story of what the user and their agents did over a period (the last 2 weeks, this month or this year): Loft's own numbers plus GitHub-wide ones, for the projects the user ticks. It plays as cards in the web app and saves as a video file; it never shows spend, and private projects are left out unless ticked.
+_Avoid_: Wrapped, year in review, report
+
 **Live view**:
 A web page that shows every team on one board, a frame per team: the team's Lead as its sticker (none when it has no Lead) and a card for each of its agents, with what the agent is doing and its state (Working, Needs you, Waiting or Idle). A line joins the Lead to each working agent and turns to the attention colour when that agent needs the user. The board moves and zooms like a canvas, opens fitted to every team, and agents with no team sit in a last "No team" frame. Opens from the Live view link on the Agents page. Web only; hosted lofts have it too.
 _Avoid_: Dashboard, live map, monitor
