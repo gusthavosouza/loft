@@ -1532,6 +1532,11 @@ CREATE TABLE IF NOT EXISTS all_time_spend (
     runs INTEGER NOT NULL,
     cost_usd REAL NOT NULL
 );
+-- Since when the run ledger holds every run: the latest prune cutoff applied to it (one row).
+CREATE TABLE IF NOT EXISTS run_ledger_kept (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    since TEXT NOT NULL
+);
 -- Each agent's port range, by slot (ports.rs); deleting the agent frees it.
 CREATE TABLE IF NOT EXISTS port_ranges (
     slot INTEGER PRIMARY KEY,
@@ -2037,10 +2042,14 @@ impl Db {
         // Needs you seen marks are forgotten when their item leaves the list, but only while Loft watches: the marks
         // of items that went while it was off go here, at start-up, after 30 days.
         conn.execute("DELETE FROM needs_you_seen WHERE seen_at < ?1", [(Utc::now() - chrono::Duration::days(30)).to_rfc3339()])?;
-        conn.execute(
-            "DELETE FROM run_ledger WHERE ended_at < ?1",
-            [(Utc::now() - chrono::Duration::days(RUN_LEDGER_DAYS)).to_rfc3339()],
-        )?;
+        // The ledger holds every run since the latest cutoff applied. A ledger from before that mark was cut at
+        // 85 days each time Loft opened, so it holds every run since about 85 days ago (#1292).
+        if has_ledger {
+            conn.execute("INSERT OR IGNORE INTO run_ledger_kept (id, since) VALUES (1, ?1)", [(Utc::now() - chrono::Duration::days(85)).to_rfc3339()])?;
+        }
+        let cutoff = (Utc::now() - chrono::Duration::days(RUN_LEDGER_DAYS)).to_rfc3339();
+        conn.execute("DELETE FROM run_ledger WHERE ended_at < ?1", [&cutoff])?;
+        conn.execute("INSERT INTO run_ledger_kept (id, since) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET since = max(since, excluded.since)", [&cutoff])?;
         conn.execute("CREATE INDEX IF NOT EXISTS grill_sessions_open ON grill_sessions(agent_id, created_at) WHERE status <> 'ended'", [])?;
         // Agents saved before groups existed get their project as group and only project, once, so every
         // team stays as it was until the user changes it. Before the roles below: they save each agent back.
@@ -3935,6 +3944,12 @@ impl Db {
         )?)
     }
 
+    /// Since when the run ledger holds every run (RFC 3339): runs before it may have been cut.
+    pub fn run_ledger_since(&self) -> Result<Option<String>> {
+        let c = self.0.lock().unwrap();
+        Ok(c.query_row("SELECT since FROM run_ledger_kept WHERE id = 1", [], |r| r.get(0)).optional()?)
+    }
+
     /// Every run in the run ledger that ended from `since` until before `until` (RFC 3339): (ended at, agent, cost).
     /// The agent is None for a quiet run counted before the ledger kept agents.
     pub fn ledger_runs(&self, since: &str, until: &str) -> Result<Vec<(String, Option<String>, f64)>> {
@@ -4570,6 +4585,24 @@ mod tests {
         let left: Vec<String> = db.conn().prepare("SELECT ended_at FROM run_ledger").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         assert_eq!(left.len(), 1, "only the 420-day-old run is pruned: {left:?}");
         assert!(left[0] < ago(99) && left[0] > ago(101), "the 100-day-old run stays: {left:?}");
+    }
+
+    /// A new ledger holds every run since 400 days ago; one cut at 85 days before the mark existed holds them only
+    /// since about 85 days ago, and keeps saying so though the cutoff is now 400 days.
+    #[test]
+    fn the_run_ledger_knows_since_when_it_holds_every_run() {
+        let path = crate::testdir::for_this_test("ledger-kept").join("ledger.db");
+        let near = |since: Option<String>, days: i64| {
+            let t = chrono::DateTime::parse_from_rfc3339(&since.unwrap()).unwrap();
+            (t.with_timezone(&Utc) - (Utc::now() - chrono::Duration::days(days))).num_seconds().abs() < 60
+        };
+        let db = Db::open(&path).unwrap();
+        assert!(near(db.run_ledger_since().unwrap(), RUN_LEDGER_DAYS), "a new ledger");
+        // A ledger from before the mark.
+        db.conn().execute("DELETE FROM run_ledger_kept", []).unwrap();
+        drop(db);
+        assert!(near(Db::open(&path).unwrap().run_ledger_since().unwrap(), 85), "a ledger cut at 85 days");
+        assert!(near(Db::open(&path).unwrap().run_ledger_since().unwrap(), 85), "it doesn't move back");
     }
 
     #[test]

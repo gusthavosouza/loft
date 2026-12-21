@@ -33,7 +33,7 @@ pub struct Recap {
     pub from: String,
     pub to: String,
     pub runs: i64,
-    /// Where runs start counting: `from`, or later when the run ledger (`RUN_LEDGER_DAYS`) doesn't reach back to it.
+    /// Where runs start counting: `from`, or later when the run ledger doesn't reach back to it (`Db::run_ledger_since`).
     pub runs_from: String,
     pub busiest_day: Option<Day>,
     /// PRs Loft first tracked in the period (one agent's PR, then the others that track it later).
@@ -73,7 +73,8 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>) -> Result<Opt
     let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
 
     // Runs, by local day and by agent.
-    let runs_from = from.max(now - chrono::Duration::days(crate::db::RUN_LEDGER_DAYS));
+    let kept = state.db.run_ledger_since()?.and_then(|t| DateTime::parse_from_rfc3339(&t).ok()).map(|t| t.with_timezone(&Local));
+    let runs_from = from.max(kept.unwrap_or(now - chrono::Duration::days(crate::db::RUN_LEDGER_DAYS)));
     let ledger = state.db.ledger_runs(&runs_from.with_timezone(&Utc).to_rfc3339(), &to_s)?;
     let (mut days, mut by_agent) = (BTreeMap::<NaiveDate, i64>::new(), HashMap::<String, i64>::new());
     for (ended, agent, _) in &ledger {
@@ -239,14 +240,28 @@ mod tests {
         assert_eq!((y.runs, y.issues_done, y.memories), if this_year { (6, 2, 2) } else { (5, 1, 1) });
         let earlier = [40, 30].iter().filter(|n| day(**n, 0).year() == now.year()).count() as i64;
         assert_eq!((y.prs_opened, y.prs_merged), (3 + earlier, 3));
-        // Runs reach back only as far as the run ledger keeps them.
-        let kept = now - chrono::Duration::days(crate::db::RUN_LEDGER_DAYS);
-        assert_eq!(y.runs_from, start("year", now).unwrap().max(kept).to_rfc3339());
+        // A new ledger reaches back before January 1st.
+        assert_eq!(y.runs_from, y.from);
 
         let m = recap(&st, "month", now).unwrap().unwrap();
         let in_month = |n: i64| day(n, 0).month() == now.month();
         assert_eq!(m.runs, [(1, 3), (2, 2), (20, 1)].iter().filter(|(n, _)| in_month(*n)).map(|(_, r)| r).sum::<i64>());
         assert_eq!(recap(&st, "decade", now).unwrap(), None);
+    }
+
+    /// An install whose ledger was cut at 85 days counts the year's runs only since that cut, and says so.
+    #[test]
+    fn the_year_counts_runs_since_the_ledger_was_cut() {
+        let st = crate::tasks::tests::state();
+        let now = local(2026, 12, 21, 15);
+        let cut = now - chrono::Duration::days(85);
+        st.db.conn().execute("UPDATE run_ledger_kept SET since = ?1", [utc(cut)]).unwrap();
+        for n in [10, 90] {
+            st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, 'a')", [utc(now - chrono::Duration::days(n))]).unwrap();
+        }
+        let y = recap(&st, "year", now).unwrap().unwrap();
+        assert_eq!((y.runs, y.runs_from), (1, cut.to_rfc3339()), "runs from Sep 27, not Jan 1");
+        assert_eq!(recap(&st, "2w", now).unwrap().unwrap().runs_from, start("2w", now).unwrap().to_rfc3339());
     }
 
     #[test]
