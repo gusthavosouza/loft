@@ -13,6 +13,7 @@ import SimulatorPage from "./pages/Simulator";
 import TasksPage from "./pages/Tasks";
 import SavedPage from "./pages/Saved";
 import NeedsYouPage from "./pages/NeedsYou";
+import WrappedPage from "./pages/Wrapped";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { Shortcuts } from "./components/Shortcuts";
 import { Toaster } from "./components/FloatingBar";
@@ -86,6 +87,7 @@ export default function App() {
           <Route path="/saved/:id" element={<SavedPage />} />
           <Route path="/simulator" element={<SimulatorRoute />} />
           <Route path="/live" element={<LiveViewPage />} />
+          <Route path="/wrapped" element={<WrappedPage />} />
           <Route path="/settings" element={<OldSettings />} />
           <Route path="/settings/:page" element={<SettingsPage />} />
           <Route path="/settings/clean" element={<CleanPage />} />

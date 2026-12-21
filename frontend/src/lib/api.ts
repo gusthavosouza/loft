@@ -1323,6 +1323,8 @@ export const api = {
   agentsSummary: () => req<AgentsSummary>("GET", "/agents/summary?totals=true"),
   /** The Home's Stats tab: this calendar week and the 11 before it. */
   weekStats: () => req<import("./weekStats").WeekStats>("GET", "/stats/weeks"),
+  /** Loft Wrapped (#1287): counts and names for the last 2 weeks, this month or this year. */
+  wrapped: (period: import("./wrapped").Period) => req<import("./wrapped").Wrapped>("GET", `/wrapped?period=${period}`),
   createAgent: (a: Partial<Agent>) => req<Agent & { notice?: string }>("POST", "/agents", a),
   reorderAgents: (ids: string[]) => req<{ ok: boolean }>("PUT", "/agents/order", { ids }),
   harnesses: () => req<Harness[]>("GET", "/harnesses"),

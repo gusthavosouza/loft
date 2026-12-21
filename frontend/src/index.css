@@ -397,3 +397,21 @@ body::after {
 .prose-chat table { @apply my-2 w-full text-[13px]; }
 .prose-chat th, .prose-chat td { @apply border-b border-line px-2 py-1 text-left; }
 .prose-chat blockquote { @apply border-l-2 border-line-strong pl-3 text-fg-2; }
+
+/* Loft Wrapped (#1287): a card slides and scales in; the current progress bar fills over the card's time. Under reduced
+   motion (`motion-calm`) both render in their final state. */
+@keyframes wrapped-in {
+  from { opacity: 0; transform: translateX(24px) scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+.wrapped-in {
+  animation: wrapped-in 450ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes wrapped-bar {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.wrapped-bar {
+  transform-origin: left;
+  animation: wrapped-bar linear both;
+}

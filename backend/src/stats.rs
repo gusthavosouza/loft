@@ -35,7 +35,7 @@ pub fn last_week_same_moment<Tz: TimeZone>(now: &DateTime<Tz>) -> DateTime<Tz> {
 }
 
 /// The start of day `d` in `tz`; 01:00 where a DST change skips midnight.
-fn midnight<Tz: TimeZone>(tz: &Tz, d: NaiveDate) -> DateTime<Tz> {
+pub fn midnight<Tz: TimeZone>(tz: &Tz, d: NaiveDate) -> DateTime<Tz> {
     tz.from_local_datetime(&d.and_time(NaiveTime::MIN))
         .earliest()
         .or_else(|| tz.from_local_datetime(&d.and_hms_opt(1, 0, 0).unwrap()).earliest())
