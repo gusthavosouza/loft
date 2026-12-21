@@ -1,0 +1,208 @@
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Play, RotateCcw, X } from "lucide-react";
+import { api } from "../lib/api";
+import { cx } from "../lib/format";
+import { errorText } from "../lib/useAction";
+import { cards, num, PERIODS, type Card, type Period, type Recap } from "../lib/recap";
+import { useCountUp } from "../hooks/useCountUp";
+import { useDialogKeys } from "../components/Dialog";
+import { PageHeader } from "../components/PageHeader";
+import { Segmented } from "./home/StatCharts";
+
+/** A press longer than this holds the card; its release doesn't also go back or on. */
+const HOLD_MS = 250;
+
+const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/** Loft Recap (#1291, v0 #1287): pick a period, press Play, and a short story of Loft's own numbers plays card by card. */
+export default function RecapPage() {
+  const [period, setPeriod] = useState<Period>("2w");
+  const [data, setData] = useState<Recap | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const play = useRef<HTMLButtonElement>(null);
+  const played = useRef(false);
+  useEffect(() => {
+    let live = true;
+    setData(null);
+    setErr(null);
+    api
+      .recap(period)
+      .then((w) => live && setData(w))
+      .catch((e) => live && setErr(errorText(e)));
+    return () => {
+      live = false;
+    };
+  }, [period]);
+  // Focus goes back to Play when the story closes, also where a click doesn't focus the button (Safari).
+  useEffect(() => {
+    if (playing) played.current = true;
+    else if (played.current) play.current?.focus();
+  }, [playing]);
+  return (
+    <div className="mx-auto flex w-full max-w-[900px] flex-col gap-4 px-4 pb-8 sm:px-5">
+      <PageHeader
+        title="Loft Recap"
+        back={{ to: "/stats", label: "Stats" }}
+        subtitle="A short story of what you and your agents did in Loft. Counts only: no spend."
+        actions={
+          <button ref={play} type="button" className="btn btn-primary inline-flex items-center gap-1.5" disabled={!data} onClick={() => setPlaying(true)}>
+            <Play className="size-3.5" aria-hidden /> Play
+          </button>
+        }
+      />
+      <div className="self-start">
+        <Segmented label="Period" value={period} onChange={(p) => setPeriod(p)} options={PERIODS} />
+      </div>
+      {err && <p className="text-[13px] text-bad">Couldn't load the numbers: {err}</p>}
+      {!data && !err && <p data-counting className="text-[13px] text-fg-3">Counting…</p>}
+      {playing && data && <Story key={period} cards={cards(data)} period={PERIODS.find(([p]) => p === period)![1]} onClose={() => setPlaying(false)} />}
+    </div>
+  );
+}
+
+/** The story: a 9:16 dialog over the dimmed page, as tall as the window allows (full screen on a phone), progress bars on
+ *  top; the right half goes on and the left half back. Pressing and holding, or Space, holds the card; under reduced
+ *  motion cards wait for a tap or →. Only the card's content changes: bars and label stay put. */
+function Story({ cards, period, onClose }: { cards: Card[]; period: string; onClose: () => void }) {
+  const box = useRef<HTMLElement>(null);
+  useDialogKeys(box, onClose);
+  const [calm] = useState(reducedMotion);
+  const [at, setAt] = useState(0);
+  const [round, setRound] = useState(0);
+  const [held, setHeld] = useState(false);
+  // What's left of the card's time, and when the press that may hold it started.
+  const left = useRef(cards[0].ms);
+  const downAt = useRef<number | null>(null);
+  const card = cards[at];
+  const last = at === cards.length - 1;
+  const go = (d: number) => setAt((i) => Math.max(0, Math.min(cards.length - 1, i + d)));
+  useEffect(() => {
+    left.current = cards[at].ms;
+  }, [at, round, cards]);
+  useEffect(() => {
+    if (last || held || calm) return;
+    const start = Date.now();
+    const t = setTimeout(() => go(1), left.current);
+    return () => {
+      clearTimeout(t);
+      left.current -= Date.now() - start;
+    };
+  }, [at, round, last, held, calm]);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.key === "ArrowRight") go(1);
+      else if (e.key === "ArrowLeft") go(-1);
+      else if (e.key === " ") {
+        // Space holds the card, and doesn't press the focused button.
+        e.preventDefault();
+        setHeld(true);
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key !== " ") return;
+      e.preventDefault();
+      setHeld(false);
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+  const release = () => setHeld(false);
+  const letGo = () => {
+    downAt.current = null;
+    setHeld(false);
+  };
+  // A tap goes back or on; the release of a hold doesn't.
+  const tap = (d: number) => () => {
+    const hold = downAt.current !== null && Date.now() - downAt.current > HOLD_MS;
+    downAt.current = null;
+    if (!hold) go(d);
+  };
+  const said = `${at + 1} of ${cards.length}. ${typeof card.value === "number" ? num(card.value) : card.value} ${card.line}.${card.sub ? ` ${card.sub}` : ""}`;
+  return (
+    <section
+      ref={box}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Loft Recap"
+      tabIndex={-1}
+      data-recap-story
+      data-held={held || undefined}
+      className="motion-calm fixed inset-0 z-50 flex items-center justify-center outline-none sm:bg-ink-950/80 sm:p-6 sm:backdrop-blur"
+    >
+      <div
+        data-card={card.key}
+        onPointerDown={() => {
+          downAt.current = Date.now();
+          setHeld(true);
+        }}
+        onPointerUp={release}
+        onPointerCancel={letGo}
+        onPointerLeave={letGo}
+        onContextMenu={(e) => e.preventDefault()}
+        className="relative flex h-full w-full select-none flex-col overflow-hidden bg-ink-850 p-6 text-fg sm:aspect-[9/16] sm:h-[min(100%,760px)] sm:w-auto sm:rounded-2xl sm:border sm:border-line sm:shadow-xl"
+      >
+        <div className="flex gap-1" aria-hidden>
+          {cards.map((c, i) => (
+            <span key={c.key} data-bar={i < at ? "done" : i === at ? "now" : "next"} className="h-[3px] flex-1 overflow-hidden rounded-full bg-current/25">
+              {i < at && <span className="block h-full w-full bg-current" />}
+              {i === at && <span key={round} className="recap-bar block h-full w-full bg-current" style={{ animationDuration: `${c.ms}ms`, animationPlayState: held ? "paused" : "running" }} />}
+            </span>
+          ))}
+        </div>
+        <div className="mt-3 flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.12em] text-fg-3">
+          <span data-label>Loft Recap · {period}</span>
+          <button type="button" aria-label="Close" onClick={onClose} className="relative z-10 -m-2 p-2 hover:text-fg">
+            <X className="size-4" aria-hidden />
+          </button>
+        </div>
+        <CardBody key={`${round}-${at}`} card={card} />
+        <p aria-live="polite" className="sr-only" data-said>
+          {said}
+        </p>
+        {last && (
+          <button type="button" onClick={() => { setAt(0); setRound((r) => r + 1); }} className="btn btn-primary absolute inset-x-0 bottom-6 z-10 mx-auto inline-flex w-fit items-center gap-1.5">
+            <RotateCcw className="size-3.5" aria-hidden /> Play again
+          </button>
+        )}
+        {/* The halves: back on the left, on to the next card on the right. */}
+        <button type="button" aria-label="Previous card" onClick={tap(-1)} className="absolute inset-y-0 left-0 w-1/2 cursor-w-resize" />
+        {!last && <button type="button" aria-label="Next card" onClick={tap(1)} className="absolute inset-y-0 right-0 w-1/2 cursor-e-resize" />}
+      </div>
+    </section>
+  );
+}
+
+/** A card on ink: its number (or name) big in the serif and the accent, the summary's and the empty card's title in `fg`.
+ *  The number sits in the middle of the card at the same height on every card, its line and sub-line under it, so only
+ *  the content changes; the number counts up, then holds. The one transition: the content slides in. */
+function CardBody({ card }: { card: Card }) {
+  const n = useCountUp(typeof card.value === "number" ? card.value : null);
+  const big = typeof card.value === "number" ? num(n ?? 0) : card.value;
+  const title = card.key === "summary" || card.key === "empty";
+  return (
+    <div data-body className="recap-in grid flex-1 grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+      <div
+        data-value
+        className={cx(
+          "row-start-2 flex h-[112px] items-end break-words font-serif leading-[0.95] tabular-nums max-sm:h-[96px]",
+          title ? "text-fg" : "text-accent",
+          typeof card.value === "number" ? "text-[112px] max-sm:text-[96px]" : "text-[60px]",
+        )}
+      >
+        {big}
+      </div>
+      <div className="row-start-3 flex flex-col gap-3 pt-3">
+        {/* A line with dots breaks between its parts, never inside one. */}
+        <p data-line className="text-[22px] font-medium leading-tight">
+          {card.line.split(" · ").map((part, i) => <Fragment key={i}>{i > 0 && " · "}<span className="whitespace-nowrap">{part}</span></Fragment>)}
+        </p>
+        {card.sub && <p className="text-[15px] leading-snug text-fg-2">{card.sub}</p>}
+      </div>
+    </div>
+  );
+}

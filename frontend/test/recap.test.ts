@@ -1,0 +1,301 @@
+// Loft Recap (#1291, v0 #1287): the story's cards from the counts, and the page in jsdom with `api` stubbed: the period
+// picker, Play, the halves that go back and on, the progress bars, Play again, the empty card, holding a card, reduced
+// motion, card timing, the fixed layout, and focus.
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { createServer, type ViteDevServer } from "vite";
+import { act, createElement as h, type ReactNode } from "react";
+
+const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/recap", pretendToBeVisual: true });
+// Reduced motion by default: the numbers show at once, so the cards can be read straight away. A test turns it off.
+let reduce = true;
+Object.assign(dom.window, { matchMedia: (q: string) => ({ matches: q.includes("reduce") && reduce, addEventListener() {}, removeEventListener() {} }) });
+Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "KeyboardEvent", "CustomEvent", "localStorage", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame"]) Object.assign(globalThis, { [k]: (dom.window as any)[k] });
+Object.assign(globalThis, { EventSource: class { addEventListener() {} removeEventListener() {} close() {} }, ResizeObserver: class { observe() {} disconnect() {} } });
+globalThis.fetch = (async () => new Response(JSON.stringify({ platform: "macos", features: [] }), { status: 200 })) as typeof fetch;
+
+let vite: ViteDevServer;
+let api: any;
+let lib: typeof import("../src/lib/recap.ts");
+let MemoryRouter: (p: object) => ReactNode;
+let createRoot: typeof import("react-dom/client").createRoot;
+before(async () => {
+  ({ createRoot } = await import("react-dom/client"));
+  vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
+  ({ api } = await vite.ssrLoadModule("/src/lib/api.ts"));
+  lib = (await vite.ssrLoadModule("/src/lib/recap.ts")) as typeof lib;
+  ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
+});
+after(() => vite.close());
+
+const W = {
+  period: "2w" as const,
+  from: "2026-12-07T15:00:00+00:00",
+  to: "2026-12-21T15:00:00+00:00",
+  runs: 412,
+  runs_from: "2026-12-07T15:00:00+00:00",
+  busiest_day: { date: "2026-12-15", runs: 58 },
+  prs_opened: 64,
+  prs_merged: 51,
+  issues_done: 37,
+  memories: 120,
+  agents: 9,
+  teams: 2,
+  top_agent: { name: "Kiln Dev", count: 140 },
+  top_project: { name: "kiln", count: 33 },
+};
+const EMPTY = { ...W, runs: 0, busiest_day: null, prs_opened: 0, prs_merged: 0, issues_done: 0, memories: 0, top_agent: null, top_project: null };
+
+test("the cards play runs, the busiest day, PRs, issues, memories, the team, the top project, then the summary", () => {
+  const c = lib.cards(W);
+  assert.deepEqual(c.map((x) => x.key), ["runs", "busiest", "prs", "issues", "memories", "team", "project", "summary"]);
+  assert.deepEqual(c.map((x) => [x.value, x.line]).slice(0, 7), [
+    [412, "agent runs"],
+    [58, "runs on Tuesday, Dec 15"],
+    [64, "pull requests tracked"],
+    [37, "Loft issues done"],
+    [120, "memories saved"],
+    [9, "agents in 2 teams"],
+    ["kiln", "your top project"],
+  ]);
+  assert.equal(c[2].sub, "51 merged.");
+  assert.equal(c[5].sub, "Kiln Dev ran the most: 140 runs.");
+  assert.equal(c[7].value, "That's the recap");
+  // A card with a project or agent name stays 5 s, the others 3 s.
+  assert.deepEqual(c.map((x) => x.ms), [3000, 3000, 3000, 3000, 3000, 5000, 5000, 3000]);
+  assert.equal(lib.cards({ ...W, top_agent: null }).find((x) => x.key === "team")!.ms, 3000, "the team card without an agent's name is short");
+  // Without a busiest day or a top project there are six; runs counted from later than the period say since when.
+  const few = lib.cards({ ...W, busiest_day: null, top_project: null, runs_from: "2026-12-10T12:00:00+00:00" });
+  assert.equal(few.length, 6);
+  assert.match(few[0].sub!, /^Counted since Dec 1[01]\.$/);
+  assert.deepEqual(lib.cards(EMPTY).map((x) => x.key), ["empty"]);
+});
+
+async function render(el: ReactNode) {
+  const div = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(div);
+  await act(async () => root.render(h(MemoryRouter as any, {}, el)));
+  await act(async () => {});
+  return { div, unmount: () => act(() => root.unmount()) };
+}
+
+const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
+
+test("Play runs the story: the right half goes on, the left half back, the bars follow, and the last card plays again", async () => {
+  const asked: string[] = [];
+  api.recap = async (p: string) => (asked.push(p), p === "month" ? { ...W, period: "month", runs: 1200 } : W);
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  const q = (s: string) => div.querySelector(s);
+  const play = [...div.querySelectorAll("button")].find((b) => b.textContent!.includes("Play"))!;
+  assert.deepEqual([...div.querySelectorAll('[role=group][aria-label="Period"] button')].map((b) => b.textContent), ["Last 2 weeks", "This month", "This year"]);
+  await click(play);
+  const card = () => [q("[data-card]")!.getAttribute("data-card"), q("[data-value]")!.textContent, q("[data-line]")!.textContent];
+  const bars = () => [...div.querySelectorAll("[data-bar]")].map((b) => ({ done: "■", now: "▶", next: "□" })[b.getAttribute("data-bar")!]).join("");
+  assert.deepEqual(card(), ["runs", "412", "agent runs"]);
+  assert.equal(bars(), "▶□□□□□□□");
+  await click(q('[aria-label="Next card"]'));
+  assert.deepEqual(card(), ["busiest", "58", "runs on Tuesday, Dec 15"]);
+  assert.equal(bars(), "■▶□□□□□□");
+  await click(q('[aria-label="Previous card"]'));
+  assert.equal(card()[0], "runs");
+  for (let i = 0; i < 7; i++) await click(q('[aria-label="Next card"]'));
+  assert.equal(card()[0], "summary");
+  assert.deepEqual([...q("[data-line]")!.querySelectorAll(".whitespace-nowrap")].map((p) => p.textContent), ["412 runs", "51 merged", "37 issues done"], "the summary's line breaks only between its parts");
+  assert.equal(q('[aria-label="Next card"]'), null, "nothing after the last card");
+  await click([...div.querySelectorAll("button")].find((b) => b.textContent!.includes("Play again")));
+  assert.equal(card()[0], "runs");
+  await click(q('[aria-label="Close"]'));
+  assert.equal(q("[data-recap-story]"), null);
+  // Another period reads its own numbers.
+  await click([...div.querySelectorAll("button")].find((b) => b.textContent === "This month"));
+  await click(play);
+  assert.deepEqual(asked, ["2w", "month"]);
+  assert.equal(card()[1], "1,200");
+  for (let i = 0; i < 7; i++) await click(q('[aria-label="Next card"]'));
+  assert.equal(q("[data-line]")!.textContent, "1,200 runs · 51 merged · 37 issues done", "the summary writes counts as the cards do");
+  unmount();
+});
+
+test("a period with nothing in it plays one friendly card, not zeros", async () => {
+  api.recap = async () => EMPTY;
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  await click([...div.querySelectorAll("button")].find((b) => b.textContent!.includes("Play")));
+  assert.equal(div.querySelector("[data-card]")!.getAttribute("data-card"), "empty");
+  assert.equal(div.querySelector("[data-value]")!.textContent, "Quiet so far");
+  assert.ok(!/\b0\b/.test(div.querySelector("[data-recap-story]")!.textContent!));
+  unmount();
+});
+
+test("while the numbers load the page says so, and Play waits", async () => {
+  api.recap = () => new Promise(() => {});
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  assert.equal(div.querySelector("[data-counting]")!.textContent, "Counting…");
+  assert.ok([...div.querySelectorAll("button")].find((b) => b.textContent!.includes("Play"))!.disabled);
+  unmount();
+});
+
+const find = (div: Element, text: string) => [...div.querySelectorAll("button")].find((b) => b.textContent!.includes(text))!;
+const key = (type: "keydown" | "keyup", k: string) => act(async () => void window.dispatchEvent(new window.KeyboardEvent(type, { key: k, bubbles: true, cancelable: true })));
+const pointer = (el: Element, type: string) => act(async () => void el.dispatchEvent(new window.Event(type, { bubbles: true })));
+
+/** The page with motion on and setTimeout and Date mocked, playing W. */
+async function playing(t: import("node:test").TestContext, calm = false) {
+  reduce = calm;
+  t.after(() => (reduce = true));
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  api.recap = async () => W;
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const r = await render(h(RecapPage));
+  await click(find(r.div, "Play"));
+  const at = () => r.div.querySelector("[data-card]")!.getAttribute("data-card");
+  const tick = (ms: number) => act(async () => t.mock.timers.tick(ms));
+  return { ...r, at, tick };
+}
+
+test("holding a card or pressing Space pauses it and its bar; letting go carries on, and the hold's release doesn't go on", async (t) => {
+  const { div, at, tick, unmount } = await playing(t);
+  const bar = () => (div.querySelector('[data-bar="now"] span') as HTMLElement).style;
+  assert.equal(at(), "runs");
+  await tick(1000);
+  // Space holds it: the bar stops, and the card stays however long it's held.
+  await key("keydown", " ");
+  assert.equal(div.querySelector("[data-recap-story]")!.getAttribute("data-held"), "true");
+  assert.equal(bar().animationPlayState, "paused");
+  await tick(60_000);
+  assert.equal(at(), "runs");
+  // Released, it plays what was left of its 3 s.
+  await key("keyup", " ");
+  assert.equal(bar().animationPlayState, "running");
+  await tick(1999);
+  assert.equal(at(), "runs");
+  await tick(1);
+  assert.equal(at(), "busiest");
+  // Press and hold on the card, on the right half: held while pressed, and the release's click doesn't skip a card.
+  const right = div.querySelector('[aria-label="Next card"]')!;
+  await pointer(right, "pointerdown");
+  assert.equal(bar().animationPlayState, "paused");
+  await tick(10_000);
+  await pointer(right, "pointerup");
+  await click(right);
+  assert.equal(at(), "busiest");
+  await tick(3000);
+  assert.equal(at(), "prs");
+  // A quick tap still goes on.
+  await pointer(right, "pointerdown");
+  await tick(100);
+  await pointer(right, "pointerup");
+  await click(right);
+  assert.equal(at(), "issues");
+  unmount();
+});
+
+test("a card with a name stays 5 s, a short one 3 s, and the bar fills over that time", async (t) => {
+  const { div, at, tick, unmount } = await playing(t);
+  const duration = () => (div.querySelector('[data-bar="now"] span') as HTMLElement).style.animationDuration;
+  assert.equal(duration(), "3000ms");
+  for (let i = 0; i < 4; i++) await click(div.querySelector('[aria-label="Next card"]'));
+  assert.equal(at(), "memories");
+  await tick(3000);
+  assert.equal(at(), "team", "Kiln Dev's card");
+  assert.equal(duration(), "5000ms");
+  await tick(4999);
+  assert.equal(at(), "team");
+  await tick(1);
+  assert.equal(at(), "project");
+  await tick(5000);
+  assert.equal(at(), "summary");
+  // The last card waits for Play again or Close.
+  await tick(60_000);
+  assert.equal(at(), "summary");
+  unmount();
+});
+
+test("under reduced motion a card stays until a tap or →", async (t) => {
+  const { div, at, tick, unmount } = await playing(t, true);
+  await tick(60_000);
+  assert.equal(at(), "runs");
+  await key("keydown", "ArrowRight");
+  assert.equal(at(), "busiest");
+  await tick(60_000);
+  assert.equal(at(), "busiest");
+  await click(div.querySelector('[aria-label="Next card"]'));
+  assert.equal(at(), "prs");
+  assert.equal(div.querySelector("[data-value]")!.textContent, "64", "the number shows its final value at once");
+  unmount();
+});
+
+test("label, bars and number stay put while only the card's content changes; the number counts up, then holds", async (t) => {
+  const { countUpAt } = await vite.ssrLoadModule("/src/hooks/useCountUp.ts");
+  const { div, unmount } = await playing(t);
+  const label = div.querySelector("[data-label]");
+  const bars = div.querySelector("[data-bar]")!.parentElement;
+  assert.equal(div.querySelector("[data-value]")!.textContent, "0", "with motion on, the number starts from 0");
+  assert.ok(countUpAt(412, 350) < 412 && countUpAt(412, 700) === 412 && countUpAt(412, 3000) === 412, "it counts up in 0.7 s, then holds");
+  const shape = () => {
+    const v = div.querySelector("[data-value]")!;
+    return [v.className.replace(/text-(accent|fg)\b|text-\[(112|60)px\]|max-sm:text-\[96px\]/g, "").replace(/\s+/g, " "), v.nextElementSibling!.contains(div.querySelector("[data-line]"))];
+  };
+  const first = shape();
+  const seen = new Set<string>();
+  for (let i = 0; i < 7; i++) {
+    await click(div.querySelector('[aria-label="Next card"]'));
+    assert.deepEqual(shape(), first, `card ${i + 2} lays out as the first`);
+    // The frame isn't drawn again: only the content does, with the one transition.
+    assert.equal(div.querySelector("[data-label]"), label);
+    assert.equal(div.querySelector("[data-bar]")!.parentElement, bars);
+    seen.add(div.querySelector("[data-body]")!.className.split(" ").filter((c) => c.startsWith("recap-")).join());
+  }
+  assert.deepEqual([...seen], ["recap-in"], "one transition between every card");
+  assert.ok(first[0].includes("row-start-2") && first[0].includes("h-[112px]"), "the number sits in the middle row at a fixed height");
+  unmount();
+});
+
+test("the story is a dialog: focus moves into it, each card is announced, and focus goes back to Play on close", async () => {
+  api.recap = async () => W;
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  const play = find(div, "Play");
+  await click(play);
+  const story = div.querySelector("[data-recap-story]")!;
+  assert.deepEqual([story.getAttribute("role"), story.getAttribute("aria-modal"), story.getAttribute("aria-label")], ["dialog", "true", "Loft Recap"]);
+  assert.equal(document.activeElement, story, "focus moves into the story");
+  const said = div.querySelector('[aria-live="polite"]')!;
+  assert.equal(said.textContent, "1 of 8. 412 agent runs.");
+  await click(div.querySelector('[aria-label="Next card"]'));
+  assert.equal(said.textContent, "2 of 8. 58 runs on Tuesday, Dec 15. Your busiest day.");
+  assert.equal(div.querySelector('[aria-live="polite"]'), said, "the same live region, so the change is announced");
+  // Space on the focused Close button holds the card instead of closing the story.
+  (div.querySelector('[aria-label="Close"]') as HTMLElement).focus();
+  await key("keydown", " ");
+  await key("keyup", " ");
+  assert.ok(div.querySelector("[data-recap-story]"));
+  await key("keydown", "Escape");
+  assert.equal(div.querySelector("[data-recap-story]"), null);
+  assert.equal(document.activeElement, play, "focus goes back to Play");
+  unmount();
+});
+
+test("/wrapped, the v0's address, opens the Recap at /recap", async () => {
+  api.recap = async () => W;
+  // The app around the page lists agents and the rest: empty lists, and the info answer for anything else.
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => new Response(JSON.stringify(/\/api\/(info|features)/.test(String(url)) ? { platform: "macos", features: [] } : []), { status: 200 })) as typeof fetch;
+  const { default: App } = await vite.ssrLoadModule("/src/App.tsx");
+  const { useLocation } = await vite.ssrLoadModule("/test/withRouter.ts");
+  let at = "";
+  const Where = () => ((at = useLocation().pathname), null);
+  const div = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(div);
+  await act(async () => root.render(h(MemoryRouter as any, { initialEntries: ["/wrapped"] }, h(Where), h(App))));
+  await act(async () => {});
+  assert.equal(at, "/recap");
+  assert.equal(div.querySelector("main h1")?.textContent, "Loft Recap");
+  assert.ok(!/Wrapped/.test(div.textContent!), "no Wrapped on the page");
+  act(() => root.unmount());
+  globalThis.fetch = fetched;
+});

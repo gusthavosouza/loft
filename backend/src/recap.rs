@@ -1,4 +1,4 @@
-//! Loft Wrapped (#1287): a short recap of Loft's own numbers for the last 2 weeks, this month or this year, from
+//! Loft Recap (#1291, v0 #1287): a short story of Loft's own numbers for the last 2 weeks, this month or this year, from
 //! Loft's database only. Counts and names only: no cost, spend, tokens or message text.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -25,9 +25,9 @@ pub struct Named {
     pub count: i64,
 }
 
-/// `GET /api/wrapped`.
+/// `GET /api/recap`.
 #[derive(Debug, Serialize, PartialEq)]
-pub struct Wrapped {
+pub struct Recap {
     /// 2w | month | year
     pub period: String,
     pub from: String,
@@ -65,7 +65,7 @@ fn in_range(t: &str, from: i64, to: i64) -> bool {
     DateTime::parse_from_rfc3339(t).is_ok_and(|t| (from..to).contains(&t.timestamp_millis()))
 }
 
-pub fn wrapped(state: &AppState, period: &str, now: DateTime<Local>) -> Result<Option<Wrapped>> {
+pub fn recap(state: &AppState, period: &str, now: DateTime<Local>) -> Result<Option<Recap>> {
     let Some(from) = start(period, now) else { return Ok(None) };
     let (from_s, to_s) = (from.with_timezone(&Utc).to_rfc3339(), now.with_timezone(&Utc).to_rfc3339());
     let (lo, hi) = (from.timestamp_millis(), now.timestamp_millis());
@@ -111,7 +111,7 @@ pub fn wrapped(state: &AppState, period: &str, now: DateTime<Local>) -> Result<O
     let memories = state.db.new_memories_between(&from_s, &to_s)?;
 
     let teams = agents.iter().map(|a| a.group.as_str()).filter(|g| !g.is_empty()).collect::<HashSet<_>>().len() as i64;
-    Ok(Some(Wrapped {
+    Ok(Some(Recap {
         period: period.to_string(),
         from: from.to_rfc3339(),
         to: now.to_rfc3339(),
@@ -134,10 +134,10 @@ pub struct Period {
     period: Option<String>,
 }
 
-/// `GET /api/wrapped?period=2w|month|year` (2w by default).
-pub async fn get(State(state): State<AppState>, Query(q): Query<Period>) -> ApiResult<Wrapped> {
+/// `GET /api/recap?period=2w|month|year` (2w by default).
+pub async fn get(State(state): State<AppState>, Query(q): Query<Period>) -> ApiResult<Recap> {
     let period = q.period.as_deref().unwrap_or("2w");
-    wrapped(&state, period, Local::now())?.map(Json).ok_or_else(|| bad("period must be 2w, month or year"))
+    recap(&state, period, Local::now())?.map(Json).ok_or_else(|| bad("period must be 2w, month or year"))
 }
 
 #[cfg(test)]
@@ -224,7 +224,7 @@ mod tests {
         st.db.conn().execute("UPDATE memories SET version_of = ?1 WHERE id = ?2", [m1.id, m2.id]).unwrap();
         st.db.conn().execute("UPDATE memories SET created_at = ?1 WHERE id = ?2", params![utc(day(20, 9)), m3.id]).unwrap();
 
-        let w = wrapped(&st, "2w", now).unwrap().unwrap();
+        let w = recap(&st, "2w", now).unwrap().unwrap();
         assert_eq!((w.runs, w.busiest_day), (5, Some(Day { date: day(1, 0).format("%Y-%m-%d").to_string(), runs: 3 })));
         assert_eq!(w.top_agent, Some(Named { name: "Kiln Dev".into(), count: 3 }));
         assert_eq!((w.prs_opened, w.prs_merged), (3, 3), "octo/kiln#1 counts once; #3 merged now though opened 40 days ago; octo/old#9 was first tracked 30 days ago");
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(w.runs_from, w.from);
 
         // The year holds the run, issue and memory from 20 days ago, as long as they're in this year.
-        let y = wrapped(&st, "year", now).unwrap().unwrap();
+        let y = recap(&st, "year", now).unwrap().unwrap();
         let this_year = day(20, 0).year() == now.year();
         assert_eq!((y.runs, y.issues_done, y.memories), if this_year { (6, 2, 2) } else { (5, 1, 1) });
         let earlier = [40, 30].iter().filter(|n| day(**n, 0).year() == now.year()).count() as i64;
@@ -243,16 +243,16 @@ mod tests {
         let kept = now - chrono::Duration::days(crate::db::RUN_LEDGER_DAYS);
         assert_eq!(y.runs_from, start("year", now).unwrap().max(kept).to_rfc3339());
 
-        let m = wrapped(&st, "month", now).unwrap().unwrap();
+        let m = recap(&st, "month", now).unwrap().unwrap();
         let in_month = |n: i64| day(n, 0).month() == now.month();
         assert_eq!(m.runs, [(1, 3), (2, 2), (20, 1)].iter().filter(|(n, _)| in_month(*n)).map(|(_, r)| r).sum::<i64>());
-        assert_eq!(wrapped(&st, "decade", now).unwrap(), None);
+        assert_eq!(recap(&st, "decade", now).unwrap(), None);
     }
 
     #[test]
     fn an_empty_period_has_no_busiest_day_top_agent_or_project() {
         let st = crate::tasks::tests::state();
-        let w = wrapped(&st, "month", Local::now()).unwrap().unwrap();
+        let w = recap(&st, "month", Local::now()).unwrap().unwrap();
         assert_eq!((w.runs, w.prs_opened, w.prs_merged, w.issues_done, w.memories), (0, 0, 0, 0, 0));
         assert_eq!((w.busiest_day, w.top_agent, w.top_project), (None, None, None));
     }
@@ -263,7 +263,7 @@ mod tests {
         let st = crate::tasks::tests::state();
         let a = crate::tasks::tests::agent(&st, "Kiln Dev");
         st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 9.5, ?2)", params![utc(Local::now() - chrono::Duration::hours(1)), a.id]).unwrap();
-        let v = json!(wrapped(&st, "2w", Local::now()).unwrap().unwrap());
+        let v = json!(recap(&st, "2w", Local::now()).unwrap().unwrap());
         let mut keys = vec![];
         fn walk(v: &serde_json::Value, keys: &mut Vec<String>) {
             if let Some(o) = v.as_object() {
@@ -280,5 +280,22 @@ mod tests {
             ["agents", "busiest_day", "count", "date", "from", "issues_done", "memories", "name", "period", "prs_merged", "prs_opened", "runs", "runs", "runs_from", "teams", "to", "top_agent", "top_project"]
         );
         assert!(!v.to_string().contains("9.5"), "{v}");
+    }
+
+    /// `/api/recap` answers what `/api/wrapped` did, and `/api/wrapped` is gone.
+    #[tokio::test]
+    async fn the_api_answers_at_recap() {
+        let st = crate::tasks::tests::state();
+        let app = axum::Router::new().nest("/api", crate::api_routes()).with_state(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let get = |path: &str| reqwest::Client::new().get(format!("{base}{path}")).send();
+        let r = get("/recap?period=year").await.unwrap();
+        assert_eq!(r.status(), 200);
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!((v["period"].as_str(), v["runs"].as_i64()), (Some("year"), Some(0)));
+        assert_eq!(get("/recap?period=decade").await.unwrap().status(), 400);
+        assert_eq!(get("/wrapped?period=year").await.unwrap().status(), 404);
     }
 }

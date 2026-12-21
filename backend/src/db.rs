@@ -3944,7 +3944,7 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Loft Wrapped (#1287): every tracked PR's repo, number, when Loft started tracking it and when it merged.
+    /// Loft Recap (#1287): every tracked PR's repo, number, when Loft started tracking it and when it merged.
     pub fn pr_times(&self) -> Result<Vec<PrTimes>> {
         let c = self.0.lock().unwrap();
         let mut st = c.prepare("SELECT slug, number, created_at, json_extract(data, '$.merged_at') FROM pull_requests")?;
@@ -3952,7 +3952,7 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Loft Wrapped: when each done Loft issue was done (its last update when it has no completion time).
+    /// Loft Recap: when each done Loft issue was done (its last update when it has no completion time).
     pub fn done_times(&self) -> Result<Vec<String>> {
         let c = self.0.lock().unwrap();
         let mut st = c.prepare("SELECT COALESCE(json_extract(data, '$.completed_at'), json_extract(data, '$.updated_at')) FROM tasks WHERE json_extract(data, '$.status') = 'done'")?;
@@ -3960,7 +3960,7 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
     }
 
-    /// Loft Wrapped: memories saved from `since` until before `until` (RFC 3339); a new version of one isn't another.
+    /// Loft Recap: memories saved from `since` until before `until` (RFC 3339); a new version of one isn't another.
     pub fn new_memories_between(&self, since: &str, until: &str) -> Result<i64> {
         let c = self.0.lock().unwrap();
         Ok(c.query_row("SELECT count(*) FROM memories WHERE version_of IS NULL AND created_at >= ?1 AND created_at < ?2", params![since, until], |r| r.get(0))?)
