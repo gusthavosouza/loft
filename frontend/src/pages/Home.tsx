@@ -162,7 +162,12 @@ export default function HomePage() {
 
         <div className="relative mx-auto max-w-[1600px] px-5 pb-12 max-md:px-4">
           {stats ? (
-            <Stats />
+            <div className="space-y-6">
+              <Stats />
+              <Link to="/wrapped" data-wrapped-link className="inline-block text-[12.5px] text-fg-3 hover:text-accent">
+                Loft Wrapped: your last 2 weeks, month or year as a story →
+              </Link>
+            </div>
           ) : (
             // For you over Active projects on the left, Live work on the right; phones stack For you, Live work, Active
             // projects. The second row takes Live work's extra height, so Active projects sits right under For you.

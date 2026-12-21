@@ -1392,6 +1392,9 @@ impl Serialize for Task {
 /// 12 calendar weeks.
 pub const RUN_LEDGER_DAYS: i64 = 85;
 
+/// A tracked PR's repo, number, when Loft started tracking it and when it merged (`Db::pr_times`).
+pub type PrTimes = (String, i64, String, Option<String>);
+
 /// How many heartbeat checks each agent's log keeps.
 pub const KEEP_BEATS: i64 = 300;
 
@@ -3939,6 +3942,28 @@ impl Db {
         let mut st = c.prepare("SELECT ended_at, agent_id, cost_usd FROM run_ledger WHERE ended_at >= ?1 AND ended_at < ?2 ORDER BY ended_at")?;
         let rows = st.query_map(params![since, until], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Loft Wrapped (#1287): every tracked PR's repo, number, when Loft started tracking it and when it merged.
+    pub fn pr_times(&self) -> Result<Vec<PrTimes>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT slug, number, created_at, json_extract(data, '$.merged_at') FROM pull_requests")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Loft Wrapped: when each done Loft issue was done (its last update when it has no completion time).
+    pub fn done_times(&self) -> Result<Vec<String>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT COALESCE(json_extract(data, '$.completed_at'), json_extract(data, '$.updated_at')) FROM tasks WHERE json_extract(data, '$.status') = 'done'")?;
+        let rows = st.query_map([], |r| r.get::<_, Option<String>>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
+    }
+
+    /// Loft Wrapped: memories saved from `since` until before `until` (RFC 3339); a new version of one isn't another.
+    pub fn new_memories_between(&self, since: &str, until: &str) -> Result<i64> {
+        let c = self.0.lock().unwrap();
+        Ok(c.query_row("SELECT count(*) FROM memories WHERE version_of IS NULL AND created_at >= ?1 AND created_at < ?2", params![since, until], |r| r.get(0))?)
     }
 
     /// Raw activity for one agent since `since` (RFC 3339), for the dashboard.

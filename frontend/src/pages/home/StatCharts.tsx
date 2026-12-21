@@ -178,7 +178,7 @@ function Legend({ series, extra, hl, onHl }: { series: Series[]; extra?: string[
 }
 
 /** A small `segmented` switch between views, with the elastic active pill. */
-function Segmented<T extends string>({ label, value, onChange, options }: { label: string; value: T; onChange: (v: T) => void; options: [T, string][] }) {
+export function Segmented<T extends string>({ label, value, onChange, options }: { label: string; value: T; onChange: (v: T) => void; options: [T, string][] }) {
   return (
     <div role="group" aria-label={label} className="relative inline-flex items-center rounded-full border border-line bg-ink-900 p-0.5">
       <ElasticPill className="inset-y-0.5 bg-white/10" />
