@@ -18569,7 +18569,14 @@ pub(crate) mod tests {
         let (fake, st) = (fake_github(), state());
         // On (the default): where to look, and the instructions that say what to do with it or without it.
         let on = ui_grill_start(&st, &fake, "dm-start-on").await;
-        assert!(on.contains("\nDESIGN.md: on for dm-start-on. Look for it at the root of the spec branch `spec/40-rounds`, and follow DESIGN.md in your instructions, with the file or without it.\nThen look at the project's DESIGN.md, or its existing UI when it has none,"), "{on}");
+        assert!(on.contains("\nDESIGN.md: on for dm-start-on. Look for it at the root of the spec branch `spec/40-rounds`, and follow DESIGN.md in your instructions, with the file or without it.\nThen, if the project has a DESIGN.md there, read it as a fact plus only the screens its UI tickets change,"), "{on}");
+        // With the file: no sweep of the UI. Without it: the existing UI, with sub-agents.
+        for want in [
+            "read it as a fact plus only the screens its UI tickets change, and draw: don't sweep the UI with sub-agents (use one only to find a screen you can't locate).",
+            "If it has none, look at its existing UI and the screens its UI tickets change with your sub-agents (in the foreground, or wait for their reports: a text-only reply ends the run).",
+        ] {
+            assert!(on.contains(want), "missing {want:?} in {on}");
+        }
         assert!(!on.contains("turned DESIGN.md off"), "{on}");
 
         // Off: the Designer is told not to create, propose or change it.
@@ -18615,6 +18622,23 @@ pub(crate) mod tests {
         assert!(about.contains("Each section names the tokens and components it uses as the project's DESIGN.md names them, and ends with an Open list (“Em aberto” in Portuguese)"), "{about}");
         let spec = tool["inputSchema"]["properties"]["spec"]["description"].as_str().unwrap();
         assert!(spec.contains("Name the tokens and components as the project's DESIGN.md names them") && spec.contains("end with an Open list"), "{spec}");
+    }
+
+    #[test]
+    fn a_ui_grill_round_draws_one_mockup_per_question_and_variants_only_for_a_visual_choice() {
+        let brief = crate::grill::UI_BRIEF;
+        let mini = brief.lines().find(|l| l.starts_with("- Miniatures:")).unwrap();
+        for want in [
+            "One mockup per question, showing your recommended answer: pass the `.html` file itself as the question's `preview`, and give the options as text.",
+            "Offer one preview per option (`{ label, preview }`: variant A, B, C) only when the choice itself is visual (layout, colour, density or emphasis)",
+            "a question about the flow, the states or the copy keeps text options and the one mockup.",
+        ] {
+            assert!(mini.contains(want), "missing {want}");
+        }
+        assert!(!mini.contains("when you offer variants, one per option"), "{mini}");
+        // A new project's visual directions still come one per option.
+        let no_ui = brief.lines().find(|l| l.starts_with("- No file and no UI in the code yet")).unwrap();
+        assert!(no_ui.contains("offers 2 or 3 visual directions, one per option (`{ label, preview }`)"), "{no_ui}");
     }
 
     // ---- Visual directions for a project with no UI (#583) ----
@@ -18766,6 +18790,8 @@ pub(crate) mod tests {
             "Me grilla sobre a UI: o card de PR\n\n[UI grill: the user started it with /grill-ui on a free topic: “o card de PR”.",
             "the grill ends in a standalone UI ticket on octo/topic-start that you publish once the screens are settled",
             "\nDESIGN.md: on for topic-start. Look for it at the root of the project's base branch",
+            "Then, if the project has a DESIGN.md there, read it as a fact plus only the screens this topic touches, and draw: don't sweep the UI with sub-agents",
+            "If it has none, look at its existing UI and the screens this topic touches with your sub-agents",
             "call `mcp__loft__grill_round` with the topic and the first round",
         ] {
             assert!(woken[0].contains(want), "missing {want:?} in {}", woken[0]);
@@ -22357,6 +22383,12 @@ pub(crate) mod tests {
         let woken = st.rt.lock().unwrap().grill_queued.get(&d.id).cloned().unwrap_or_default();
         assert!(woken[0].contains("[UI grill: the user started it with /grill-ui #41, to decide the screens of the standalone ticket #41 “PR card” (https://github.com/octo/hash-alone/issues/41)"), "{}", woken[0]);
         assert!(woken[0].contains("\nDESIGN.md: on for hash-alone. Look for it at the root of the project's base branch"), "{}", woken[0]);
+        for want in [
+            "Then, if the project has a DESIGN.md there, read it as a fact plus only the screens the ticket changes, and draw: don't sweep the UI with sub-agents",
+            "If it has none, look at its existing UI and the screens the ticket changes with your sub-agents",
+        ] {
+            assert!(woken[0].contains(want), "missing {want:?} in {}", woken[0]);
+        }
 
         // Its Start delivery waits, on the issue page and for the Lead alike.
         assert_eq!(ui_grill_of(&st, slug, 41).unwrap()["agent_name"], "Iris");
