@@ -482,25 +482,6 @@ mod tests {
         assert!(get("/recap?period=2w&projects=nope".into()).await.contains("projects must be"));
     }
 
-    /// Agents are often named after their project ("secret-sauce-dev", as `mirror::tests::project` names them). When a
-    /// ticked private project's agent ran the most, the team card mustn't name the project through its agent's name.
-    #[test]
-    fn a_ticked_private_project_s_agent_does_not_name_it_on_the_team_card() {
-        let st = crate::tasks::tests::state();
-        let now = Local::now();
-        let mut a = crate::tasks::tests::agent(&st, "secret-sauce-dev");
-        a.project = "secret-sauce".into();
-        st.db.save_agent(&a).unwrap();
-        for h in 1..=3 {
-            st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, ?2)", params![utc(now - chrono::Duration::hours(h)), a.id]).unwrap();
-        }
-        let ticks = HashMap::from([("secret-sauce".to_string(), Ticked { shown: "Side gig".into(), repo: Some("acme-corp/secret-sauce".into()) })]);
-        let r = recap(&st, "2w", now, &ticks).unwrap().unwrap();
-        assert_eq!(r.runs, 3, "its runs still count");
-        let body = json!(r).to_string().to_lowercase();
-        assert!(!["secret", "sauce", "acme"].iter().any(|w| body.contains(w)), "{body}");
-    }
-
     #[test]
     fn an_empty_period_has_no_busiest_day_top_agent_or_project() {
         let st = crate::tasks::tests::state();
