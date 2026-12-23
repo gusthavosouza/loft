@@ -108,3 +108,16 @@ test("each frame writes the card's number as the app counts it up, sliding in, u
   const named = frame(25_000 - 1);
   assert.ok(named.some((x) => x.text === "kiln") && named.some((x) => x.text === "your top project"));
 });
+
+test("a long name breaks after a hyphen or a slash, as the app's card does, before it breaks between letters", () => {
+  // 8 px a letter on a 379.5 px wide card: 47 letters a line.
+  const name = "kiln-storefront-checkout-web/payments-service-gateway-eu";
+  const lines = (value: string) => {
+    const { ctx, written } = fakeContext();
+    video.drawFrame(ctx, [{ key: "project", value, line: "your top project", ms: 5000 }], "Last 2 weeks", 4000, LOOK);
+    return written.slice([..."LOFT RECAP · LAST 2 WEEKS"].length, -1).map((x) => x.text);
+  };
+  assert.deepEqual(lines(name), ["kiln-storefront-checkout-web/payments-service-", "gateway-eu"]);
+  // A piece too wide for a line still breaks between letters.
+  assert.deepEqual(lines("x".repeat(50)), ["x".repeat(47), "xxx"]);
+});

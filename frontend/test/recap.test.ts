@@ -451,6 +451,8 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
   }
   const real = performance.now.bind(performance);
   let skew = 0;
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
   const saved: string[] = [];
   const anchor = dom.window.HTMLAnchorElement.prototype;
   const anchorClick = anchor.click;
@@ -470,7 +472,7 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     // A browser that records no MP4 says so.
     await click(button("Save video"));
     await frames();
-    assert.match(box()!.textContent!, /Couldn't record the video: This browser can't record an MP4 video\. Try Chrome or Safari\./);
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Couldn't record the video: This browser can't record an MP4 video\. Try Chrome or Safari\.$/, "announced");
     await click(button("Close"));
     Object.assign(globalThis, { MediaRecorder: FakeRecorder });
     await click(button("Save video"));
@@ -491,9 +493,26 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     await frames();
     skew += 60_000;
     await frames();
-    assert.match(box()!.textContent!, /Your video is ready: 1080×1920, 28s, no sound\./);
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1920, 28s, no sound\.$/, "announced");
     await click(button("Save"));
     assert.deepEqual(saved, ["loft-recap-2w.mp4"]);
+    await click(button("Close"));
+    // The page going to the background stops the recording: no file with a gap is offered.
+    await click(button("Save video"));
+    await frames();
+    assert.equal(box()!.querySelector('[role="status"]')!.textContent, "", "the meter isn't announced");
+    skew += 5000;
+    await frames();
+    hidden = true;
+    await act(async () => void document.dispatchEvent(new window.Event("visibilitychange")));
+    skew += 7000;
+    hidden = false;
+    await act(async () => void document.dispatchEvent(new window.Event("visibilitychange")));
+    await frames();
+    assert.equal(recorders.at(-1).state, "inactive", "the recorder stopped");
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Couldn't record the video: The recording stopped because the page went to the background\. Keep it open while it records\.$/);
+    assert.equal(button("Save"), undefined, "no Save");
+    assert.equal(box()!.querySelector('[role="progressbar"]'), null);
     await click(button("Close"));
     unmount();
   } finally {
@@ -501,5 +520,6 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     anchor.click = anchorClick;
     Object.assign(proto, { getContext, captureStream });
     delete (globalThis as any).MediaRecorder;
+    delete (document as any).hidden;
   }
 });

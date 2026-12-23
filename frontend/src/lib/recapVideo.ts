@@ -66,7 +66,7 @@ export function lookOf(css: CSSStyleDeclaration): Look {
 }
 
 /** `text` broken into lines no wider than `width`, between the parts `sep` joins; a part too wide on its own breaks
- *  between letters (the value's `break-words`). */
+ *  after a hyphen or a slash, as the browser does, and a piece still too wide between letters (the value's `break-words`). */
 function wrap(ctx: CanvasRenderingContext2D, text: string, sep: string, width: number): string[] {
   const lines: string[] = [];
   let line = "";
@@ -78,12 +78,20 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, sep: string, width: n
     }
     if (line) lines.push(line);
     line = "";
-    for (const ch of part) {
-      if (line && ctx.measureText(line + ch).width > width) {
-        lines.push(line);
-        line = "";
+    for (const piece of part.match(/[^-/]*[-/]+|[^-/]+/g) ?? []) {
+      if (ctx.measureText(line + piece).width <= width) {
+        line += piece;
+        continue;
       }
-      line += ch;
+      if (line) lines.push(line);
+      line = "";
+      for (const ch of piece) {
+        if (line && ctx.measureText(line + ch).width > width) {
+          lines.push(line);
+          line = "";
+        }
+        line += ch;
+      }
     }
   }
   if (line) lines.push(line);
@@ -183,6 +191,8 @@ export function videoType(): string | null {
 }
 
 export const NO_MP4 = "This browser can't record an MP4 video. Try Chrome or Safari.";
+/** A hidden page draws no frames, so the video would skip what played meanwhile: the recording stops instead. */
+export const HIDDEN = "The recording stopped because the page went to the background. Keep it open while it records.";
 
 /** Records the story on `canvas` in real time and resolves with the MP4. `onProgress` gets how much is done (0..1) every
  *  frame; aborting `signal` stops the recording and rejects. */
@@ -203,8 +213,15 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
   const total = videoMs(cards);
   return new Promise((resolve, reject) => {
     let frame = 0;
+    let hidden = false;
+    const hide = () => {
+      if (!document.hidden || rec.state === "inactive") return;
+      hidden = true;
+      rec.stop();
+    };
     const end = () => {
       cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", hide);
       for (const t of stream.getTracks()) t.stop();
     };
     rec.ondataavailable = (e) => {
@@ -213,6 +230,7 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
     rec.onstop = () => {
       end();
       if (signal?.aborted) reject(signal.reason);
+      else if (hidden) reject(new Error(HIDDEN));
       else resolve(new Blob(parts, { type: "video/mp4" }));
     };
     rec.onerror = () => {
@@ -220,6 +238,7 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
       reject(new Error("The recording stopped: the browser couldn't encode the video."));
     };
     signal?.addEventListener("abort", () => rec.state !== "inactive" && rec.stop(), { once: true });
+    document.addEventListener("visibilitychange", hide);
     rec.start();
     const start = performance.now();
     const tick = () => {

@@ -184,13 +184,19 @@ function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: st
     <Dialog title="Save video" size="sm" onClose={onClose} data-recap-save className="flex flex-col items-center gap-4 p-5">
       <canvas ref={canvas} width={VIDEO_W} height={VIDEO_H} aria-hidden className="aspect-[9/16] h-[min(50vh,400px)] rounded-xl border border-line bg-ink-850" />
       <div className="w-full space-y-2">
-        {err ? (
-          <p className="text-[13px] text-bad">Couldn't record the video: {err}</p>
-        ) : file ? (
-          <p className="text-[13px] text-fg-2">
-            Your video is ready: <span className="font-mono">{VIDEO_W}×{VIDEO_H}</span>, <span className="font-mono">{secs}s</span>, no sound.
-          </p>
-        ) : (
+        {/* Announced when it lands: ready, or why it stopped. The meter isn't, or every percent would be read out. */}
+        <div role="status" data-status>
+          {err ? (
+            <p className="text-[13px] text-bad">Couldn't record the video: {err}</p>
+          ) : (
+            file && (
+              <p className="text-[13px] text-fg-2">
+                Your video is ready: <span className="font-mono">{VIDEO_W}×{VIDEO_H}</span>, <span className="font-mono">{secs}s</span>, no sound.
+              </p>
+            )
+          )}
+        </div>
+        {!err && !file && (
           <>
             <p className="text-[13px] text-fg-2">
               Recording the story as it plays… <span data-done className="font-mono">{done}%</span>
