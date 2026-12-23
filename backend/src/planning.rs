@@ -22285,6 +22285,7 @@ pub(crate) mod tests {
         let woken = st.rt.lock().unwrap().grill_queued.get(&d.id).cloned().unwrap_or_default();
         assert!(woken[0].contains("[UI grill: the user started it with /grill-ui #42, to decide the screens of ticket #42 “Store” (https://github.com/octo/hash-ticket/issues/42), a ticket of spec #40 “Rounds”"), "{}", woken[0]);
         assert!(woken[0].contains("Its UI section goes on this ticket only: leave the spec as it is. The spec's mockups already use `home.png`: give this ticket's mockups other names."), "{}", woken[0]);
+        assert!(woken[0].contains("read it as a fact plus only the screens the ticket changes, and draw: don't sweep the UI with sub-agents") && woken[0].contains("If it has none, look at its existing UI and the screens the ticket changes with your sub-agents"), "{}", woken[0]);
         // Its runs get the instructions for one ticket.
         let brief = crate::grill::with_brief(&st, &d.id, "round 1".into());
         assert!(brief.starts_with(&crate::grill::ui_brief(crate::grill::UI_TICKET)), "{brief}");
