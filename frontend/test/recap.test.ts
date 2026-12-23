@@ -82,6 +82,8 @@ async function render(el: ReactNode) {
 }
 
 const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
+/** The click a mouse or a finger makes on release: a browser gives it a detail of 1, a keyboard's click 0. */
+const pointerClick = (el: Element) => act(async () => void el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, detail: 1 })));
 
 test("Play runs the story: the right half goes on, the left half back, the bars follow, and the last card plays again", async () => {
   const asked: string[] = [];
@@ -181,7 +183,7 @@ test("holding a card or pressing Space pauses it and its bar; letting go carries
   assert.equal(bar().animationPlayState, "paused");
   await tick(10_000);
   await pointer(right, "pointerup");
-  await click(right);
+  await pointerClick(right);
   assert.equal(at(), "busiest");
   await tick(3000);
   assert.equal(at(), "prs");
@@ -189,8 +191,15 @@ test("holding a card or pressing Space pauses it and its bar; letting go carries
   await pointer(right, "pointerdown");
   await tick(100);
   await pointer(right, "pointerup");
-  await click(right);
+  await pointerClick(right);
   assert.equal(at(), "issues");
+  // A hold released on another element gets no click; Enter on Next card later still goes on, the first time.
+  const left = div.querySelector('[aria-label="Previous card"]')!;
+  await pointer(left, "pointerdown");
+  await tick(400);
+  await pointer(right, "pointerup");
+  await click(right);
+  assert.equal(at(), "memories");
   unmount();
 });
 

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from "react";
 import { Play, RotateCcw, X } from "lucide-react";
 import { api } from "../lib/api";
 import { cx } from "../lib/format";
@@ -116,9 +116,10 @@ function Story({ cards, period, onClose }: { cards: Card[]; period: string; onCl
     downAt.current = null;
     setHeld(false);
   };
-  // A tap goes back or on; the release of a hold doesn't.
-  const tap = (d: number) => () => {
-    const hold = downAt.current !== null && Date.now() - downAt.current > HOLD_MS;
+  // A tap goes back or on; the release of a hold doesn't. Only a pointer's click (detail > 0) can end a hold: a press
+  // released elsewhere gets no click, so Enter or Space on a half later must not read its old start as a hold.
+  const tap = (d: number) => (e: MouseEvent) => {
+    const hold = e.detail > 0 && downAt.current !== null && Date.now() - downAt.current > HOLD_MS;
     downAt.current = null;
     if (!hold) go(d);
   };
