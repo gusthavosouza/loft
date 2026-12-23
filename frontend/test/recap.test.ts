@@ -1,6 +1,6 @@
 // Loft Recap (#1291, v0 #1287): the story's cards from the counts, and the page in jsdom with `api` stubbed: the period
 // picker, Play, the halves that go back and on, the progress bars, Play again, the empty card, holding a card, reduced
-// motion, card timing, the fixed layout, focus, and Save video's dialog.
+// motion, card timing, the fixed layout, focus, Save video's dialog, and GitHub's cards (#1295).
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -46,7 +46,10 @@ const W = {
   teams: 2,
   top_agent: { name: "Kiln Dev", count: 140 },
   top_project: { name: "kiln", count: 33 },
+  github: null,
 };
+/** The user's work on GitHub (#1295): a private repo's PRs under the name the user picked for it, "Side gig". */
+const G = { commits: 1204, prs_opened: 80, prs_merged: 66, reviews: 23, top_repos: [{ name: "kiln", count: 40 }, { name: "Side gig", count: 20 }, { name: "notes", count: 6 }] };
 const EMPTY = { ...W, runs: 0, busiest_day: null, prs_opened: 0, prs_merged: 0, issues_done: 0, memories: 0, top_agent: null, top_project: null };
 
 test("the cards play runs, the busiest day, PRs, issues, memories, the team, the top project, then the summary", () => {
@@ -297,6 +300,39 @@ test("a period with nothing in it plays one friendly card, not zeros", async () 
   assert.equal(div.querySelector("[data-value]")!.textContent, "Quiet so far");
   assert.ok(!/\b0\b/.test(div.querySelector("[data-recap-story]")!.textContent!));
   unmount();
+});
+
+test("GitHub's cards play commits, PRs opened and merged, reviews and the top repos after Loft's, under the names given", () => {
+  const c = lib.cards({ ...W, github: G });
+  assert.deepEqual(c.map((x) => x.key), ["runs", "busiest", "prs", "issues", "memories", "team", "project", "commits", "github-prs", "reviews", "repos", "summary"]);
+  assert.deepEqual(c.slice(7, 11).map((x) => [x.value, x.line, x.sub, x.ms]), [
+    [1204, "commits on GitHub", undefined, 3000],
+    [80, "pull requests opened on GitHub", "66 merged.", 3000],
+    [23, "pull requests reviewed", undefined, 3000],
+    ["kiln", "your top repo on GitHub", "40 pull requests merged. Then Side gig (20) and notes (6).", 5000],
+  ]);
+  assert.equal(lib.cards({ ...W, github: { ...G, top_repos: [{ name: "kiln", count: 1 }] } })[10].sub, "1 pull request merged.");
+  // Nothing on GitHub: no GitHub cards. Only GitHub work: not a quiet period.
+  assert.deepEqual(lib.cards({ ...W, github: { commits: 0, prs_opened: 0, prs_merged: 0, reviews: 0, top_repos: [] } }).map((x) => x.key), lib.cards(W).map((x) => x.key));
+  assert.deepEqual(lib.cards({ ...EMPTY, github: { ...G, top_repos: [] } }).map((x) => x.key), ["runs", "prs", "issues", "memories", "team", "commits", "github-prs", "reviews", "summary"]);
+  // No cost or spend on any card.
+  assert.ok(!/\$|cost|spend|token/i.test(JSON.stringify(c)));
+});
+
+test("when GitHub can't be reached the page says GitHub numbers are missing and plays Loft's cards", async () => {
+  api.recap = async () => W;
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  assert.match(div.querySelector("[data-github-missing]")!.textContent!, /^GitHub numbers are missing/);
+  await click(find(div, "Play"));
+  assert.equal(div.querySelectorAll("[data-bar]").length, lib.cards(W).length, "Loft's cards only");
+  unmount();
+  // With GitHub's numbers the line isn't there.
+  api.recap = async () => ({ ...W, github: G });
+  const again = await render(h(RecapPage));
+  assert.equal(again.div.querySelector("[data-github-missing]"), null);
+  assert.ok(!find(again.div, "Play").disabled);
+  again.unmount();
 });
 
 test("while the numbers load the page says so, and Play waits", async () => {

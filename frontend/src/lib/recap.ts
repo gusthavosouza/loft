@@ -1,5 +1,16 @@
 // Loft Recap (#1291, v0 #1287): the story's cards from `GET /api/recap`. Counts and names only.
 
+/** The user's work on GitHub in the ticked projects' repos (#1295). */
+export type Github = {
+  commits: number;
+  prs_opened: number;
+  prs_merged: number;
+  /** Others' PRs the user reviewed, of those opened in the period. */
+  reviews: number;
+  /** Up to 3, the most merged PRs first, under the names they show as. */
+  top_repos: { name: string; count: number }[];
+};
+
 export type Period = "2w" | "month" | "year";
 
 export type Recap = {
@@ -18,6 +29,8 @@ export type Recap = {
   teams: number;
   top_agent: { name: string; count: number } | null;
   top_project: { name: string; count: number } | null;
+  /** Null when GitHub couldn't be reached: the Recap plays Loft's own cards and says GitHub's are missing. */
+  github: Github | null;
 };
 
 export const PERIODS: [Period, string][] = [
@@ -90,7 +103,9 @@ export function dayName(date: string): string {
 
 /** The cards in the order they play, then the summary; a period with nothing in it has one empty card. */
 export function cards(w: Recap): Card[] {
-  if (w.runs + w.prs_opened + w.prs_merged + w.issues_done + w.memories === 0) {
+  const g = w.github;
+  const onGithub = g ? g.commits + g.prs_opened + g.prs_merged + g.reviews : 0;
+  if (w.runs + w.prs_opened + w.prs_merged + w.issues_done + w.memories + onGithub === 0) {
     return [{ key: "empty", value: "Quiet so far", line: "Nothing ran in this period yet.", sub: "Start an agent on something, and it shows up here.", ms: SHORT_MS }];
   }
   const late = new Date(w.runs_from).getTime() > new Date(w.from).getTime();
@@ -108,6 +123,17 @@ export function cards(w: Recap): Card[] {
     ms: w.top_agent ? NAMED_MS : SHORT_MS,
   });
   if (w.top_project) out.push({ key: "project", value: w.top_project.name, line: "your top project", sub: `${num(w.top_project.count)} pull ${plural(w.top_project.count, "request", "requests")} merged.`, ms: NAMED_MS });
+  // GitHub's cards, when there's work there to tell.
+  if (g && onGithub > 0) {
+    out.push({ key: "commits", value: g.commits, line: `${plural(g.commits, "commit", "commits")} on GitHub`, ms: SHORT_MS });
+    out.push({ key: "github-prs", value: g.prs_opened, line: `pull ${plural(g.prs_opened, "request", "requests")} opened on GitHub`, sub: `${num(g.prs_merged)} merged.`, ms: SHORT_MS });
+    out.push({ key: "reviews", value: g.reviews, line: `pull ${plural(g.reviews, "request", "requests")} reviewed`, ms: SHORT_MS });
+    const [top, ...rest] = g.top_repos;
+    if (top) {
+      const then = rest.length ? ` Then ${rest.map((r) => `${r.name} (${num(r.count)})`).join(" and ")}.` : "";
+      out.push({ key: "repos", value: top.name, line: "your top repo on GitHub", sub: `${num(top.count)} pull ${plural(top.count, "request", "requests")} merged.${then}`, ms: NAMED_MS });
+    }
+  }
   out.push({ key: "summary", value: "That's the recap", line: `${num(w.runs)} ${plural(w.runs, "run", "runs")} · ${num(w.prs_merged)} merged · ${num(w.issues_done)} ${plural(w.issues_done, "issue", "issues")} done`, ms: SHORT_MS });
   return out;
 }

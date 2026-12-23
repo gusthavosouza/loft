@@ -1,11 +1,12 @@
 //! Loft Recap (#1291, v0 #1287): a short story of Loft's own numbers for the last 2 weeks, this month or this year, from
 //! Loft's database only. Counts and names only: no cost, spend, tokens or message text.
 //! It counts the projects the user ticks (#1294): a private one shows only under the name the user gives it.
+//! GitHub-wide numbers (#1295) come from GitHub's search for the ticked projects' repos, cached for an hour.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use axum::Json;
 use axum::extract::{Query, State};
 use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
@@ -21,7 +22,7 @@ pub struct Day {
     pub runs: i64,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize, PartialEq, Clone)]
 pub struct Named {
     pub name: String,
     pub count: i64,
@@ -49,6 +50,20 @@ pub struct Recap {
     pub top_agent: Option<Named>,
     /// The repo with the most merged PRs.
     pub top_project: Option<Named>,
+    /// The user's work on GitHub in the ticked projects' repos. None when GitHub couldn't be reached.
+    pub github: Option<Github>,
+}
+
+/// The user's work on GitHub in the ticked repos over the period, whoever did it there (Loft's agents or not).
+#[derive(Debug, Serialize, PartialEq, Clone, Default)]
+pub struct Github {
+    pub commits: i64,
+    pub prs_opened: i64,
+    pub prs_merged: i64,
+    /// Others' PRs the user reviewed, of those opened in the period (GitHub's search has no review date).
+    pub reviews: i64,
+    /// Up to 3 repos with the most of the user's PRs merged, under the names they show as.
+    pub top_repos: Vec<Named>,
 }
 
 /// One of the user's Loft projects in the Recap's checklist.
@@ -237,7 +252,88 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
         teams,
         top_agent,
         top_project,
+        github: None,
     }))
+}
+
+/// How long the Recap's GitHub numbers are reused for the same period and repos.
+const GITHUB_TTL: Duration = Duration::from_secs(3600);
+/// The most results GitHub's search lists for one query, however many it counts.
+const SEARCH_CAP: i64 = 1000;
+const PER_PAGE: i64 = 100;
+
+/// A search for `q` over `field` from `from` to `to` (Unix seconds, both included), one page of it.
+pub(crate) fn search_path(kind: &str, q: &str, field: &str, from: i64, to: i64, per_page: i64, page: i64) -> String {
+    let at = |s: i64| DateTime::from_timestamp(s, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S+00:00").to_string();
+    format!("/search/{kind}?q={}&per_page={per_page}&page={page}", crate::workflows::encode(&format!("{q} {field}:{}..{}", at(from), at(to))))
+}
+
+/// How many results a search finds. GitHub counts all of them, though it lists only the first 1,000.
+async fn total(state: &AppState, kind: &str, q: &str, field: &str, from: i64, to: i64) -> Result<i64> {
+    let v = crate::github::get(state, &search_path(kind, q, field, from, to, 1, 1)).await?;
+    v["total_count"].as_i64().ok_or_else(|| anyhow!("GitHub's search gave no count"))
+}
+
+/// The repo (`owner/repo`, lowercase) of every PR a search finds merged from `from` to `to`. A range that finds more than
+/// GitHub lists is split in two halves by date, again and again, so every one is listed.
+async fn merged_repos(state: &AppState, q: &str, from: i64, to: i64) -> Result<Vec<String>> {
+    let (mut out, mut ranges) = (vec![], vec![(from, to)]);
+    while let Some((a, b)) = ranges.pop() {
+        for page in 1..=SEARCH_CAP / PER_PAGE {
+            let v = crate::github::get(state, &search_path("issues", q, "merged", a, b, PER_PAGE, page)).await?;
+            let found = v["total_count"].as_i64().ok_or_else(|| anyhow!("GitHub's search gave no count"))?;
+            if page == 1 && found > SEARCH_CAP && b > a {
+                let mid = a + (b - a) / 2;
+                ranges.extend([(mid + 1, b), (a, mid)]);
+                break;
+            }
+            let items = v["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+            out.extend(items.iter().filter_map(|i| Some(i["repository_url"].as_str()?.split("/repos/").nth(1)?.to_lowercase())));
+            if (items.len() as i64) < PER_PAGE || page * PER_PAGE >= found {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The user's work on GitHub in the `ticked` projects' repos from `from` to `now`, asked of GitHub once an hour for the
+/// same period and repos. Each number is one search over all the repos; only the merged PRs are listed, for the top repos.
+pub async fn github(state: &AppState, period: &str, from: DateTime<Local>, now: DateTime<Local>, ticked: &HashMap<String, Ticked>) -> Result<Github> {
+    let shown_by_repo: HashMap<&str, &str> = ticked.values().filter_map(|t| Some((t.repo.as_deref()?, t.shown.as_str()))).collect();
+    if shown_by_repo.is_empty() {
+        return Ok(Github::default());
+    }
+    let login = crate::planning::login(state).await.map_err(|e| anyhow!(e))?;
+    let mut repos: Vec<&str> = shown_by_repo.keys().copied().collect();
+    repos.sort();
+    let key = format!("{login}\n{period}\n{}", repos.join("\n"));
+    if let Some((at, g)) = state.repos.recap.lock().unwrap().get(&key)
+        && at.elapsed() < GITHUB_TTL
+    {
+        return Ok(g.clone());
+    }
+    let repos = repos.iter().map(|r| format!("repo:{r}")).collect::<Vec<_>>().join(" ");
+    let (lo, hi) = (from.timestamp(), now.timestamp());
+    let (commits_q, mine, reviewed) = (format!("author:{login} {repos}"), format!("type:pr author:{login} {repos}"), format!("type:pr reviewed-by:{login} -author:{login} {repos}"));
+    let (commits, prs_opened, reviews, merged) = tokio::try_join!(
+        total(state, "commits", &commits_q, "author-date", lo, hi),
+        total(state, "issues", &mine, "created", lo, hi),
+        total(state, "issues", &reviewed, "created", lo, hi),
+        merged_repos(state, &mine, lo, hi),
+    )?;
+    let mut by_repo = BTreeMap::<&str, i64>::new();
+    for slug in &merged {
+        if let Some(shown) = shown_by_repo.get(slug.as_str()) {
+            *by_repo.entry(shown).or_default() += 1;
+        }
+    }
+    let mut top_repos: Vec<Named> = by_repo.into_iter().map(|(name, count)| Named { name: name.to_string(), count }).collect();
+    top_repos.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
+    top_repos.truncate(3);
+    let g = Github { commits, prs_opened, prs_merged: merged.len() as i64, reviews, top_repos };
+    state.repos.recap.lock().unwrap().insert(key, (Instant::now(), g.clone()));
+    Ok(g)
 }
 
 #[derive(Deserialize)]
@@ -252,7 +348,11 @@ pub async fn get(State(state): State<AppState>, Query(q): Query<Period>) -> ApiR
     let period = q.period.as_deref().unwrap_or("2w");
     let picks = q.projects.as_deref().map(serde_json::from_str::<Vec<Pick>>).transpose().map_err(|_| bad("projects must be a list of {name, as}"))?;
     let ticked = ticked(&state, picks).await?;
-    recap(&state, period, Local::now(), &ticked)?.map(Json).ok_or_else(|| bad("period must be 2w, month or year"))
+    let now = Local::now();
+    let (Some(mut r), Some(from)) = (recap(&state, period, now, &ticked)?, start(period, now)) else { return Err(bad("period must be 2w, month or year")) };
+    // Without GitHub the Recap still plays Loft's own numbers, and says GitHub's are missing.
+    r.github = github(&state, period, from, now, &ticked).await.inspect_err(|e| tracing::warn!("recap: no GitHub numbers: {e}")).ok();
+    Ok(Json(r))
 }
 
 /// `GET /api/recap/projects`: the checklist, every Loft project with whether it's private or an organisation's.
@@ -545,9 +645,144 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["agents", "busiest_day", "count", "date", "from", "issues_done", "memories", "name", "period", "prs_merged", "prs_opened", "runs", "runs", "runs_from", "teams", "to", "top_agent", "top_project"]
+            ["agents", "busiest_day", "count", "date", "from", "github", "issues_done", "memories", "name", "period", "prs_merged", "prs_opened", "runs", "runs", "runs_from", "teams", "to", "top_agent", "top_project"]
         );
         assert!(!v.to_string().contains("9.5"), "{v}");
+    }
+
+    /// Search results whose PRs are in `repo`, as GitHub lists them.
+    fn found(repo: &str, n: usize) -> Vec<serde_json::Value> {
+        vec![json!({ "repository_url": format!("https://api.github.com/repos/{repo}") }); n]
+    }
+
+    /// Serves the API on a free port; its base URL.
+    async fn serve(st: &AppState) -> String {
+        let app = axum::Router::new().nest("/api", crate::api_routes()).with_state(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    /// Each number is one search over every ticked repo, by the user's login, over the period: commits by author date,
+    /// PRs opened by creation, others' PRs reviewed, and merged PRs listed for the top repos (at most 3, by count).
+    #[tokio::test]
+    async fn github_numbers_are_one_search_each_over_the_ticked_repos() {
+        let st = crate::tasks::tests::state();
+        let fake = crate::github::tests::own_fake(&st);
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
+        let (from, now) = (local(2026, 12, 1, 0), local(2026, 12, 21, 15));
+        let (lo, hi) = (from.timestamp(), now.timestamp());
+        let repos = "repo:octo/a repo:octo/b repo:octo/c repo:octo/d";
+        let mine = format!("type:pr author:octo-me {repos}");
+        fake.route("GET", &search_path("commits", &format!("author:octo-me {repos}"), "author-date", lo, hi, 1, 1), 200, json!({ "total_count": 1204, "items": [] }));
+        fake.route("GET", &search_path("issues", &mine, "created", lo, hi, 1, 1), 200, json!({ "total_count": 64, "items": [] }));
+        fake.route("GET", &search_path("issues", &format!("type:pr reviewed-by:octo-me -author:octo-me {repos}"), "created", lo, hi, 1, 1), 200, json!({ "total_count": 23, "items": [] }));
+        let merged = [found("octo/b", 5), found("octo/a", 3), found("octo/d", 3), found("octo/c", 1)].concat();
+        fake.route("GET", &search_path("issues", &mine, "merged", lo, hi, 100, 1), 200, json!({ "total_count": 12, "items": merged }));
+
+        let g = github(&st, "month", from, now, &public(&["a", "b", "c", "d"])).await.unwrap();
+        let named = |n: &str, c: i64| Named { name: n.into(), count: c };
+        assert_eq!(g, Github { commits: 1204, prs_opened: 64, prs_merged: 12, reviews: 23, top_repos: vec![named("b", 5), named("a", 3), named("d", 3)] });
+        assert_eq!(fake.seen("/search").len(), 4);
+        // No GitHub repo ticked: nothing to ask.
+        assert_eq!(github(&st, "month", from, now, &HashMap::new()).await.unwrap(), Github::default());
+    }
+
+    /// A period whose merged PRs are more than GitHub's search lists (1,000) is split in halves by date until each lists
+    /// whole, so every PR counts.
+    #[tokio::test]
+    async fn a_period_with_more_than_1000_merged_prs_is_split_by_date_and_counts_them_all() {
+        let st = crate::tasks::tests::state();
+        let fake = crate::github::tests::own_fake(&st);
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
+        let (from, now) = (local(2026, 1, 1, 0), local(2026, 12, 21, 15));
+        let (lo, hi) = (from.timestamp(), now.timestamp());
+        let mid = lo + (hi - lo) / 2;
+        let mine = "type:pr author:octo-me repo:octo/kiln repo:octo/notes";
+        // The other searches find nothing.
+        fake.route("GET", "/search/commits", 200, json!({ "total_count": 0 }));
+        fake.route("GET", "/search/issues", 200, json!({ "total_count": 0, "items": [] }));
+        // The whole year finds 1,500: more than one search lists. Its halves find 700 (kiln) and 800 (notes).
+        fake.route("GET", &search_path("issues", mine, "merged", lo, hi, 100, 1), 200, json!({ "total_count": 1500, "items": found("octo/kiln", 100) }));
+        for (a, b, repo, n) in [(lo, mid, "octo/kiln", 700), (mid + 1, hi, "octo/notes", 800)] {
+            for page in 1..=n / 100 {
+                fake.route("GET", &search_path("issues", mine, "merged", a, b, 100, page), 200, json!({ "total_count": n, "items": found(repo, 100) }));
+            }
+        }
+        let g = github(&st, "year", from, now, &public(&["kiln", "notes"])).await.unwrap();
+        assert_eq!(g.prs_merged, 1500);
+        assert_eq!(g.top_repos, vec![Named { name: "notes".into(), count: 800 }, Named { name: "kiln".into(), count: 700 }]);
+        assert_eq!(fake.seen("/search/issues").iter().filter(|s| s.path.contains("merged")).count(), 1 + 7 + 8, "the year once, then each half page by page");
+    }
+
+    /// Through the API with a fake GitHub: a second open within the hour doesn't ask GitHub again (another period does);
+    /// a ticked private repo's PRs count under its picked name, and neither its real name nor any cost is in the answer.
+    #[tokio::test]
+    async fn github_numbers_are_cached_an_hour_and_name_a_private_repo_only_as_picked() {
+        let st = crate::tasks::tests::state();
+        let fake = crate::github::tests::own_fake(&st);
+        crate::mirror::tests::project(&st, "kiln", Some("https://github.com/octo/kiln.git"));
+        crate::mirror::tests::project(&st, "secret-sauce", Some("git@github.com:acme-corp/secret-sauce.git"));
+        crate::mirror::tests::project(&st, "notes", Some("https://github.com/octo/notes.git"));
+        fake.route("GET", "/repos/octo/kiln", 200, json!({ "private": false, "owner": { "type": "User" } }));
+        fake.route("GET", "/repos/octo/notes", 200, json!({ "private": false, "owner": { "type": "User" } }));
+        fake.route("GET", "/repos/acme-corp/secret-sauce", 200, json!({ "private": true, "owner": { "type": "Organization" } }));
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
+        fake.route("GET", "/search/commits", 200, json!({ "total_count": 9 }));
+        fake.route("GET", "/search/issues", 200, json!({ "total_count": 3, "items": ([found("acme-corp/secret-sauce", 2), found("octo/kiln", 1)].concat()) }));
+        let base = serve(&st).await;
+        let recap = |period: &str, picks: serde_json::Value| {
+            let url = reqwest::Url::parse_with_params(&format!("{base}/recap"), &[("period", period.to_string()), ("projects", picks.to_string())]).unwrap();
+            async move { reqwest::Client::new().get(url).send().await.unwrap().text().await.unwrap() }
+        };
+        let picks = json!([{ "name": "kiln" }, { "name": "secret-sauce", "as": "Side gig" }]);
+
+        let body = recap("2w", picks.clone()).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["github"],
+            json!({ "commits": 9, "prs_opened": 3, "prs_merged": 3, "reviews": 3, "top_repos": [{ "name": "Side gig", "count": 2 }, { "name": "kiln", "count": 1 }] })
+        );
+        let lower = body.to_lowercase();
+        assert!(!["secret", "sauce", "acme", "cost", "spend", "token", "usd"].iter().any(|w| lower.contains(w)), "{body}");
+        // GitHub was asked for the ticked repos only: the private one under its real name, notes not at all.
+        let asked = fake.seen("/search");
+        assert_eq!(asked.len(), 4);
+        assert!(asked.iter().all(|s| s.path.contains("repo%3Aacme-corp/secret-sauce") && s.path.contains("repo%3Aocto/kiln") && !s.path.contains("notes")), "{asked:?}");
+
+        // Opened again, renamed: the same repos, so GitHub isn't asked again, and the new name shows.
+        let v: serde_json::Value = serde_json::from_str(&recap("2w", json!([{ "name": "kiln" }, { "name": "secret-sauce", "as": "Day job" }])).await).unwrap();
+        assert_eq!(v["github"]["commits"], json!(9));
+        assert_eq!(fake.seen("/search").len(), 4, "cached for the hour");
+        // Another period, or other repos, is asked for.
+        recap("month", picks.clone()).await;
+        assert_eq!(fake.seen("/search").len(), 8);
+        recap("2w", json!([{ "name": "kiln" }])).await;
+        assert_eq!(fake.seen("/search").len(), 12);
+    }
+
+    /// When GitHub can't be reached the Recap still answers Loft's own numbers, with no GitHub numbers; the next open
+    /// asks again.
+    #[tokio::test]
+    async fn without_github_the_recap_has_loft_s_numbers_and_no_github_ones() {
+        let st = crate::tasks::tests::state();
+        let fake = crate::github::tests::own_fake(&st);
+        crate::mirror::tests::project(&st, "kiln", Some("https://github.com/octo/kiln.git"));
+        fake.route("GET", "/repos/octo/kiln", 200, json!({ "private": false, "owner": { "type": "User" } }));
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
+        fake.route("GET", "/search/commits", 502, json!({ "message": "Bad Gateway" }));
+        fake.route("GET", "/search/issues", 200, json!({ "total_count": 0, "items": [] }));
+        for a in st.db.list_agents().unwrap() {
+            st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, ?2)", params![utc(Local::now() - chrono::Duration::hours(1)), a.id]).unwrap();
+        }
+        let base = serve(&st).await;
+        let get = || async { reqwest::Client::new().get(format!("{base}/recap?period=2w")).send().await.unwrap().json::<serde_json::Value>().await.unwrap() };
+        let v = get().await;
+        assert_eq!((&v["runs"], &v["github"]), (&json!(1), &json!(null)));
+        let commits = fake.seen("/search/commits").len();
+        get().await;
+        assert_eq!(fake.seen("/search/commits").len(), commits + 1, "a failure isn't kept");
     }
 
     /// `/api/recap` answers what `/api/wrapped` did, and `/api/wrapped` is gone.

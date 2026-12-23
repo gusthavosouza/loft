@@ -16,7 +16,7 @@ const HOLD_MS = 250;
 const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 /** Loft Recap (#1291, v0 #1287): pick a period and the projects (#1294), press Play, and a short story of Loft's own
- *  numbers plays card by card. */
+ *  numbers and the user's work on GitHub (#1295) plays card by card. */
 export default function RecapPage() {
   const [period, setPeriod] = useState<Period>("2w");
   const [projects, setProjects] = useState<RecapProject[] | null>(null);
@@ -89,7 +89,7 @@ export default function RecapPage() {
       <PageHeader
         title="Loft Recap"
         back={{ to: "/stats", label: "Stats" }}
-        subtitle="A short story of what you and your agents did in Loft. Counts only: no spend."
+        subtitle="A short story of what you and your agents did in Loft and on GitHub. Counts only: no spend."
         actions={
           <div className="flex gap-2">
             <button type="button" className="btn inline-flex items-center gap-1.5" disabled={!savable} onClick={() => setSaving(true)}>
@@ -116,8 +116,10 @@ export default function RecapPage() {
         <p data-none className="text-[13px] text-fg-2">Tick at least one project to make a Recap.</p>
       ) : err ? (
         <p className="text-[13px] text-bad">Couldn't load the numbers: {err}</p>
+      ) : !recap ? (
+        <p data-counting className="text-[13px] text-fg-3">Counting…</p>
       ) : (
-        !recap && <p data-counting className="text-[13px] text-fg-3">Counting…</p>
+        recap.github === null && <p data-github-missing className="text-[13px] text-fg-2">GitHub numbers are missing: Loft couldn't reach GitHub, so the Recap plays Loft's own. Open it again later to add them.</p>
       )}
       {playing && story && <Story key={period} cards={story} period={shown} onClose={() => setPlaying(false)} />}
       {saving && story && <SaveVideo cards={story} period={shown} name={`loft-recap-${period}`} onClose={() => setSaving(false)} />}
