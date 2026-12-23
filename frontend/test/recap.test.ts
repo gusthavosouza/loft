@@ -197,6 +197,29 @@ test("typing a private project's name keeps the numbers and Play on screen, and 
   localStorage.clear();
 });
 
+test("when the numbers for a new name don't load, Play and Save video wait: no card keeps the old name", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  localStorage.setItem("loft.recap.projects", JSON.stringify({ "secret-sauce": { on: true, as: "Acme Corp" } }));
+  api.recapProjects = async () => [{ name: "secret-sauce", private: true, org: false }];
+  let fail = false;
+  api.recap = async (_p: string, projects: { as?: string }[]) => {
+    if (fail) throw new Error("offline");
+    const name = projects[0].as ?? "a private project";
+    return { ...W, top_agent: { name: `An agent on ${name}`, count: 140 }, top_project: { name, count: 33 } };
+  };
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  assert.ok(!find(div, "Play").disabled, "the numbers for Acme Corp are in");
+  fail = true;
+  await type(div.querySelector('[data-project="secret-sauce"] input.input')!, "Side gig");
+  await act(async () => t.mock.timers.tick(600));
+  assert.match(div.textContent!, /Couldn't load the numbers: offline/);
+  assert.ok(find(div, "Play").disabled && find(div, "Save video").disabled, "nothing to play under the name typed before");
+  unmount();
+  api.recapProjects = async () => [];
+  localStorage.clear();
+});
+
 test("with no project ticked the page says to tick one, and Play waits", async () => {
   localStorage.setItem("loft.recap.projects", JSON.stringify({ kiln: { on: false } }));
   api.recapProjects = async () => [{ name: "kiln", private: false, org: false }];
