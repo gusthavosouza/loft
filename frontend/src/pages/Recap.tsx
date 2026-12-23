@@ -56,7 +56,12 @@ export default function RecapPage() {
     api
       .recap(period, JSON.parse(counted))
       .then((w) => live && setData({ key: key!, recap: w }))
-      .catch((e) => live && setErr(errorText(e)));
+      .catch((e) => {
+        if (!live) return;
+        // The numbers on screen may be for a name typed before: they're no longer what the user asked for.
+        setData(null);
+        setErr(errorText(e));
+      });
     return () => {
       live = false;
     };
