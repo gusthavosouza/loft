@@ -24,8 +24,8 @@ export default function RecapPage() {
   const [choices, setChoices] = useState(savedChoices);
   // The choices the numbers are asked for: a tick at once, a typed name once typing pauses or the field is left.
   const [sent, setSent] = useState(choices);
-  // The numbers, and the period and ticked projects they're for.
-  const [data, setData] = useState<{ key: string; recap: Recap } | null>(null);
+  // The numbers, the period and ticked projects they're for, and the names they were counted under.
+  const [data, setData] = useState<{ key: string; counted: string; recap: Recap } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -55,7 +55,7 @@ export default function RecapPage() {
     setErr(null);
     api
       .recap(period, JSON.parse(counted))
-      .then((w) => live && setData({ key: key!, recap: w }))
+      .then((w) => live && setData({ key: key!, counted, recap: w }))
       .catch((e) => {
         if (!live) return;
         // The numbers on screen may be for a name typed before: they're no longer what the user asked for.
@@ -69,6 +69,9 @@ export default function RecapPage() {
   const recap = data && data.key === key && !none ? data.recap : null;
   // One list for both, so the recording doesn't start again when the page draws again.
   const story = useMemo(() => recap && cards(recap), [recap]);
+  // Play may show the name before while a new one is on its way, but a video keeps it: Save waits for the numbers
+  // counted under the names on screen.
+  const savable = !!story && data!.counted === JSON.stringify(picks(projects!, choices));
   const shown = PERIODS.find(([p]) => p === period)![1];
   const choose = (name: string, c: Choice) => {
     const next = { ...choices, [name]: c };
@@ -89,7 +92,7 @@ export default function RecapPage() {
         subtitle="A short story of what you and your agents did in Loft. Counts only: no spend."
         actions={
           <div className="flex gap-2">
-            <button type="button" className="btn inline-flex items-center gap-1.5" disabled={!story} onClick={() => setSaving(true)}>
+            <button type="button" className="btn inline-flex items-center gap-1.5" disabled={!savable} onClick={() => setSaving(true)}>
               <Download className="size-3.5" aria-hidden /> Save video
             </button>
             <button ref={play} type="button" className="btn btn-primary inline-flex items-center gap-1.5" disabled={!story} onClick={() => setPlaying(true)}>

@@ -220,6 +220,33 @@ test("when the numbers for a new name don't load, Play and Save video wait: no c
   localStorage.clear();
 });
 
+test("while a new name's numbers are on their way, Save video waits; Play still plays the ones on screen", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  localStorage.setItem("loft.recap.projects", JSON.stringify({ "secret-sauce": { on: true, as: "Acme Corp" } }));
+  api.recapProjects = async () => [{ name: "secret-sauce", private: true, org: false }];
+  let land: (() => void) | null = null;
+  api.recap = async (_p: string, projects: { as?: string }[]) => {
+    const name = projects[0].as ?? "a private project";
+    const answer = { ...W, top_agent: { name: `An agent on ${name}`, count: 140 }, top_project: { name, count: 33 } };
+    if (name === "Acme Corp") return answer;
+    return new Promise((r) => (land = () => r(answer)));
+  };
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  assert.ok(!find(div, "Save video").disabled, "the numbers for Acme Corp are in");
+  await type(div.querySelector('[data-project="secret-sauce"] input.input')!, "Side gig");
+  assert.ok(find(div, "Save video").disabled, "off while typing pauses");
+  assert.ok(!find(div, "Play").disabled, "Play stays on");
+  await act(async () => t.mock.timers.tick(600));
+  assert.ok(land, "the new name was sent");
+  assert.ok(find(div, "Save video").disabled, "off while the answer is on its way");
+  await act(async () => land!());
+  assert.ok(!find(div, "Save video").disabled, "on again once the numbers for Side gig are in");
+  unmount();
+  api.recapProjects = async () => [];
+  localStorage.clear();
+});
+
 test("with no project ticked the page says to tick one, and Play waits", async () => {
   localStorage.setItem("loft.recap.projects", JSON.stringify({ kiln: { on: false } }));
   api.recapProjects = async () => [{ name: "kiln", private: false, org: false }];
