@@ -3,7 +3,7 @@ import { Play, RotateCcw, X } from "lucide-react";
 import { api } from "../lib/api";
 import { cx } from "../lib/format";
 import { errorText } from "../lib/useAction";
-import { cards, num, PERIODS, type Card, type Period, type Recap } from "../lib/recap";
+import { cards, choiceOf, num, PERIODS, picks, PRIVATE_NAME, saveChoices, savedChoices, type Card, type Choice, type Period, type Recap, type RecapProject } from "../lib/recap";
 import { useCountUp } from "../hooks/useCountUp";
 import { useDialogKeys } from "../components/Dialog";
 import { PageHeader } from "../components/PageHeader";
@@ -14,26 +14,44 @@ const HOLD_MS = 250;
 
 const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-/** Loft Recap (#1291, v0 #1287): pick a period, press Play, and a short story of Loft's own numbers plays card by card. */
+/** Loft Recap (#1291, v0 #1287): pick a period and the projects (#1294), press Play, and a short story of Loft's own
+ *  numbers plays card by card. */
 export default function RecapPage() {
   const [period, setPeriod] = useState<Period>("2w");
+  const [projects, setProjects] = useState<RecapProject[] | null>(null);
+  const [choices, setChoices] = useState(savedChoices);
   const [data, setData] = useState<Recap | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const play = useRef<HTMLButtonElement>(null);
   const played = useRef(false);
   useEffect(() => {
+    api
+      .recapProjects()
+      .then(setProjects)
+      .catch((e) => setErr(errorText(e)));
+  }, []);
+  // The ticked projects, as the API takes them: the numbers are read again when they change.
+  const counted = projects && JSON.stringify(picks(projects, choices));
+  useEffect(() => {
+    if (!counted) return;
     let live = true;
     setData(null);
     setErr(null);
     api
-      .recap(period)
+      .recap(period, JSON.parse(counted))
       .then((w) => live && setData(w))
       .catch((e) => live && setErr(errorText(e)));
     return () => {
       live = false;
     };
-  }, [period]);
+  }, [period, counted]);
+  const choose = (name: string, c: Choice) =>
+    setChoices((all) => {
+      const next = { ...all, [name]: c };
+      saveChoices(next);
+      return next;
+    });
   // Focus goes back to Play when the story closes, also where a click doesn't focus the button (Safari).
   useEffect(() => {
     if (playing) played.current = true;
@@ -54,10 +72,46 @@ export default function RecapPage() {
       <div className="self-start">
         <Segmented label="Period" value={period} onChange={(p) => setPeriod(p)} options={PERIODS} />
       </div>
+      {projects && projects.length > 0 && <Checklist projects={projects} choices={choices} onChange={choose} />}
       {err && <p className="text-[13px] text-bad">Couldn't load the numbers: {err}</p>}
       {!data && !err && <p data-counting className="text-[13px] text-fg-3">Counting…</p>}
       {playing && data && <Story key={period} cards={cards(data)} period={PERIODS.find(([p]) => p === period)![1]} onClose={() => setPlaying(false)} />}
     </div>
+  );
+}
+
+/** The projects the Recap counts. Private and organisation ones start unticked; a ticked private one asks for the name it
+ *  shows as on the cards. */
+function Checklist({ projects, choices, onChange }: { projects: RecapProject[]; choices: Record<string, Choice>; onChange: (name: string, c: Choice) => void }) {
+  return (
+    <section data-recap-projects aria-labelledby="recap-projects" className="panel space-y-3 p-5">
+      <div className="space-y-1">
+        <h2 id="recap-projects" className="eyebrow">
+          Projects
+        </h2>
+        <p className="text-[13px] text-fg-2">The Recap counts the ticked ones. A private project shows only under the name you give it.</p>
+      </div>
+      <ul className="space-y-2">
+        {projects.map((p) => {
+          const c = choiceOf(p, choices);
+          return (
+            <li key={p.name} data-project={p.name}>
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-ink-900 px-3 py-2 text-[13.5px] max-md:min-h-11">
+                <input type="checkbox" checked={c.on} onChange={() => onChange(p.name, { ...c, on: !c.on })} className="accent-[var(--color-accent)]" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{p.name}</span>
+                {(p.private || p.org) && <span className="chip ml-auto shrink-0">{p.private ? "Private" : "Organisation"}</span>}
+              </label>
+              {p.private && c.on && (
+                <label className="mt-1.5 flex items-center gap-2 pl-8 text-[12.5px] text-fg-3">
+                  <span className="shrink-0">Shows as</span>
+                  <input className="input max-w-xs" value={c.as ?? ""} placeholder={PRIVATE_NAME} maxLength={60} onChange={(e) => onChange(p.name, { ...c, as: e.target.value })} />
+                </label>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

@@ -26,6 +26,48 @@ export const PERIODS: [Period, string][] = [
   ["year", "This year"],
 ];
 
+/** One of the user's Loft projects in the checklist (`GET /api/recap/projects`). Private: on GitHub, or with no GitHub repo. */
+export type RecapProject = { name: string; private: boolean; org: boolean };
+
+/** The user's choice for one project, remembered in this browser: ticked or not, and for a private one the name it shows as. */
+export type Choice = { on: boolean; as?: string };
+
+/** What a ticked private project shows as when the user gives it no name (the API's default too). */
+export const PRIVATE_NAME = "a private project";
+
+const CHOICES_KEY = "loft.recap.projects";
+
+/** The choices remembered in this browser, by project. */
+export function savedChoices(): Record<string, Choice> {
+  try {
+    const v = JSON.parse(localStorage.getItem(CHOICES_KEY) ?? "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveChoices(c: Record<string, Choice>) {
+  try {
+    localStorage.setItem(CHOICES_KEY, JSON.stringify(c));
+  } catch {
+    // Storage full or off: the choice holds until the page closes.
+  }
+}
+
+/** A project's choice: the one remembered, else ticked only when it's public and not an organisation's. */
+export const choiceOf = (p: RecapProject, saved: Record<string, Choice>): Choice => saved[p.name] ?? { on: !p.private && !p.org };
+
+/** What `GET /api/recap` counts: the ticked projects, a private one with the name the user gave it. */
+export function picks(projects: RecapProject[], saved: Record<string, Choice>): { name: string; as?: string }[] {
+  return projects.flatMap((p) => {
+    const c = choiceOf(p, saved);
+    if (!c.on) return [];
+    const as = p.private ? c.as?.trim() : undefined;
+    return [as ? { name: p.name, as } : { name: p.name }];
+  });
+}
+
 /** One card: a big number (counted up) or a name, the lines around it, and how long it shows (`ms`). */
 export type Card = { key: string; value: number | string; line: string; sub?: string; ms: number };
 

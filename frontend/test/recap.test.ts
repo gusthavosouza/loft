@@ -27,6 +27,7 @@ before(async () => {
   ({ api } = await vite.ssrLoadModule("/src/lib/api.ts"));
   lib = (await vite.ssrLoadModule("/src/lib/recap.ts")) as typeof lib;
   ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
+  api.recapProjects = async () => [];
 });
 after(() => vite.close());
 
@@ -119,6 +120,54 @@ test("Play runs the story: the right half goes on, the left half back, the bars 
   for (let i = 0; i < 7; i++) await click(q('[aria-label="Next card"]'));
   assert.equal(q("[data-line]")!.textContent, "1,200 runs · 51 merged · 37 issues done", "the summary writes counts as the cards do");
   unmount();
+});
+
+/** Types into a React input as a user would. */
+const type = (el: Element, text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(el, text);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+
+test("the checklist ticks public projects, leaves private and organisation ones out, asks a ticked private one's name, and remembers", async () => {
+  localStorage.clear();
+  const asked: unknown[] = [];
+  api.recapProjects = async () => [
+    { name: "kiln", private: false, org: false },
+    { name: "acme-site", private: false, org: true },
+    { name: "secret-sauce", private: true, org: true },
+  ];
+  api.recap = async (_p: string, projects: unknown) => (asked.push(projects), W);
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  let { div, unmount } = await render(h(RecapPage));
+  const row = (name: string) => div.querySelector(`[data-project="${name}"]`)!;
+  const box = (name: string) => row(name).querySelector('input[type="checkbox"]') as HTMLInputElement;
+  const named = (name: string) => row(name).querySelector("input.input") as HTMLInputElement | null;
+  const last = () => asked[asked.length - 1];
+  // Public is ticked, an organisation's and a private one aren't; each says why.
+  assert.deepEqual(["kiln", "acme-site", "secret-sauce"].map((n) => box(n).checked), [true, false, false]);
+  assert.deepEqual(["kiln", "acme-site", "secret-sauce"].map((n) => row(n).querySelector(".chip")?.textContent ?? null), [null, "Organisation", "Private"]);
+  assert.deepEqual(last(), [{ name: "kiln" }]);
+  assert.equal(named("secret-sauce"), null, "no name field while unticked");
+  // Ticked, the private one asks for its name, "a private project" until one is typed.
+  await click(box("secret-sauce"));
+  assert.equal(named("secret-sauce")!.placeholder, "a private project");
+  assert.deepEqual(last(), [{ name: "kiln" }, { name: "secret-sauce" }]);
+  await type(named("secret-sauce")!, "Side gig");
+  assert.deepEqual(last(), [{ name: "kiln" }, { name: "secret-sauce", as: "Side gig" }]);
+  // A public project never sends a name; unticking one takes it out.
+  assert.equal(named("kiln"), null);
+  await click(box("kiln"));
+  assert.deepEqual(last(), [{ name: "secret-sauce", as: "Side gig" }]);
+  unmount();
+  // Opened again, the page keeps every choice.
+  ({ div, unmount } = await render(h(RecapPage)));
+  assert.deepEqual(["kiln", "acme-site", "secret-sauce"].map((n) => box(n).checked), [false, false, true]);
+  assert.equal(named("secret-sauce")!.value, "Side gig");
+  assert.deepEqual(last(), [{ name: "secret-sauce", as: "Side gig" }]);
+  unmount();
+  api.recapProjects = async () => [];
+  localStorage.clear();
 });
 
 test("a period with nothing in it plays one friendly card, not zeros", async () => {

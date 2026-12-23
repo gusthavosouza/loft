@@ -3968,11 +3968,15 @@ impl Db {
     }
 
     /// Loft Recap: when each done Loft issue was done (its last update when it has no completion time).
-    pub fn done_times(&self) -> Result<Vec<String>> {
+    /// With each, its project ("" for none).
+    pub fn done_times(&self) -> Result<Vec<(String, String)>> {
         let c = self.0.lock().unwrap();
-        let mut st = c.prepare("SELECT COALESCE(json_extract(data, '$.completed_at'), json_extract(data, '$.updated_at')) FROM tasks WHERE json_extract(data, '$.status') = 'done'")?;
-        let rows = st.query_map([], |r| r.get::<_, Option<String>>(0))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
+        let mut st = c.prepare(
+            "SELECT COALESCE(json_extract(data, '$.completed_at'), json_extract(data, '$.updated_at')), COALESCE(json_extract(data, '$.project'), '')
+             FROM tasks WHERE json_extract(data, '$.status') = 'done'",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|(t, p)| Some((t?, p))).collect())
     }
 
     /// Loft Recap: memories saved from `since` until before `until` (RFC 3339); a new version of one isn't another.

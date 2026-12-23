@@ -159,6 +159,7 @@ fn api_routes() -> Router<AppState> {
         .route("/agents/summary", get(api::agents_summary))
         .route("/stats/weeks", get(api::stats_weeks))
         .route("/recap", get(recap::get))
+        .route("/recap/projects", get(recap::get_projects))
         .route("/agents/order", put(api::reorder_agents))
         .route("/agents/{id}", get(api::get_agent).patch(api::update_agent).delete(api::delete_agent))
         .route("/agents/{id}/workspace-size", get(api::workspace_size))
