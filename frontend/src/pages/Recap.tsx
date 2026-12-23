@@ -178,6 +178,10 @@ function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: st
   const [file, setFile] = useState<File | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
+    // New cards record again: what the recording before showed (its file, its error) no longer applies.
+    setFile(null);
+    setErr(null);
+    setDone(0);
     const stop = new AbortController();
     recordRecap(canvas.current!, cards, period, { onProgress: (k) => setDone(Math.floor(k * 100)), signal: stop.signal })
       .then((b) => setFile(new File([b], name, { type: "video/mp4" })))

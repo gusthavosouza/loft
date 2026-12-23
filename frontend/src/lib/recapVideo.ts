@@ -206,6 +206,8 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
   // The web fonts load on demand: before the first frame, or it's drawn in a fallback.
   await Promise.all([`112px ${look.serif}`, `500 22px ${look.sans}`, `15px ${look.sans}`, `11px ${look.mono}`].map((f) => document.fonts?.load(f).catch(() => {})));
   signal?.throwIfAborted();
+  // Already in the background (or sent there during the font wait): no visibilitychange will come to stop it.
+  if (document.hidden) throw new Error(HIDDEN);
   drawFrame(ctx, cards, period, 0, look);
   const stream = canvas.captureStream(30);
   const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8_000_000 });

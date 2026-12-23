@@ -450,7 +450,11 @@ test("/wrapped, the v0's address, opens the Recap at /recap", async () => {
 });
 
 test("Save video shows the recording with a moving meter, Cancel stops it, and a finished one downloads as an MP4", async () => {
-  api.recap = async () => W;
+  // A new answer each time, as the API gives.
+  api.recap = async () => ({ ...W });
+  // A ticked private project, so a new name can bring new numbers while the dialog is open.
+  localStorage.setItem("loft.recap.projects", JSON.stringify({ "secret-sauce": { on: true, as: "Acme Corp" } }));
+  api.recapProjects = async () => [{ name: "secret-sauce", private: true, org: false }];
   const proto = dom.window.HTMLCanvasElement.prototype as any;
   const ctx = new Proxy({} as any, { get: (o, k) => (k in o ? o[k] : k === "measureText" ? () => ({ width: 10, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2 }) : () => {}) });
   const stopped: string[] = [];
@@ -537,8 +541,34 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     assert.equal(button("Save"), undefined, "no Save");
     assert.equal(box()!.querySelector('[role="progressbar"]'), null);
     await click(button("Close"));
+    // Already in the background when it starts, so no visibilitychange will come: it doesn't record at all.
+    hidden = true;
+    const made = recorders.length;
+    await click(button("Save video"));
+    await frames();
+    assert.equal(recorders.length, made, "no recorder started");
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Couldn't record the video: The recording stopped because the page went to the background\./);
+    assert.equal(button("Save"), undefined, "no Save");
+    await click(button("Close"));
+    hidden = false;
+    // New numbers while the dialog is open record again: the meter is back, and the file for the name before is gone.
+    await click(button("Save video"));
+    await frames();
+    skew += 60_000;
+    await frames();
+    assert.ok(button("Save"), "the first recording finished");
+    await type(div.querySelector('[data-project="secret-sauce"] input.input')!, "Side gig");
+    await leave(div.querySelector('[data-project="secret-sauce"] input.input')!);
+    await frames();
+    assert.equal(recorders.at(-1).state, "recording", "recording again");
+    assert.equal(box()!.querySelector('[role="status"]')!.textContent, "", "no \"ready\" for the old file");
+    assert.ok(box()!.querySelector('[role="progressbar"]'), "the meter shows");
+    assert.equal(button("Save"), undefined, "no Save for the old file");
+    await click(button("Cancel"));
     unmount();
   } finally {
+    api.recapProjects = async () => [];
+    localStorage.clear();
     performance.now = real;
     anchor.click = anchorClick;
     Object.assign(proto, { getContext, captureStream });
