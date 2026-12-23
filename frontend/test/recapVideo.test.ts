@@ -121,3 +121,43 @@ test("a long name breaks after a hyphen or a slash, as the app's card does, befo
   // A piece too wide for a line still breaks between letters.
   assert.deepEqual(lines("x".repeat(50)), ["x".repeat(47), "xxx"]);
 });
+
+test("the square cut (#1297) fills a 1080×1080 frame, and every card's content stays inside it, the longest names too", () => {
+  assert.deepEqual([video.SQUARE.w, video.SQUARE.h, video.STORY.w, video.STORY.h], [1080, 1080, 1080, 1920]);
+  // Letters as wide as half their size and as tall as the font, so a 60 px name takes far more room than an 11 px label.
+  const sized = () => {
+    const f = fakeContext();
+    const at: { text: string; x: number; top: number; bottom: number; right: number }[] = [];
+    let scale = 0;
+    Object.assign(f.ctx, {
+      setTransform: (a: number) => (scale = a),
+      measureText(this: any, s: string) {
+        const px = Number(this.font.match(/(\d+)px/)[1]);
+        return { width: [...s].length * px * 0.5, fontBoundingBoxAscent: px * 0.8, fontBoundingBoxDescent: px * 0.2 };
+      },
+      fillText(this: any, text: string, x: number, y: number) {
+        const px = Number(this.font.match(/(\d+)px/)[1]);
+        at.push({ text, x, top: y - px * 0.8, bottom: y + px * 0.2, right: x + [...text].length * px * 0.5 });
+      },
+      fillRect(_x: number, _y: number, w: number, h: number) {
+        if (w > 500) assert.deepEqual([w * scale, h * scale], [1080, 1080], "the background fills the frame");
+      },
+    });
+    return { ctx: f.ctx, at };
+  };
+  // A private project's name is cut to 60 letters (recap.rs), and an agent's line names it again.
+  const long = "a-very-long-private-project-name-for-a-client-of-the-studio";
+  const cards = [
+    ...recap.cards({ ...W, busiest_day: null, runs_from: "2026-12-10T12:00:00+00:00", top_agent: { name: `An agent on ${long}`, count: 1234 } }),
+    { key: "project", value: long, line: "your top project", sub: "33 issues done.", ms: 5000 },
+  ];
+  for (const card of cards) {
+    const { ctx, at } = sized();
+    video.drawFrame(ctx, [card], "Last 12 months", 4000, LOOK, video.SQUARE);
+    assert.ok(at.length > [..."LOFT RECAP · LAST 12 MONTHS"].length, `${card.key}: its content is drawn`);
+    for (const w of at) {
+      assert.ok(w.x >= 24 && w.right <= 540 - 24, `${card.key}: "${w.text}" fits the width`);
+      assert.ok(w.top >= 24 && w.bottom <= 540 - 24, `${card.key}: "${w.text}" fits the height (${w.top}..${w.bottom})`);
+    }
+  }
+});

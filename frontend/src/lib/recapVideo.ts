@@ -1,21 +1,21 @@
-// Loft Recap's video (#1296): the story's cards drawn onto a 1080×1920 canvas and recorded in the browser to a silent MP4,
-// with the app's timing and motion: each card for its `ms`, the number counting up as `useCountUp` does, the content
-// sliding in as `.recap-in` does (index.css), the bars filling. No server and no audio track.
+// Loft Recap's video (#1296): the story's cards drawn onto a 1080×1920 canvas, or a 1080×1080 one for feeds (#1297), and
+// recorded in the browser to a silent MP4, with the app's timing and motion: each card for its `ms`, the number counting up
+// as `useCountUp` does, the content sliding in as `.recap-in` does (index.css), the bars filling. No server and no audio
+// track.
 import { countUpAt } from "../hooks/useCountUp";
 import { num, type Card } from "./recap";
 
-export const VIDEO_W = 1080;
-export const VIDEO_H = 1920;
+/** A video's size, and the card it's laid out on (in CSS px, with the app's type sizes) before it's scaled up to it. */
+export type Shape = { w: number; h: number; cardW: number; cardH: number };
+/** The app's 9:16 story card, 760 px tall. */
+export const STORY: Shape = { w: 1080, h: 1920, cardW: (760 * 9) / 16, cardH: 760 };
+/** A square card for feeds: wider than the story's, so names wrap less, and tall enough for every card's content. */
+export const SQUARE: Shape = { w: 1080, h: 1080, cardW: 540, cardH: 540 };
 
-/** The card is laid out as the app's 9:16 story card (760 px tall) and scaled up to the video. */
-const CARD_H = 760;
-const CARD_W = (CARD_H * 9) / 16;
-const SCALE = VIDEO_H / CARD_H;
 const PAD = 24;
 /** The label row's height: 11 px text at the page's 1.5 line height. */
 const LABEL_H = 16.5;
 const BODY_TOP = PAD + 3 + 12 + LABEL_H;
-const BODY_BOTTOM = CARD_H - PAD;
 const VALUE_H = 112;
 
 /** The one transition between cards, as `.recap-in`: the content fades in from 24 px to the right. */
@@ -114,17 +114,20 @@ function spaced(ctx: CanvasRenderingContext2D, text: string, x: number, y: numbe
   }
 }
 
-/** The frame `t` ms into the video, on a 1080×1920 canvas. */
-export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: string, t: number, look: Look) {
+/** The frame `t` ms into the video, on a canvas of `shape`'s size. */
+export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: string, t: number, look: Look, shape: Shape = STORY) {
   const { at, elapsed } = frameAt(cards, t);
   const card = cards[at];
-  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  const { cardW, cardH } = shape;
+  const bodyBottom = cardH - PAD;
+  const scale = shape.h / cardH;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.globalAlpha = 1;
   ctx.fillStyle = look.bg;
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.fillRect(0, 0, cardW, cardH);
   // The bars: done ones full, the card's own filling over its time, the next ones at 25%.
   const gap = 4;
-  const barW = (CARD_W - 2 * PAD - gap * (cards.length - 1)) / cards.length;
+  const barW = (cardW - 2 * PAD - gap * (cards.length - 1)) / cards.length;
   cards.forEach((c, i) => {
     const x = PAD + i * (barW + gap);
     ctx.fillStyle = look.fg;
@@ -151,8 +154,8 @@ export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: 
   const { dx, opacity } = slideAt(elapsed);
   ctx.globalAlpha = opacity;
   ctx.translate(dx, 0);
-  const width = CARD_W - 2 * PAD;
-  const valueTop = BODY_TOP + (BODY_BOTTOM - BODY_TOP - VALUE_H) / 2;
+  const width = cardW - 2 * PAD;
+  const valueTop = BODY_TOP + (bodyBottom - BODY_TOP - VALUE_H) / 2;
   const valueBottom = valueTop + VALUE_H;
   const title = card.key === "summary" || card.key === "empty";
   ctx.fillStyle = title ? look.fg : look.accent;
@@ -196,19 +199,19 @@ export const HIDDEN = "The recording stopped because the page went to the backgr
 
 /** Records the story on `canvas` in real time and resolves with the MP4. `onProgress` gets how much is done (0..1) every
  *  frame; aborting `signal` stops the recording and rejects. */
-export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], period: string, { onProgress, signal }: { onProgress?: (done: number) => void; signal?: AbortSignal } = {}): Promise<Blob> {
+export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], period: string, { onProgress, signal, shape = STORY }: { onProgress?: (done: number) => void; signal?: AbortSignal; shape?: Shape } = {}): Promise<Blob> {
   const type = videoType();
   const ctx = canvas.getContext("2d");
   if (!type || !ctx || !canvas.captureStream) throw new Error(NO_MP4);
-  canvas.width = VIDEO_W;
-  canvas.height = VIDEO_H;
+  canvas.width = shape.w;
+  canvas.height = shape.h;
   const look = lookOf(getComputedStyle(document.documentElement));
   // The web fonts load on demand: before the first frame, or it's drawn in a fallback.
   await Promise.all([`112px ${look.serif}`, `500 22px ${look.sans}`, `15px ${look.sans}`, `11px ${look.mono}`].map((f) => document.fonts?.load(f).catch(() => {})));
   signal?.throwIfAborted();
   // Already in the background (or sent there during the font wait): no visibilitychange will come to stop it.
   if (document.hidden) throw new Error(HIDDEN);
-  drawFrame(ctx, cards, period, 0, look);
+  drawFrame(ctx, cards, period, 0, look, shape);
   const stream = canvas.captureStream(30);
   const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8_000_000 });
   const parts: Blob[] = [];
@@ -245,7 +248,7 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
     const start = performance.now();
     const tick = () => {
       const t = Math.min(total, performance.now() - start);
-      drawFrame(ctx, cards, period, t, look);
+      drawFrame(ctx, cards, period, t, look, shape);
       onProgress?.(t / total);
       if (t >= total) rec.stop();
       else frame = requestAnimationFrame(tick);

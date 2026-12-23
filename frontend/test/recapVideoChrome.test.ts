@@ -1,6 +1,7 @@
 // Loft Recap's video (#1296) in a real browser: headless Chrome, driven over the DevTools protocol (Node's own WebSocket,
-// no new dependency), records a short made-up story with `recordRecap` and the test checks the file: an MP4 with a video
-// track and no sound, 1080×1920, as long as its cards, and that it plays. Skipped where there's no Chrome.
+// no new dependency), records a short made-up story with `recordRecap`, as the 9:16 story and as the square cut (#1297), and
+// the test checks each file: an MP4 with a video track and no sound, 1080×1920 or 1080×1080, as long as its cards, and that
+// it plays. Skipped where there's no Chrome.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -76,42 +77,44 @@ const CARDS = [
   { key: "project", value: "kiln", line: "your top project", sub: "33 pull requests merged.", ms: 1200 },
 ];
 
-test("Save video records a playable 1080×1920 MP4 with no sound, as long as its cards", { skip: !chrome && "no Chrome on this machine", timeout: 60_000 }, async () => {
+test("Save video records a playable MP4 with no sound, as long as its cards: 1080×1920, and 1080×1080 for the square cut", { skip: !chrome && "no Chrome on this machine", timeout: 60_000 }, async () => {
   const code = await bundle();
   const { run, close } = await openChrome(chrome!);
   try {
     await run(code);
     await run(`for (const [k, v] of Object.entries(${JSON.stringify(tokens())})) document.documentElement.style.setProperty(k, v)`);
-    const file = await run(`(async () => {
-      const canvas = document.body.appendChild(document.createElement("canvas"));
-      let calls = 0;
-      const blob = await RecapVideo.recordRecap(canvas, ${JSON.stringify(CARDS)}, "Last 2 weeks", { onProgress: () => calls++ });
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      let bin = "";
-      for (const b of bytes) bin += String.fromCharCode(b);
-      const video = document.createElement("video");
-      video.muted = true;
-      video.src = URL.createObjectURL(blob);
-      await new Promise((ok, fail) => { video.onloadedmetadata = ok; video.onerror = () => fail(new Error("the video doesn't load")); });
-      // A recorder that wrote no length up front gives Infinity until the player has looked to the end.
-      if (!Number.isFinite(video.duration)) {
-        video.currentTime = 1e9;
-        await new Promise((ok) => (video.ondurationchange = () => Number.isFinite(video.duration) && ok()));
-        video.currentTime = 0;
-      }
-      await video.play();
-      await new Promise((ok) => (video.ontimeupdate = () => video.currentTime > 0.3 && ok()));
-      return { type: blob.type, size: blob.size, head: btoa(bin.slice(0, 64)), sound: bin.includes("soun"), picture: bin.includes("vide"), width: video.videoWidth, height: video.videoHeight, duration: video.duration, played: video.currentTime, calls };
-    })()`);
-    assert.equal(file.type, "video/mp4");
-    assert.ok(file.size > 30_000, `a real video, not an empty file (${file.size} bytes)`);
-    assert.equal(Buffer.from(file.head, "base64").subarray(4, 8).toString(), "ftyp", "an MP4 file");
-    assert.ok(file.picture, "a video track");
-    assert.ok(!file.sound, "no audio track");
-    assert.deepEqual([file.width, file.height], [1080, 1920]);
-    assert.ok(Math.abs(file.duration - 2.4) < 0.4, `as long as its two cards, 2.4 s (${file.duration} s)`);
-    assert.ok(file.played > 0.3, "it plays");
-    assert.ok(file.calls > 20, "progress was reported as it recorded");
+    for (const [shape, size] of [["STORY", [1080, 1920]], ["SQUARE", [1080, 1080]]] as const) {
+      const file = await run(`(async () => {
+        const canvas = document.body.appendChild(document.createElement("canvas"));
+        let calls = 0;
+        const blob = await RecapVideo.recordRecap(canvas, ${JSON.stringify(CARDS)}, "Last 2 weeks", { onProgress: () => calls++, shape: RecapVideo.${shape} });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        for (const b of bytes) bin += String.fromCharCode(b);
+        const video = document.createElement("video");
+        video.muted = true;
+        video.src = URL.createObjectURL(blob);
+        await new Promise((ok, fail) => { video.onloadedmetadata = ok; video.onerror = () => fail(new Error("the video doesn't load")); });
+        // A recorder that wrote no length up front gives Infinity until the player has looked to the end.
+        if (!Number.isFinite(video.duration)) {
+          video.currentTime = 1e9;
+          await new Promise((ok) => (video.ondurationchange = () => Number.isFinite(video.duration) && ok()));
+          video.currentTime = 0;
+        }
+        await video.play();
+        await new Promise((ok) => (video.ontimeupdate = () => video.currentTime > 0.3 && ok()));
+        return { type: blob.type, size: blob.size, head: btoa(bin.slice(0, 64)), sound: bin.includes("soun"), picture: bin.includes("vide"), width: video.videoWidth, height: video.videoHeight, duration: video.duration, played: video.currentTime, calls };
+      })()`);
+      assert.equal(file.type, "video/mp4", shape);
+      assert.ok(file.size > 30_000, `${shape}: a real video, not an empty file (${file.size} bytes)`);
+      assert.equal(Buffer.from(file.head, "base64").subarray(4, 8).toString(), "ftyp", `${shape}: an MP4 file`);
+      assert.ok(file.picture, `${shape}: a video track`);
+      assert.ok(!file.sound, `${shape}: no audio track`);
+      assert.deepEqual([file.width, file.height], size, shape);
+      assert.ok(Math.abs(file.duration - 2.4) < 0.4, `${shape}: as long as its two cards, 2.4 s (${file.duration} s)`);
+      assert.ok(file.played > 0.3, `${shape}: it plays`);
+      assert.ok(file.calls > 20, `${shape}: progress was reported as it recorded`);
+    }
   } finally {
     await close();
   }

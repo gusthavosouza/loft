@@ -550,6 +550,19 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1920, 28s, no sound\.$/, "announced");
     await click(button("Save"));
     assert.deepEqual(saved, ["loft-recap-2w.mp4"]);
+    // The square cut for feeds (#1297): the same story recorded again on a 1080×1080 canvas, saved under its own name.
+    assert.equal(box()!.querySelector('[aria-label="Shape"] [aria-pressed="true"]')!.textContent, "9:16", "the story is the default");
+    await click(button("Square"));
+    await frames();
+    assert.equal(recorders.at(-1).state, "recording", "Square records again");
+    assert.equal(button("Save"), undefined, "no Save for the 9:16 file meanwhile");
+    skew += 60_000;
+    await frames();
+    const canvas = box()!.querySelector("canvas")!;
+    assert.deepEqual([canvas.width, canvas.height], [1080, 1080]);
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1080, 28s, no sound\.$/);
+    await click(button("Save"));
+    assert.deepEqual(saved, ["loft-recap-2w.mp4", "loft-recap-2w-square.mp4"]);
     await click(button("Close"));
     // The page going to the background stops the recording: no file with a gap is offered.
     await click(button("Save video"));

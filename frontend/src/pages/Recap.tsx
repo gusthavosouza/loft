@@ -5,7 +5,7 @@ import { cx } from "../lib/format";
 import { errorText } from "../lib/useAction";
 import { cards, choiceOf, num, PERIODS, picks, PRIVATE_NAME, saveChoices, savedChoices, type Card, type Choice, type Period, type Recap, type RecapProject } from "../lib/recap";
 import { useCountUp } from "../hooks/useCountUp";
-import { recordRecap, VIDEO_H, VIDEO_W, videoMs } from "../lib/recapVideo";
+import { recordRecap, SQUARE, STORY, videoMs } from "../lib/recapVideo";
 import { Dialog, useDialogKeys } from "../components/Dialog";
 import { PageHeader } from "../components/PageHeader";
 import { Segmented } from "./home/StatCharts";
@@ -120,7 +120,7 @@ export default function RecapPage() {
         !recap && <p data-counting className="text-[13px] text-fg-3">Counting…</p>
       )}
       {playing && story && <Story key={period} cards={story} period={shown} onClose={() => setPlaying(false)} />}
-      {saving && story && <SaveVideo cards={story} period={shown} name={`loft-recap-${period}.mp4`} onClose={() => setSaving(false)} />}
+      {saving && story && <SaveVideo cards={story} period={shown} name={`loft-recap-${period}`} onClose={() => setSaving(false)} />}
     </div>
   );
 }
@@ -173,10 +173,13 @@ function handOver(file: File) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }
 
-/** Save video (#1296): records the story as it plays, onto a 1080×1920 canvas shown as it's drawn, with a meter and the
- *  share done; Cancel (or Esc) stops it. Then Save hands the MP4 over; a phone's share sheet needs that tap. */
+/** Save video (#1296): records the story as it plays, onto a 1080×1920 canvas shown as it's drawn, or a 1080×1080 one for
+ *  feeds (#1297), with a meter and the share done; Cancel (or Esc) stops it. Then Save hands the MP4 over; a phone's share
+ *  sheet needs that tap. */
 function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: string; name: string; onClose: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const [cut, setCut] = useState<"story" | "square">("story");
+  const shape = cut === "square" ? SQUARE : STORY;
   const [done, setDone] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -186,15 +189,16 @@ function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: st
     setErr(null);
     setDone(0);
     const stop = new AbortController();
-    recordRecap(canvas.current!, cards, period, { onProgress: (k) => setDone(Math.floor(k * 100)), signal: stop.signal })
-      .then((b) => setFile(new File([b], name, { type: "video/mp4" })))
+    recordRecap(canvas.current!, cards, period, { onProgress: (k) => setDone(Math.floor(k * 100)), signal: stop.signal, shape })
+      .then((b) => setFile(new File([b], `${name}${cut === "square" ? "-square" : ""}.mp4`, { type: "video/mp4" })))
       .catch((e) => stop.signal.aborted || setErr(errorText(e)));
     return () => stop.abort();
-  }, [cards, period, name]);
+  }, [cards, period, name, cut]);
   const secs = Math.round(videoMs(cards) / 1000);
   return (
     <Dialog title="Save video" size="sm" onClose={onClose} data-recap-save className="flex flex-col items-center gap-4 p-5">
-      <canvas ref={canvas} width={VIDEO_W} height={VIDEO_H} aria-hidden className="aspect-[9/16] h-[min(50vh,400px)] rounded-xl border border-line bg-ink-850" />
+      <Segmented label="Shape" value={cut} onChange={setCut} options={[["story", "9:16"], ["square", "Square"]]} />
+      <canvas ref={canvas} width={shape.w} height={shape.h} aria-hidden className={cx("rounded-xl border border-line bg-ink-850", cut === "square" ? "aspect-square h-[min(40vh,320px)]" : "aspect-[9/16] h-[min(50vh,400px)]")} />
       <div className="w-full space-y-2">
         {/* Announced when it lands: ready, or why it stopped. The meter isn't, or every percent would be read out. */}
         <div role="status" data-status>
@@ -203,7 +207,7 @@ function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: st
           ) : (
             file && (
               <p className="text-[13px] text-fg-2">
-                Your video is ready: <span className="font-mono">{VIDEO_W}×{VIDEO_H}</span>, <span className="font-mono">{secs}s</span>, no sound.
+                Your video is ready: <span className="font-mono">{shape.w}×{shape.h}</span>, <span className="font-mono">{secs}s</span>, no sound.
               </p>
             )
           )}
