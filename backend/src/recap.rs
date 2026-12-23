@@ -73,10 +73,12 @@ pub const PRIVATE_NAME: &str = "a private project";
 /// How long a repo's privacy is trusted before GitHub is asked again.
 const VISIBILITY_TTL: Duration = Duration::from_secs(3600);
 
-/// A ticked project, as the Recap counts it: the name it shows under and its GitHub repo (`owner/repo`, lowercase).
+/// A ticked project, as the Recap counts it: the name it shows under, its GitHub repo (`owner/repo`, lowercase), and
+/// whether it's private (then its agents don't show under their own names either: they're often named after it).
 pub struct Ticked {
     pub shown: String,
     pub repo: Option<String>,
+    pub private: bool,
 }
 
 /// Whether `slug` is private and an organisation's, from GitHub, cached for an hour. None when GitHub can't tell.
@@ -133,7 +135,7 @@ pub async fn ticked(state: &AppState, picks: Option<Vec<Pick>>) -> Result<HashMa
         } else {
             repo.as_deref().and_then(|r| r.rsplit('/').next()).unwrap_or(&p.name).to_string()
         };
-        out.insert(p.name, Ticked { shown, repo });
+        out.insert(p.name, Ticked { shown, repo, private: p.private });
     }
     Ok(out)
 }
@@ -161,7 +163,17 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
     let (from_s, to_s) = (from.with_timezone(&Utc).to_rfc3339(), now.with_timezone(&Utc).to_rfc3339());
     let (lo, hi) = (from.timestamp_millis(), now.timestamp_millis());
     let agents = state.db.list_agents()?;
-    let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
+    // An agent of a ticked private project shows as "An agent on <its picked name>", never under its own name.
+    let names: HashMap<&str, String> = agents
+        .iter()
+        .map(|a| {
+            let name = match ticked.get(a.project.trim()) {
+                Some(t) if t.private => format!("An agent on {}", t.shown),
+                _ => a.name.clone(),
+            };
+            (a.id.as_str(), name)
+        })
+        .collect();
     let counts = |project: &str| project.is_empty() || ticked.contains_key(project);
     let out: HashSet<&str> = agents.iter().filter(|a| !counts(a.project.trim())).map(|a| a.id.as_str()).collect();
     let shown_by_repo: HashMap<&str, &str> = ticked.values().filter_map(|t| Some((t.repo.as_deref()?, t.shown.as_str()))).collect();
@@ -181,7 +193,7 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
     }
     // The most, the earliest on a tie.
     let busiest_day = days.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(d, n)| Day { date: d.format("%Y-%m-%d").to_string(), runs: *n });
-    let top_agent = by_agent.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| names[b.0.as_str()].cmp(names[a.0.as_str()]))).map(|(id, n)| Named { name: names[id.as_str()].to_string(), count: *n });
+    let top_agent = by_agent.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| names[b.0.as_str()].cmp(&names[a.0.as_str()]))).map(|(id, n)| Named { name: names[id.as_str()].clone(), count: *n });
 
     // Pull requests: each one once, though several agents can track it. "Opened" is when Loft first tracked it (the
     // earliest agent's row): the database has no GitHub open time.
@@ -266,7 +278,7 @@ mod tests {
 
     /// Public projects ticked, each named after its repo (`octo/<name>`).
     fn public(names: &[&str]) -> HashMap<String, Ticked> {
-        names.iter().map(|n| (n.to_string(), Ticked { shown: n.to_string(), repo: Some(format!("octo/{n}")) })).collect()
+        names.iter().map(|n| (n.to_string(), Ticked { shown: n.to_string(), repo: Some(format!("octo/{n}")), private: false })).collect()
     }
 
     #[test]
@@ -422,10 +434,12 @@ mod tests {
         crate::mirror::tests::project(&st, "scratchpad", None);
         fake.route("GET", "/repos/octo/kiln", 200, json!({ "private": false, "owner": { "type": "User" } }));
         fake.route("GET", "/repos/acme-corp/secret-sauce", 200, json!({ "private": true, "owner": { "type": "Organization" } }));
-        // Agents named for what they do, not for the repo: agent names aren't this test's subject.
-        for (i, mut a) in st.db.list_agents().unwrap().into_iter().enumerate() {
-            a.name = format!("Agent {i}");
-            st.db.save_agent(&a).unwrap();
+        // The agents are named after their project ("secret-sauce-dev"), and the private one's agent ran the most.
+        for a in st.db.list_agents().unwrap() {
+            let runs = if a.project == "secret-sauce" { 3 } else { 1 };
+            for h in 1..=runs {
+                st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, ?2)", params![utc(Local::now() - chrono::Duration::hours(h)), a.id]).unwrap();
+            }
         }
         let merged = |slug: &str, n: i64| {
             let t = utc(Local::now() - chrono::Duration::hours(2));
@@ -470,16 +484,37 @@ mod tests {
         let body = recap(Some(json!([{ "name": "kiln" }, { "name": "secret-sauce", "as": "Side gig" }]))).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!((&v["prs_merged"], &v["top_project"]), (&json!(3), &json!({ "name": "Side gig", "count": 2 })));
+        assert_eq!(v["top_agent"], json!({ "name": "An agent on Side gig", "count": 3 }));
         assert!(!leaks(&body), "{body}");
         // Ticked with no name, or only blanks, it's "a private project".
         let body = recap(Some(json!([{ "name": "secret-sauce", "as": "  " }]))).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["top_project"], json!({ "name": "a private project", "count": 2 }));
+        assert_eq!((&v["top_project"], &v["top_agent"]["name"]), (&json!({ "name": "a private project", "count": 2 }), &json!("An agent on a private project")));
         assert!(!leaks(&body), "{body}");
         // A name that isn't a Loft project is ignored, and a malformed pick refused.
         let v: serde_json::Value = serde_json::from_str(&recap(Some(json!([{ "name": "acme-corp/secret-sauce" }]))).await).unwrap();
         assert_eq!(v["prs_merged"], json!(0));
         assert!(get("/recap?period=2w&projects=nope".into()).await.contains("projects must be"));
+    }
+
+    /// Agents are often named after their project ("secret-sauce-dev", as `mirror::tests::project` names them). When a
+    /// ticked private project's agent ran the most, the team card mustn't name the project through its agent's name.
+    #[test]
+    fn a_ticked_private_project_s_agent_does_not_name_it_on_the_team_card() {
+        let st = crate::tasks::tests::state();
+        let now = Local::now();
+        let mut a = crate::tasks::tests::agent(&st, "secret-sauce-dev");
+        a.project = "secret-sauce".into();
+        st.db.save_agent(&a).unwrap();
+        for h in 1..=3 {
+            st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, ?2)", params![utc(now - chrono::Duration::hours(h)), a.id]).unwrap();
+        }
+        let ticks = HashMap::from([("secret-sauce".to_string(), Ticked { shown: "Side gig".into(), repo: Some("acme-corp/secret-sauce".into()), private: true })]);
+        let r = recap(&st, "2w", now, &ticks).unwrap().unwrap();
+        assert_eq!(r.runs, 3, "its runs still count");
+        assert_eq!(r.top_agent, Some(Named { name: "An agent on Side gig".into(), count: 3 }));
+        let body = json!(r).to_string().to_lowercase();
+        assert!(!["secret", "sauce", "acme"].iter().any(|w| body.contains(w)), "{body}");
     }
 
     #[test]

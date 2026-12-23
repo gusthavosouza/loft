@@ -20,43 +20,57 @@ const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: redu
 export default function RecapPage() {
   const [period, setPeriod] = useState<Period>("2w");
   const [projects, setProjects] = useState<RecapProject[] | null>(null);
+  const [projectsErr, setProjectsErr] = useState<string | null>(null);
   const [choices, setChoices] = useState(savedChoices);
-  const [data, setData] = useState<Recap | null>(null);
+  // The choices the numbers are asked for: a tick at once, a typed name once typing pauses or the field is left.
+  const [sent, setSent] = useState(choices);
+  // The numbers, and the period and ticked projects they're for.
+  const [data, setData] = useState<{ key: string; recap: Recap } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [saving, setSaving] = useState(false);
   const play = useRef<HTMLButtonElement>(null);
   const played = useRef(false);
-  useEffect(() => {
+  const loadProjects = () => {
+    setProjectsErr(null);
     api
       .recapProjects()
       .then(setProjects)
-      .catch((e) => setErr(errorText(e)));
-  }, []);
-  // The ticked projects, as the API takes them: the numbers are read again when they change.
-  const counted = projects && JSON.stringify(picks(projects, choices));
+      .catch((e) => setProjectsErr(errorText(e)));
+  };
+  useEffect(loadProjects, []);
   useEffect(() => {
-    if (!counted) return;
+    const t = setTimeout(() => setSent(choices), 500);
+    return () => clearTimeout(t);
+  }, [choices]);
+  // The ticked projects, as the API takes them: the numbers are read again when they change. Only a new period or a
+  // new tick makes the numbers on screen stale: a new name changes no count.
+  const picked = projects && picks(projects, sent);
+  const counted = picked && JSON.stringify(picked);
+  const key = picked && `${period} ${picked.map((p) => p.name).join("\n")}`;
+  const none = !!projects?.length && picked?.length === 0;
+  useEffect(() => {
+    if (!counted || none) return;
     let live = true;
-    setData(null);
     setErr(null);
     api
       .recap(period, JSON.parse(counted))
-      .then((w) => live && setData(w))
+      .then((w) => live && setData({ key: key!, recap: w }))
       .catch((e) => live && setErr(errorText(e)));
     return () => {
       live = false;
     };
   }, [period, counted]);
+  const recap = data && data.key === key && !none ? data.recap : null;
   // One list for both, so the recording doesn't start again when the page draws again.
-  const story = useMemo(() => data && cards(data), [data]);
+  const story = useMemo(() => recap && cards(recap), [recap]);
   const shown = PERIODS.find(([p]) => p === period)![1];
-  const choose = (name: string, c: Choice) =>
-    setChoices((all) => {
-      const next = { ...all, [name]: c };
-      saveChoices(next);
-      return next;
-    });
+  const choose = (name: string, c: Choice) => {
+    const next = { ...choices, [name]: c };
+    saveChoices(next);
+    setChoices(next);
+    if (c.on !== choiceOf(projects!.find((p) => p.name === name)!, choices).on) setSent(next);
+  };
   // Focus goes back to Play when the story closes, also where a click doesn't focus the button (Safari).
   useEffect(() => {
     if (playing) played.current = true;
@@ -70,10 +84,10 @@ export default function RecapPage() {
         subtitle="A short story of what you and your agents did in Loft. Counts only: no spend."
         actions={
           <div className="flex gap-2">
-            <button type="button" className="btn inline-flex items-center gap-1.5" disabled={!data} onClick={() => setSaving(true)}>
+            <button type="button" className="btn inline-flex items-center gap-1.5" disabled={!story} onClick={() => setSaving(true)}>
               <Download className="size-3.5" aria-hidden /> Save video
             </button>
-            <button ref={play} type="button" className="btn btn-primary inline-flex items-center gap-1.5" disabled={!data} onClick={() => setPlaying(true)}>
+            <button ref={play} type="button" className="btn btn-primary inline-flex items-center gap-1.5" disabled={!story} onClick={() => setPlaying(true)}>
               <Play className="size-3.5" aria-hidden /> Play
             </button>
           </div>
@@ -82,9 +96,21 @@ export default function RecapPage() {
       <div className="self-start">
         <Segmented label="Period" value={period} onChange={(p) => setPeriod(p)} options={PERIODS} />
       </div>
-      {projects && projects.length > 0 && <Checklist projects={projects} choices={choices} onChange={choose} />}
-      {err && <p className="text-[13px] text-bad">Couldn't load the numbers: {err}</p>}
-      {!data && !err && <p data-counting className="text-[13px] text-fg-3">Counting…</p>}
+      {projects && projects.length > 0 && <Checklist projects={projects} choices={choices} onChange={choose} onLeave={() => setSent(choices)} />}
+      {projectsErr ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px] text-bad">
+          Couldn't load your projects: {projectsErr}
+          <button type="button" className="btn" onClick={loadProjects}>
+            Try again
+          </button>
+        </div>
+      ) : none ? (
+        <p data-none className="text-[13px] text-fg-2">Tick at least one project to make a Recap.</p>
+      ) : err ? (
+        <p className="text-[13px] text-bad">Couldn't load the numbers: {err}</p>
+      ) : (
+        !recap && <p data-counting className="text-[13px] text-fg-3">Counting…</p>
+      )}
       {playing && story && <Story key={period} cards={story} period={shown} onClose={() => setPlaying(false)} />}
       {saving && story && <SaveVideo cards={story} period={shown} name={`loft-recap-${period}.mp4`} onClose={() => setSaving(false)} />}
     </div>
@@ -93,7 +119,7 @@ export default function RecapPage() {
 
 /** The projects the Recap counts. Private and organisation ones start unticked; a ticked private one asks for the name it
  *  shows as on the cards. */
-function Checklist({ projects, choices, onChange }: { projects: RecapProject[]; choices: Record<string, Choice>; onChange: (name: string, c: Choice) => void }) {
+function Checklist({ projects, choices, onChange, onLeave }: { projects: RecapProject[]; choices: Record<string, Choice>; onChange: (name: string, c: Choice) => void; onLeave: () => void }) {
   return (
     <section data-recap-projects aria-labelledby="recap-projects" className="panel space-y-3 p-5">
       <div className="space-y-1">
@@ -115,7 +141,7 @@ function Checklist({ projects, choices, onChange }: { projects: RecapProject[]; 
               {p.private && c.on && (
                 <label className="mt-1.5 flex items-center gap-2 pl-8 text-[12.5px] text-fg-3">
                   <span className="shrink-0">Shows as</span>
-                  <input className="input max-w-xs" value={c.as ?? ""} placeholder={PRIVATE_NAME} maxLength={60} onChange={(e) => onChange(p.name, { ...c, as: e.target.value })} />
+                  <input className="input max-w-xs" value={c.as ?? ""} placeholder={PRIVATE_NAME} maxLength={60} onChange={(e) => onChange(p.name, { ...c, as: e.target.value })} onBlur={onLeave} />
                 </label>
               )}
             </li>

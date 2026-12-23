@@ -128,6 +128,8 @@ const type = (el: Element, text: string) =>
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(el, text);
     el.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
+/** Leaves a field, as Tab or a click elsewhere does. */
+const leave = (el: Element) => act(async () => void el.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true })));
 
 test("the checklist ticks public projects, leaves private and organisation ones out, asks a ticked private one's name, and remembers", async () => {
   localStorage.clear();
@@ -154,6 +156,7 @@ test("the checklist ticks public projects, leaves private and organisation ones 
   assert.equal(named("secret-sauce")!.placeholder, "a private project");
   assert.deepEqual(last(), [{ name: "kiln" }, { name: "secret-sauce" }]);
   await type(named("secret-sauce")!, "Side gig");
+  await leave(named("secret-sauce")!);
   assert.deepEqual(last(), [{ name: "kiln" }, { name: "secret-sauce", as: "Side gig" }]);
   // A public project never sends a name; unticking one takes it out.
   assert.equal(named("kiln"), null);
@@ -168,6 +171,71 @@ test("the checklist ticks public projects, leaves private and organisation ones 
   unmount();
   api.recapProjects = async () => [];
   localStorage.clear();
+});
+
+test("typing a private project's name keeps the numbers and Play on screen, and asks for them again once typing pauses", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  localStorage.setItem("loft.recap.projects", JSON.stringify({ "secret-sauce": { on: true } }));
+  api.recapProjects = async () => [{ name: "secret-sauce", private: true, org: false }];
+  const asked: unknown[] = [];
+  api.recap = async (_p: string, projects: unknown) => (asked.push(projects), W);
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  const field = div.querySelector('[data-project="secret-sauce"] input.input')!;
+  assert.equal(asked.length, 1);
+  for (const typed of ["S", "Si", "Sid", "Side", "Side ", "Side g", "Side gi", "Side gig"]) {
+    await type(field, typed);
+    await act(async () => t.mock.timers.tick(100));
+    assert.equal(asked.length, 1, `no new request while typing "${typed}"`);
+    assert.equal(div.querySelector("[data-counting]"), null, "the numbers stay on screen");
+    assert.ok(!find(div, "Play").disabled, "Play stays on");
+  }
+  await act(async () => t.mock.timers.tick(500));
+  assert.deepEqual(asked, [[{ name: "secret-sauce" }], [{ name: "secret-sauce", as: "Side gig" }]], "one request, once typing pauses");
+  unmount();
+  api.recapProjects = async () => [];
+  localStorage.clear();
+});
+
+test("with no project ticked the page says to tick one, and Play waits", async () => {
+  localStorage.setItem("loft.recap.projects", JSON.stringify({ kiln: { on: false } }));
+  api.recapProjects = async () => [{ name: "kiln", private: false, org: false }];
+  let asked = 0;
+  api.recap = async () => (asked++, W);
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  assert.equal(div.querySelector("[data-none]")!.textContent, "Tick at least one project to make a Recap.");
+  assert.equal(div.querySelector("[data-counting]"), null);
+  assert.ok(find(div, "Play").disabled && find(div, "Save video").disabled);
+  assert.equal(asked, 0, "nothing to count");
+  // Ticking one brings the numbers and Play back.
+  await click(div.querySelector('[data-project="kiln"] input[type="checkbox"]'));
+  assert.equal(div.querySelector("[data-none]"), null);
+  assert.ok(!find(div, "Play").disabled);
+  unmount();
+  api.recapProjects = async () => [];
+  localStorage.clear();
+});
+
+test("when the projects don't load the page says so, and Try again loads them", async () => {
+  let fail = true;
+  api.recapProjects = async () => {
+    if (fail) throw new Error("offline");
+    return [{ name: "kiln", private: false, org: false }];
+  };
+  api.recap = async () => W;
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  const alert = div.querySelector('[role="alert"]')!;
+  assert.match(alert.textContent!, /^Couldn't load your projects: offline/);
+  assert.ok(find(div, "Play").disabled);
+  fail = false;
+  await click(find(alert, "Try again"));
+  assert.equal(div.querySelector('[role="alert"]'), null);
+  assert.ok(div.querySelector('[data-project="kiln"]'));
+  assert.ok(!find(div, "Play").disabled);
+  unmount();
+  api.recapProjects = async () => [];
 });
 
 test("a period with nothing in it plays one friendly card, not zeros", async () => {
