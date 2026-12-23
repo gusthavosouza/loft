@@ -312,7 +312,10 @@ test("GitHub's cards play commits, PRs opened and merged, reviews and the top re
     ["kiln", "your top repo on GitHub", "40 pull requests merged. Then Side gig (20) and notes (6).", 5000],
   ]);
   assert.equal(lib.cards({ ...W, github: { ...G, top_repos: [{ name: "kiln", count: 1 }] } })[10].sub, "1 pull request merged.");
-  // Nothing on GitHub: no GitHub cards. Only GitHub work: not a quiet period.
+  // A GitHub number with nothing to tell has no card of its own; nothing on GitHub, no GitHub cards. Only GitHub work:
+  // not a quiet period.
+  assert.deepEqual(lib.cards({ ...W, github: { commits: 0, prs_opened: 2, prs_merged: 0, reviews: 0, top_repos: [] } }).slice(7).map((x) => x.key), ["github-prs", "summary"]);
+  assert.deepEqual(lib.cards({ ...W, github: { commits: 5, prs_opened: 0, prs_merged: 0, reviews: 1, top_repos: [] } }).slice(7).map((x) => x.key), ["commits", "reviews", "summary"]);
   assert.deepEqual(lib.cards({ ...W, github: { commits: 0, prs_opened: 0, prs_merged: 0, reviews: 0, top_repos: [] } }).map((x) => x.key), lib.cards(W).map((x) => x.key));
   assert.deepEqual(lib.cards({ ...EMPTY, github: { ...G, top_repos: [] } }).map((x) => x.key), ["runs", "prs", "issues", "memories", "team", "commits", "github-prs", "reviews", "summary"]);
   // No cost or spend on any card.

@@ -35,7 +35,7 @@ pub struct RepoCache {
     /// Per GitHub repo: whether it's private and whether an organisation owns it, for the Recap's checklist (recap.rs).
     pub(crate) visibility: Mutex<HashMap<String, (Instant, (bool, bool))>>,
     /// Per login, period and set of ticked repos: the Recap's GitHub-wide numbers (recap.rs).
-    pub(crate) recap: Mutex<HashMap<String, (Instant, crate::recap::Github)>>,
+    pub(crate) recap: Mutex<HashMap<String, (Instant, crate::recap::Found)>>,
 }
 
 /// A repo's GitHub numbers as last read, with what's needed to ask again cheaply.

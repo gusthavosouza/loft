@@ -256,6 +256,16 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
     }))
 }
 
+/// What GitHub's searches found, as cached: no names, so a private repo renamed within the hour shows its new one.
+#[derive(Clone)]
+pub(crate) struct Found {
+    commits: i64,
+    prs_opened: i64,
+    reviews: i64,
+    /// Merged PRs by repo (`owner/repo`, lowercase).
+    merged: BTreeMap<String, i64>,
+}
+
 /// How long the Recap's GitHub numbers are reused for the same period and repos.
 const GITHUB_TTL: Duration = Duration::from_secs(3600);
 /// The most results GitHub's search lists for one query, however many it counts.
@@ -299,19 +309,35 @@ async fn merged_repos(state: &AppState, q: &str, from: i64, to: i64) -> Result<V
 
 /// The user's work on GitHub in the `ticked` projects' repos from `from` to `now`, asked of GitHub once an hour for the
 /// same period and repos. Each number is one search over all the repos; only the merged PRs are listed, for the top repos.
+/// Its searches don't wait out a rate limit: Loft's own numbers don't wait for GitHub's.
 pub async fn github(state: &AppState, period: &str, from: DateTime<Local>, now: DateTime<Local>, ticked: &HashMap<String, Ticked>) -> Result<Github> {
     let shown_by_repo: HashMap<&str, &str> = ticked.values().filter_map(|t| Some((t.repo.as_deref()?, t.shown.as_str()))).collect();
     if shown_by_repo.is_empty() {
         return Ok(Github::default());
     }
+    let f = crate::github::as_source("recap", found(state, period, from, now, shown_by_repo.keys().copied().collect())).await?;
+    // Named on every call, from the names picked now.
+    let mut by_name = BTreeMap::<&str, i64>::new();
+    for (slug, n) in &f.merged {
+        if let Some(shown) = shown_by_repo.get(slug.as_str()) {
+            *by_name.entry(shown).or_default() += n;
+        }
+    }
+    let mut top_repos: Vec<Named> = by_name.into_iter().map(|(name, count)| Named { name: name.to_string(), count }).collect();
+    top_repos.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
+    top_repos.truncate(3);
+    Ok(Github { commits: f.commits, prs_opened: f.prs_opened, prs_merged: f.merged.values().sum(), reviews: f.reviews, top_repos })
+}
+
+/// What GitHub's searches find for `repos`, cached for an hour per login, period and repos.
+async fn found(state: &AppState, period: &str, from: DateTime<Local>, now: DateTime<Local>, mut repos: Vec<&str>) -> Result<Found> {
     let login = crate::planning::login(state).await.map_err(|e| anyhow!(e))?;
-    let mut repos: Vec<&str> = shown_by_repo.keys().copied().collect();
     repos.sort();
     let key = format!("{login}\n{period}\n{}", repos.join("\n"));
-    if let Some((at, g)) = state.repos.recap.lock().unwrap().get(&key)
+    if let Some((at, f)) = state.repos.recap.lock().unwrap().get(&key)
         && at.elapsed() < GITHUB_TTL
     {
-        return Ok(g.clone());
+        return Ok(f.clone());
     }
     let repos = repos.iter().map(|r| format!("repo:{r}")).collect::<Vec<_>>().join(" ");
     let (lo, hi) = (from.timestamp(), now.timestamp());
@@ -322,18 +348,13 @@ pub async fn github(state: &AppState, period: &str, from: DateTime<Local>, now: 
         total(state, "issues", &reviewed, "created", lo, hi),
         merged_repos(state, &mine, lo, hi),
     )?;
-    let mut by_repo = BTreeMap::<&str, i64>::new();
-    for slug in &merged {
-        if let Some(shown) = shown_by_repo.get(slug.as_str()) {
-            *by_repo.entry(shown).or_default() += 1;
-        }
+    let mut by_repo = BTreeMap::<String, i64>::new();
+    for slug in merged {
+        *by_repo.entry(slug).or_default() += 1;
     }
-    let mut top_repos: Vec<Named> = by_repo.into_iter().map(|(name, count)| Named { name: name.to_string(), count }).collect();
-    top_repos.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
-    top_repos.truncate(3);
-    let g = Github { commits, prs_opened, prs_merged: merged.len() as i64, reviews, top_repos };
-    state.repos.recap.lock().unwrap().insert(key, (Instant::now(), g.clone()));
-    Ok(g)
+    let f = Found { commits, prs_opened, reviews, merged: by_repo };
+    state.repos.recap.lock().unwrap().insert(key, (Instant::now(), f.clone()));
+    Ok(f)
 }
 
 #[derive(Deserialize)]
@@ -754,6 +775,8 @@ mod tests {
         // Opened again, renamed: the same repos, so GitHub isn't asked again, and the new name shows.
         let v: serde_json::Value = serde_json::from_str(&recap("2w", json!([{ "name": "kiln" }, { "name": "secret-sauce", "as": "Day job" }])).await).unwrap();
         assert_eq!(v["github"]["commits"], json!(9));
+        assert_eq!(v["github"]["top_repos"][0], json!({ "name": "Day job", "count": 2 }), "the new name shows, not the cached one");
+        assert!(!v.to_string().contains("Side gig"), "{v}");
         assert_eq!(fake.seen("/search").len(), 4, "cached for the hour");
         // Another period, or other repos, is asked for.
         recap("month", picks.clone()).await;
@@ -783,6 +806,25 @@ mod tests {
         let commits = fake.seen("/search/commits").len();
         get().await;
         assert_eq!(fake.seen("/search/commits").len(), commits + 1, "a failure isn't kept");
+    }
+
+    /// GitHub's search rate-limited: the Recap answers Loft's own numbers at once, without waiting for the reset.
+    #[tokio::test]
+    async fn a_rate_limited_search_does_not_hold_loft_s_numbers() {
+        let st = crate::tasks::tests::state();
+        let fake = crate::github::tests::own_fake(&st);
+        crate::mirror::tests::project(&st, "kiln", Some("https://github.com/octo/kiln.git"));
+        fake.route("GET", "/repos/octo/kiln", 200, json!({ "private": false, "owner": { "type": "User" } }));
+        fake.route("GET", "/user", 200, json!({ "login": "octo-me" }));
+        let reset = (Utc::now().timestamp() + 5).to_string();
+        fake.route("GET", "/search/commits", 403, json!({ "message": "API rate limit exceeded" }));
+        fake.with_headers("GET", "/search/commits", &[("x-ratelimit-remaining", "0"), ("x-ratelimit-limit", "30"), ("x-ratelimit-resource", "search"), ("x-ratelimit-reset", &reset)]);
+        fake.route("GET", "/search/issues", 200, json!({ "total_count": 0, "items": [] }));
+        let base = serve(&st).await;
+        let started = Instant::now();
+        let v: serde_json::Value = reqwest::Client::new().get(format!("{base}/recap?period=2w")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["github"], json!(null));
+        assert!(started.elapsed() < Duration::from_secs(3), "answered in {:?}", started.elapsed());
     }
 
     /// `/api/recap` answers what `/api/wrapped` did, and `/api/wrapped` is gone.

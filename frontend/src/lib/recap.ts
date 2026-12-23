@@ -123,11 +123,11 @@ export function cards(w: Recap): Card[] {
     ms: w.top_agent ? NAMED_MS : SHORT_MS,
   });
   if (w.top_project) out.push({ key: "project", value: w.top_project.name, line: "your top project", sub: `${num(w.top_project.count)} pull ${plural(w.top_project.count, "request", "requests")} merged.`, ms: NAMED_MS });
-  // GitHub's cards, when there's work there to tell.
-  if (g && onGithub > 0) {
-    out.push({ key: "commits", value: g.commits, line: `${plural(g.commits, "commit", "commits")} on GitHub`, ms: SHORT_MS });
-    out.push({ key: "github-prs", value: g.prs_opened, line: `pull ${plural(g.prs_opened, "request", "requests")} opened on GitHub`, sub: `${num(g.prs_merged)} merged.`, ms: SHORT_MS });
-    out.push({ key: "reviews", value: g.reviews, line: `pull ${plural(g.reviews, "request", "requests")} reviewed`, ms: SHORT_MS });
+  // GitHub's cards, each when there's work there to tell: someone working alone reviews no one's PRs.
+  if (g) {
+    if (g.commits) out.push({ key: "commits", value: g.commits, line: `${plural(g.commits, "commit", "commits")} on GitHub`, ms: SHORT_MS });
+    if (g.prs_opened) out.push({ key: "github-prs", value: g.prs_opened, line: `pull ${plural(g.prs_opened, "request", "requests")} opened on GitHub`, sub: `${num(g.prs_merged)} merged.`, ms: SHORT_MS });
+    if (g.reviews) out.push({ key: "reviews", value: g.reviews, line: `pull ${plural(g.reviews, "request", "requests")} reviewed`, ms: SHORT_MS });
     const [top, ...rest] = g.top_repos;
     if (top) {
       const then = rest.length ? ` Then ${rest.map((r) => `${r.name} (${num(r.count)})`).join(" and ")}.` : "";
