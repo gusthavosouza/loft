@@ -27,6 +27,40 @@ pub fn hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default().to_ascii_lowercase()
 }
 
+/// Raises this process's soft limit on open files to its hard limit, capped at 65536, so what Loft runs inherits it:
+/// launchd starts Loft with 256, which a `cargo test` run by Loft CI soon runs out of (EMFILE). macOS refuses a limit
+/// over `kern.maxfilesperproc`, so then that. Returns the soft limit now; Err when it is still the low one.
+pub fn raise_open_files() -> Result<u64, String> {
+    #[cfg(unix)]
+    {
+        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let want = lim.rlim_max.min(65536);
+        if lim.rlim_cur >= want {
+            return Ok(lim.rlim_cur);
+        }
+        let set = |n: libc::rlim_t| unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: n, rlim_max: lim.rlim_max }) } == 0;
+        if set(want) {
+            return Ok(want);
+        }
+        let refused = std::io::Error::last_os_error();
+        #[cfg(target_os = "macos")]
+        {
+            let (mut max, mut len) = (0 as libc::c_int, std::mem::size_of::<libc::c_int>());
+            let ok = unsafe { libc::sysctlbyname(c"kern.maxfilesperproc".as_ptr(), (&raw mut max).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+            let max = max.max(0) as libc::rlim_t;
+            if ok && max > lim.rlim_cur && set(want.min(max)) {
+                return Ok(want.min(max));
+            }
+        }
+        Err(format!("couldn't raise the open file limit from {} to {want}: {refused}", lim.rlim_cur))
+    }
+    #[cfg(not(unix))]
+    Ok(0)
+}
+
 /// When the file's metadata last changed (ctime), which an edit can't set back. Windows has none: there it is when
 /// the file was created, which a copy (keeping the old mtime) also sets to the day it arrived.
 pub fn ctime(m: &std::fs::Metadata) -> std::time::SystemTime {
@@ -481,6 +515,39 @@ fn install_paths(bin: &str, os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run as launchd starts Loft, with a soft limit of 256 (in a copy of this test, as lowering it here would starve
+    /// the tests beside it): the raise lifts it, and a command started afterwards has the new limit.
+    #[cfg(unix)]
+    #[test]
+    fn a_low_open_file_limit_is_raised_for_what_loft_runs() {
+        if std::env::var_os("LOFT_TEST_NOFILE_CHILD").is_some() {
+            let raised = raise_open_files().unwrap();
+            let out = command("sh").args(["-c", "ulimit -n"]).output().unwrap();
+            println!("raised={raised} child={}", String::from_utf8_lossy(&out.stdout).trim());
+            return;
+        }
+        let mut cmd = command(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "sys::tests::a_low_open_file_limit_is_raised_for_what_loft_runs", "--nocapture", "--test-threads=1"]);
+        cmd.env("LOFT_TEST_NOFILE_CHILD", "1");
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim);
+                lim.rlim_cur = 256;
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            });
+        }
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        // The test harness prints the child's line after its own `test … ... `.
+        let line = text.split_once("raised=").map(|(_, l)| l.lines().next().unwrap()).unwrap_or_else(|| panic!("{text}"));
+        let line = format!("raised={line}");
+        let num = |k: &str| line.split_whitespace().find_map(|p| p.strip_prefix(k)).unwrap().parse::<u64>().unwrap();
+        assert!(num("raised=") > 256, "{line}");
+        assert_eq!(num("child="), num("raised="), "{line}");
+    }
 
     #[test]
     fn cmd_never_runs_a_program_from_the_folder_it_starts_in_on_windows() {

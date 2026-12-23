@@ -742,7 +742,9 @@ fn a_cd_through_a_variable_set_to_a_literal_folder_follows_it() {
     for cmd in ["W=/nowhere/dev/loft/agent-local-storage/abc; cd $W/loft/backend && cargo test", "W=/nowhere/dev/loft/agent-local-storage/abc; cd $W/loft && git reset --hard"] {
         assert_eq!(asks_all(cmd, USER), Vec::<PathBuf>::new(), "should run: {cmd}");
     }
-    let home = dirs::home_dir().unwrap().join("nowhere-loft-1237");
+    // The guard resolves symlinks, so a home folder reached through one is named by the folder it points at.
+    let home = dirs::home_dir().unwrap();
+    let home = home.canonicalize().unwrap_or(home).join("nowhere-loft-1237");
     for cmd in ["W=~/nowhere-loft-1237; cd $W && git reset --hard", "W=$HOME/nowhere-loft-1237; cd $W && git reset --hard", "export W=~; cd $W/nowhere-loft-1237 && git reset --hard"] {
         assert_eq!(asks(cmd, CLONE), Some(home.clone()), "should ask about the home folder: {cmd}");
     }
@@ -999,9 +1001,10 @@ fn a_cd_to_a_glob_or_braces_asks_about_its_literal_folder() {
     for cmd in ["cd /nowhere/dev/lo*/ && git reset --hard", "cd /nowhere/dev/{loft,x} && git reset --hard", "cd /nowhere/dev/$X && git pull", "cd ../../../../lo?/ && git reset --hard"] {
         assert_eq!(asks(cmd, CLONE), dev, "should ask: {cmd}");
     }
-    // The reviewers' command: `~/dev` is in the home folder.
-    let home = dirs::home_dir().unwrap();
-    assert_eq!(asks("cd ~/dev/lo*/ && git reset --hard", CLONE), Some(home.join("dev")));
+    // The reviewers' command: `~/dev` is in the home folder. The guard resolves symlinks, so where `~/dev` is one
+    // (to another disk), it names the folder it points at.
+    let dev = dirs::home_dir().unwrap().join("dev");
+    assert_eq!(asks("cd ~/dev/lo*/ && git reset --hard", CLONE), Some(dev.canonicalize().unwrap_or(dev)));
     // In the agent's own storage it runs.
     assert_eq!(asks("cd /nowhere/dev/loft/agent-local-storage/abc/lo*/ && git reset --hard", CLONE), None);
 }

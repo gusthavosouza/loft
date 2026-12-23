@@ -307,6 +307,9 @@ async fn serve() -> anyhow::Result<()> {
         anyhow::bail!("unknown argument {arg:?}: loft takes no arguments");
     }
     tracing_subscriber::fmt().init();
+    if let Err(e) = sys::raise_open_files() {
+        tracing::warn!("{e}");
+    }
     signing::ensure();
 
     // The repo root is the parent of the backend crate, unless overridden.
