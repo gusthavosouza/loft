@@ -1,11 +1,12 @@
-import { Fragment, useEffect, useRef, useState, type MouseEvent } from "react";
-import { Play, RotateCcw, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Download, Play, RotateCcw, X } from "lucide-react";
 import { api } from "../lib/api";
 import { cx } from "../lib/format";
 import { errorText } from "../lib/useAction";
 import { cards, choiceOf, num, PERIODS, picks, PRIVATE_NAME, saveChoices, savedChoices, type Card, type Choice, type Period, type Recap, type RecapProject } from "../lib/recap";
 import { useCountUp } from "../hooks/useCountUp";
-import { useDialogKeys } from "../components/Dialog";
+import { recordRecap, VIDEO_H, VIDEO_W, videoMs } from "../lib/recapVideo";
+import { Dialog, useDialogKeys } from "../components/Dialog";
 import { PageHeader } from "../components/PageHeader";
 import { Segmented } from "./home/StatCharts";
 
@@ -23,6 +24,7 @@ export default function RecapPage() {
   const [data, setData] = useState<Recap | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [saving, setSaving] = useState(false);
   const play = useRef<HTMLButtonElement>(null);
   const played = useRef(false);
   useEffect(() => {
@@ -46,6 +48,9 @@ export default function RecapPage() {
       live = false;
     };
   }, [period, counted]);
+  // One list for both, so the recording doesn't start again when the page draws again.
+  const story = useMemo(() => data && cards(data), [data]);
+  const shown = PERIODS.find(([p]) => p === period)![1];
   const choose = (name: string, c: Choice) =>
     setChoices((all) => {
       const next = { ...all, [name]: c };
@@ -64,9 +69,14 @@ export default function RecapPage() {
         back={{ to: "/stats", label: "Stats" }}
         subtitle="A short story of what you and your agents did in Loft. Counts only: no spend."
         actions={
-          <button ref={play} type="button" className="btn btn-primary inline-flex items-center gap-1.5" disabled={!data} onClick={() => setPlaying(true)}>
-            <Play className="size-3.5" aria-hidden /> Play
-          </button>
+          <div className="flex gap-2">
+            <button type="button" className="btn inline-flex items-center gap-1.5" disabled={!data} onClick={() => setSaving(true)}>
+              <Download className="size-3.5" aria-hidden /> Save video
+            </button>
+            <button ref={play} type="button" className="btn btn-primary inline-flex items-center gap-1.5" disabled={!data} onClick={() => setPlaying(true)}>
+              <Play className="size-3.5" aria-hidden /> Play
+            </button>
+          </div>
         }
       />
       <div className="self-start">
@@ -75,7 +85,8 @@ export default function RecapPage() {
       {projects && projects.length > 0 && <Checklist projects={projects} choices={choices} onChange={choose} />}
       {err && <p className="text-[13px] text-bad">Couldn't load the numbers: {err}</p>}
       {!data && !err && <p data-counting className="text-[13px] text-fg-3">Counting…</p>}
-      {playing && data && <Story key={period} cards={cards(data)} period={PERIODS.find(([p]) => p === period)![1]} onClose={() => setPlaying(false)} />}
+      {playing && story && <Story key={period} cards={story} period={shown} onClose={() => setPlaying(false)} />}
+      {saving && story && <SaveVideo cards={story} period={shown} name={`loft-recap-${period}.mp4`} onClose={() => setSaving(false)} />}
     </div>
   );
 }
@@ -112,6 +123,69 @@ function Checklist({ projects, choices, onChange }: { projects: RecapProject[]; 
         })}
       </ul>
     </section>
+  );
+}
+
+/** Hands the video over: on a phone, the share sheet (Save Video to Photos, Save to Files); elsewhere, a download. */
+function handOver(file: File) {
+  if (window.matchMedia?.("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
+    navigator.share({ files: [file] }).catch(() => {});
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
+/** Save video (#1296): records the story as it plays, onto a 1080×1920 canvas shown as it's drawn, with a meter and the
+ *  share done; Cancel (or Esc) stops it. Then Save hands the MP4 over; a phone's share sheet needs that tap. */
+function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: string; name: string; onClose: () => void }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [done, setDone] = useState(0);
+  const [file, setFile] = useState<File | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const stop = new AbortController();
+    recordRecap(canvas.current!, cards, period, { onProgress: (k) => setDone(Math.floor(k * 100)), signal: stop.signal })
+      .then((b) => setFile(new File([b], name, { type: "video/mp4" })))
+      .catch((e) => stop.signal.aborted || setErr(errorText(e)));
+    return () => stop.abort();
+  }, [cards, period, name]);
+  const secs = Math.round(videoMs(cards) / 1000);
+  return (
+    <Dialog title="Save video" size="sm" onClose={onClose} data-recap-save className="flex flex-col items-center gap-4 p-5">
+      <canvas ref={canvas} width={VIDEO_W} height={VIDEO_H} aria-hidden className="aspect-[9/16] h-[min(50vh,400px)] rounded-xl border border-line bg-ink-850" />
+      <div className="w-full space-y-2">
+        {err ? (
+          <p className="text-[13px] text-bad">Couldn't record the video: {err}</p>
+        ) : file ? (
+          <p className="text-[13px] text-fg-2">
+            Your video is ready: <span className="font-mono">{VIDEO_W}×{VIDEO_H}</span>, <span className="font-mono">{secs}s</span>, no sound.
+          </p>
+        ) : (
+          <>
+            <p className="text-[13px] text-fg-2">
+              Recording the story as it plays… <span data-done className="font-mono">{done}%</span>
+            </p>
+            <div role="progressbar" aria-label="Recording" aria-valuenow={done} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-ink-700">
+              <div className="h-full bg-accent" style={{ width: `${done}%` }} />
+            </div>
+          </>
+        )}
+      </div>
+      <div className="flex w-full justify-end gap-2">
+        <button type="button" className="btn-ghost" onClick={onClose}>
+          {file || err ? "Close" : "Cancel"}
+        </button>
+        {file && (
+          <button type="button" className="btn btn-primary inline-flex items-center gap-1.5" onClick={() => handOver(file)}>
+            <Download className="size-3.5" aria-hidden /> Save
+          </button>
+        )}
+      </div>
+    </Dialog>
   );
 }
 

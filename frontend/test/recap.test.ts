@@ -1,6 +1,6 @@
 // Loft Recap (#1291, v0 #1287): the story's cards from the counts, and the page in jsdom with `api` stubbed: the period
 // picker, Play, the halves that go back and on, the progress bars, Play again, the empty card, holding a card, reduced
-// motion, card timing, the fixed layout, and focus.
+// motion, card timing, the fixed layout, focus, and Save video's dialog.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -356,4 +356,82 @@ test("/wrapped, the v0's address, opens the Recap at /recap", async () => {
   assert.ok(!/Wrapped/.test(div.textContent!), "no Wrapped on the page");
   act(() => root.unmount());
   globalThis.fetch = fetched;
+});
+
+test("Save video shows the recording with a moving meter, Cancel stops it, and a finished one downloads as an MP4", async () => {
+  api.recap = async () => W;
+  const proto = dom.window.HTMLCanvasElement.prototype as any;
+  const ctx = new Proxy({} as any, { get: (o, k) => (k in o ? o[k] : k === "measureText" ? () => ({ width: 10, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2 }) : () => {}) });
+  const stopped: string[] = [];
+  const recorders: any[] = [];
+  class FakeRecorder {
+    static isTypeSupported = (t: string) => t === "video/mp4";
+    state = "inactive";
+    ondataavailable: any;
+    onstop: any;
+    constructor() {
+      recorders.push(this);
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable({ data: new Blob(["mp4"]) });
+      this.onstop();
+    }
+  }
+  const real = performance.now.bind(performance);
+  let skew = 0;
+  const saved: string[] = [];
+  const anchor = dom.window.HTMLAnchorElement.prototype;
+  const anchorClick = anchor.click;
+  const { getContext, captureStream } = proto;
+  Object.assign(proto, { getContext: () => ctx, captureStream: () => ({ getTracks: () => [{ stop: () => stopped.push("track") }] }) });
+  Object.assign(globalThis, { getComputedStyle: dom.window.getComputedStyle });
+  performance.now = () => real() + skew;
+  anchor.click = function (this: HTMLAnchorElement) {
+    saved.push(this.download);
+  };
+  const frames = () => act(() => new Promise((r) => setTimeout(r, 60)));
+  try {
+    const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+    const { div, unmount } = await render(h(RecapPage));
+    const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent!.trim() === text);
+    const box = () => document.querySelector("[data-recap-save]");
+    // A browser that records no MP4 says so.
+    await click(button("Save video"));
+    await frames();
+    assert.match(box()!.textContent!, /Couldn't record the video: This browser can't record an MP4 video\. Try Chrome or Safari\./);
+    await click(button("Close"));
+    Object.assign(globalThis, { MediaRecorder: FakeRecorder });
+    await click(button("Save video"));
+    await frames();
+    assert.equal(box()!.getAttribute("role"), "dialog");
+    assert.ok(box()!.querySelector("canvas"), "the video shows as it's drawn");
+    const meter = () => box()!.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow");
+    assert.equal(meter(), "0");
+    skew += 7000; // a quarter of the 28 s story
+    await frames();
+    assert.equal(meter(), "25", "the meter moves as the story records");
+    assert.equal(box()!.querySelector("[data-done]")!.textContent, "25%");
+    await click(button("Cancel"));
+    assert.equal(box(), null, "Cancel closes it");
+    assert.deepEqual([recorders[0].state, stopped], ["inactive", ["track"]], "and stops the recording");
+    // Recorded to the end: Save hands the file over as a download on a desktop.
+    await click(button("Save video"));
+    await frames();
+    skew += 60_000;
+    await frames();
+    assert.match(box()!.textContent!, /Your video is ready: 1080×1920, 28s, no sound\./);
+    await click(button("Save"));
+    assert.deepEqual(saved, ["loft-recap-2w.mp4"]);
+    await click(button("Close"));
+    unmount();
+  } finally {
+    performance.now = real;
+    anchor.click = anchorClick;
+    Object.assign(proto, { getContext, captureStream });
+    delete (globalThis as any).MediaRecorder;
+  }
 });
