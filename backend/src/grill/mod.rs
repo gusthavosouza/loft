@@ -1288,19 +1288,18 @@ fn start_ui_on(state: &AppState, agent: &Agent, text: &str, lang: &str, spec: Gr
         s.kind = UI.into();
         s.lang = lang.into();
         let design_md = design_md_note(state, &spec);
-        let then = "Then look at the project's DESIGN.md, or its existing UI when it has none, with your sub-agents (in the foreground, or wait for their reports: a text-only reply ends the run), render the mockups the first questions need, and call `mcp__loft__grill_round` with the topic and the first round, in the language of this message.";
         let wake = match (spec.ticket, spec.tickets.first()) {
             (Some(_), Some(t)) if spec.standalone() => format!(
-                "{text}\n\n[UI grill: the user started it {how}, to decide the screens of the standalone ticket #{} “{}” ({}) before the Delivery builds it. Follow Planning: UI grill in your instructions. Read the ticket first (`gh issue view`).\n{design_md}\n{then}]",
-                t.number, t.title, t.url
+                "{text}\n\n[UI grill: the user started it {how}, to decide the screens of the standalone ticket #{} “{}” ({}) before the Delivery builds it. Follow Planning: UI grill in your instructions. Read the ticket first (`gh issue view`).\n{design_md}\n{}]",
+                t.number, t.title, t.url, first_round("the screens the ticket changes")
             ),
             (Some(_), Some(t)) => {
                 // Its mockups join the spec's: the names those use are taken.
                 let taken = crate::design::taken_mockups(spec.delivery(state).and_then(|d| d.design).as_ref(), &s.id);
                 let taken = if taken.is_empty() { String::new() } else { format!(" The spec's mockups already use {}: give this ticket's mockups other names.", taken.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
                 format!(
-                    "{text}\n\n[UI grill: the user started it {how}, to decide the screens of ticket #{} “{}” ({}), a ticket of spec #{} “{}” ({}), before the Delivery builds it. Follow Planning: UI grill in your instructions. Its UI section goes on this ticket only: leave the spec as it is.{taken} Read the ticket and its spec first (`gh issue view`).\n{design_md}\n{then}]",
-                    t.number, t.title, t.url, spec.number, spec.title, spec.url
+                    "{text}\n\n[UI grill: the user started it {how}, to decide the screens of ticket #{} “{}” ({}), a ticket of spec #{} “{}” ({}), before the Delivery builds it. Follow Planning: UI grill in your instructions. Its UI section goes on this ticket only: leave the spec as it is.{taken} Read the ticket and its spec first (`gh issue view`).\n{design_md}\n{}]",
+                    t.number, t.title, t.url, spec.number, spec.title, spec.url, first_round("the screens the ticket changes")
                 )
             }
             _ => {
@@ -1308,8 +1307,8 @@ fn start_ui_on(state: &AppState, agent: &Agent, text: &str, lang: &str, spec: Gr
                 let read = if spec.repo.is_empty() { "`mcp__loft__get_issue` with each one's Loft issue id" } else { "`gh issue view`" };
                 let tickets = spec.tickets.iter().map(|t| format!("\n- {}{}: {}", if t.number > 0 && !spec.repo.is_empty() { format!("#{} ", t.number) } else { String::new() }, t.title, t.url)).collect::<String>();
                 format!(
-                    "{text}\n\n[UI grill: the user started it {how}, to decide the screens of {shown} ({}) before the Delivery builds them. Follow Planning: UI grill in your instructions. Read the spec and its UI tickets first ({read}):{tickets}\n{design_md}\n{then}]",
-                    spec.url
+                    "{text}\n\n[UI grill: the user started it {how}, to decide the screens of {shown} ({}) before the Delivery builds them. Follow Planning: UI grill in your instructions. Read the spec and its UI tickets first ({read}):{tickets}\n{design_md}\n{}]",
+                    spec.url, first_round("the screens its UI tickets change")
                 )
             }
         };
@@ -1406,6 +1405,12 @@ fn start_ui_about(state: &AppState, agent: &Agent, topic: &str, about: Option<&(
     start_ui_on(state, agent, &text, lang, spec.clone(), &format!("with /grill-ui {}", topic.trim()), meta, replace)
 }
 
+/// How a UI grill's start gets to its first round, given the `screens` it changes: with a DESIGN.md, that file as a
+/// fact and those screens, with no sweep of the UI; without one, the existing UI, looked at with sub-agents.
+fn first_round(screens: &str) -> String {
+    format!("Then, if the project has a DESIGN.md there, read it as a fact plus only {screens}, and draw: don't sweep the UI with sub-agents (use one only to find a screen you can't locate). If it has none, look at its existing UI and {screens} with your sub-agents (in the foreground, or wait for their reports: a text-only reply ends the run). Render the mockups the first questions need, and call `mcp__loft__grill_round` with the topic and the first round, in the language of this message.")
+}
+
 /// What a UI grill's start tells the Designer about the project's DESIGN.md (docs/adr/0007-design-md-is-the-norm-for-the-look.md):
 /// where to look for it, or that the project turned it off, or that a plan kept in Loft goes without one.
 fn design_md_note(state: &AppState, spec: &GrillSpec) -> String {
@@ -1453,7 +1458,8 @@ pub fn start_ui_topic(state: &AppState, agent: &Agent, topic: &str, repo: Option
             None => "a standalone UI ticket, saved as a Loft issue (the project has no GitHub repo)".into(),
         };
         let wake = format!(
-            "{text}\n\n[UI grill: the user started it with /grill-ui on a free topic: “{topic}”. No spec or ticket exists for it yet: the grill ends in {ticket} that you publish once the screens are settled. Follow Planning: UI grill in your instructions.\n{design_md}\nThen look at the project's DESIGN.md, or its existing UI when it has none, and the screens this topic touches, with your sub-agents (in the foreground, or wait for their reports: a text-only reply ends the run), render the mockups the first questions need, and call `mcp__loft__grill_round` with the topic and the first round, in the language of this message.]"
+            "{text}\n\n[UI grill: the user started it with /grill-ui on a free topic: “{topic}”. No spec or ticket exists for it yet: the grill ends in {ticket} that you publish once the screens are settled. Follow Planning: UI grill in your instructions.\n{design_md}\n{}]",
+            first_round("the screens this topic touches")
         );
         save(state, &mut s).map_err(internal)?;
         let wake = wake + &crate::uploads::meta_markers(state, &agent.id, &meta);
@@ -2615,7 +2621,7 @@ pub const UI_BRIEF: &str = r#"[Loft: UI grill instructions. Follow them until th
 - Start from what's written: before the first round, read {READ}, the project's DESIGN.md when it has one (else its existing UI: screens, components, styles) and its docs (`GLOSSARY.md`, `docs/adr/`, `CLAUDE.md`), and take them as facts. Never ask what they already answer, and never ask the user for a fact you can look up.
 - Sub-agents finish inside the run: look facts up with your own sub-agents in the foreground (the `Agent` tool without `run_in_background`; several in one message run in parallel), or wait for each one's report before your turn ends. Don't wait with `sleep`. A reply with only text ends the run, and nothing wakes you again: while you prepare a round, end your turn only with `mcp__loft__grill_round`.
 - What to ask: for each screen, the flow (how the user gets there and where each action leads), the states (empty, loading, error, and full) and the copy (titles, labels, buttons, messages), and which existing components to reuse. One decision per question, most fundamental first; each round asks every question whose prerequisites are settled, and nothing that depends on an open one. Post each round with `mcp__loft__grill_round` (at most 12 questions).
-- Miniatures: make each mockup as a small, self-contained HTML page (its CSS inline) with made-up data (never real user data, names, emails or secrets), in your workspace. Pass the `.html` file itself as the question's `preview`, and when you offer variants, one per option (`{ label, preview }`: variant A, B, C), each kept to the part that differs so it reads as a thumbnail; don't screenshot it, the web draws it live. Set the question's `preview_width`: 1440 for a desktop page (the default), 390 for a phone screen. Images still work for anything that isn't a mockup. The question's text, its `speak` and every option's label must make sense without the preview: the user may answer by voice, or on the iPhone or Mac, which only say it's on the web.
+- Miniatures: make each mockup as a small, self-contained HTML page (its CSS inline) with made-up data (never real user data, names, emails or secrets), in your workspace. One mockup per question, showing your recommended answer: pass the `.html` file itself as the question's `preview`, and give the options as text. Offer one preview per option (`{ label, preview }`: variant A, B, C) only when the choice itself is visual (layout, colour, density or emphasis), each kept to the part that differs so it reads as a thumbnail; a question about the flow, the states or the copy keeps text options and the one mockup. Don't screenshot a mockup: the web draws it live. Set the question's `preview_width`: 1440 for a desktop page (the default), 390 for a phone screen. Images still work for anything that isn't a mockup. The question's text, its `speak` and every option's label must make sense without the preview: the user may answer by voice, or on the iPhone or Mac, which only say it's on the web.
 - Recommendations: give every question your recommended answer, and word it so that "yes" accepts it. Give every question a short, plain `speak` version, recommendation included.
 - Decisions only in rounds: a decision counts only when the user answered it in a round. A claude.ai artifact is optional, only to show an interactive version; never decide there.
 {PLAN}
@@ -3731,7 +3737,7 @@ pub(crate) mod tests {
         assert_eq!(old.iter().find(|s| s.kind == NORMAL).and_then(|s| s.end_reason.clone()).as_deref(), Some("superseded"));
         let brief = with_brief(&st, &d.id, "round 1".into());
         assert!(brief.starts_with(&ui_brief(UI)) && brief.ends_with("round 1"), "{brief}");
-        for want in ["the flow", "the states (empty, loading, error, and full)", "the copy", "`preview`", "Pass the `.html` file itself as the question's `preview`", "don't screenshot it", "`preview_width`: 1440 for a desktop page (the default), 390 for a phone screen", "never call `mcp__loft__publish_spec` or `mcp__loft__publish_tickets`", "Decisions only in rounds", "`mcp__loft__attach_design`", "How it started: the user started this grill from the Lead's end-of-planning card, or typed `/grill-ui #N` on the spec"] {
+        for want in ["the flow", "the states (empty, loading, error, and full)", "the copy", "`preview`", "pass the `.html` file itself as the question's `preview`", "Don't screenshot a mockup", "`preview_width`: 1440 for a desktop page (the default), 390 for a phone screen", "never call `mcp__loft__publish_spec` or `mcp__loft__publish_tickets`", "Decisions only in rounds", "`mcp__loft__attach_design`", "How it started: the user started this grill from the Lead's end-of-planning card, or typed `/grill-ui #N` on the spec"] {
             assert!(brief.contains(want), "missing {want}");
         }
         // No Delivery to say which project or branch: the spec's repo and "the spec branch".
