@@ -331,7 +331,7 @@ async fn full_read(state: &AppState, project: &str, repo: &str, cursor: &mut Cur
         match crate::github::get(state, &format!("/repos/{repo}/issues/{n}")).await {
             Ok(i) if still_here(state, repo, &i, &mut renamed).await => {
                 newest = newest.max(i["updated_at"].as_str().unwrap_or("").to_string());
-                apply(state, project, repo, &i, report);
+                apply_read(state, project, repo, &i, report).await;
                 parents_from_github(state, repo, [&i]);
             }
             Ok(i) => reconcile(state, t, &format!("moved to {}", i["html_url"].as_str().unwrap_or("another repo")), report).await,
@@ -377,7 +377,7 @@ async fn other_repos(state: &AppState, project: &str, repo: &str, report: &mut R
                     let still_linked = i["number"].as_i64().is_some_and(|n| linked(state, &other).iter().any(|t| t.github.as_ref().is_some_and(|g| g.number == n)));
                     if same_repo(&i, &other) && still_linked {
                         let mut r = Report::default();
-                        apply(state, project, &other, &i, &mut r);
+                        apply_read(state, project, &other, &i, &mut r).await;
                         report.updated += r.updated;
                     }
                     continue;
@@ -576,6 +576,48 @@ fn worked_on(t: &Task) -> bool {
     crate::tasks::is_active(t) && t.status != "blocked"
 }
 
+/// GitHub issue `i` closes Loft issue `t` while it's being worked on: GitHub had it open, Loft still does.
+fn closes_under_work(t: &Task, i: &Value) -> bool {
+    i["state"] == "closed" && t.github.as_ref().is_some_and(|g| g.state != "closed") && t.state() == "open" && worked_on(t)
+}
+
+/// What closed GitHub issue #n of `repo` last: a merged PR ("#1309", or "owner/repo#12" from another repo) or a
+/// commit ("commit 1a2b3c4"). None when it was closed by hand. GitHub's REST events don't name the PR, its GraphQL
+/// `ClosedEvent.closer` does.
+async fn closed_by(state: &AppState, repo: &str, n: i64) -> anyhow::Result<Option<String>> {
+    const QUERY: &str = "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){timelineItems(itemTypes:[CLOSED_EVENT],last:1){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged repository{nameWithOwner}} ... on Commit{abbreviatedOid}}}}}}}}";
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    let vars = json!({ "owner": owner, "name": name, "n": n });
+    let v = crate::github::request(state, reqwest::Method::POST, "/graphql", Some(json!({ "query": QUERY, "variables": vars }))).await?;
+    let Some(nodes) = v["data"]["repository"]["issue"]["timelineItems"]["nodes"].as_array() else {
+        anyhow::bail!("GitHub didn't say what closed #{n}: {}", v["errors"][0]["message"].as_str().unwrap_or("no answer"));
+    };
+    let closer = nodes.last().map(|e| &e["closer"]).unwrap_or(&Value::Null);
+    Ok(match closer["__typename"].as_str() {
+        Some("PullRequest") if closer["merged"] == true => {
+            let from = closer["repository"]["nameWithOwner"].as_str().filter(|r| !r.eq_ignore_ascii_case(repo)).unwrap_or("");
+            Some(format!("{from}#{}", closer["number"]))
+        }
+        Some("Commit") => closer["abbreviatedOid"].as_str().map(|c| format!("commit {c}")),
+        _ => None,
+    })
+}
+
+/// [`apply`], asking GitHub first what closed `i` when it closes an issue being worked on: a merged PR or a commit
+/// settles it (done), a close by hand (or a failed read) is asked about. Only that case costs a read.
+async fn apply_read(state: &AppState, project: &str, repo: &str, i: &Value, report: &mut Report) {
+    let n = i["number"].as_i64().unwrap_or_default();
+    let under_work = i["state"] == "closed" && linked(state, repo).iter().any(|t| t.github.as_ref().is_some_and(|g| g.number == n) && closes_under_work(t, i));
+    let closer = match under_work {
+        true => closed_by(state, repo, n).await.unwrap_or_else(|e| {
+            tracing::warn!("mirror {repo}#{n}: what closed it: {e}");
+            None
+        }),
+        false => None,
+    };
+    apply_closed_by(state, project, repo, i, closer.as_deref(), report);
+}
+
 /// Closed on GitHub, open in Loft, and nobody works on it: what a close on GitHub during the work leaves once the
 /// work ends.
 fn left_open(t: &Task) -> bool {
@@ -646,7 +688,7 @@ async fn changes(state: &AppState, project: &str, repo: &str, cursor: &mut Curso
     let mut newest = since.clone();
     for i in &changed {
         newest = newest.max(i["updated_at"].as_str().unwrap_or("").to_string());
-        apply(state, project, repo, i, report);
+        apply_read(state, project, repo, i, report).await;
     }
     parents_from_github(state, repo, changed.iter().copied());
     for i in &changed {
@@ -767,6 +809,12 @@ fn link(repo: &str, i: &Value) -> GithubLink {
 /// Brings one GitHub issue in: a new Loft issue for an open one nobody has yet, or GitHub's changes
 /// onto the one that mirrors it. A closed issue without a Loft issue stays out.
 fn apply(state: &AppState, project: &str, repo: &str, i: &Value, report: &mut Report) {
+    apply_closed_by(state, project, repo, i, None, report);
+}
+
+/// [`apply`], knowing what closed `i` (`closer`, see [`closed_by`]): a close by a merged PR or a commit isn't asked
+/// about even while the issue is being worked on, it's done.
+fn apply_closed_by(state: &AppState, project: &str, repo: &str, i: &Value, closer: Option<&str>, report: &mut Report) {
     let Some(number) = i["number"].as_i64() else { return };
     // Finding the Loft issue and making it, as one step.
     let _one = state.mirror.applying.lock().unwrap();
@@ -790,17 +838,17 @@ fn apply(state: &AppState, project: &str, repo: &str, i: &Value, report: &mut Re
             }
             // Open/closed follows GitHub only when GitHub moved: a Loft close still being written isn't undone.
             let moved = t.github.as_ref().is_some_and(|g| g.state != l.state) && t.state() != l.state;
-            // Closed on GitHub while an agent works on it: the work isn't stopped behind the user's back.
+            // Closed on GitHub by hand while an agent works on it: the work isn't stopped behind the user's back.
             // The issue stays open, the mismatch is shown (`github.state` closed, issue open) and asked about.
+            // Closed by a merged PR or a commit (`closer`): the work landed, so it's done.
             // A blocked one's agent stopped already: it closes, like a failed one, and leaves Needs you.
-            let working = worked_on(&t);
+            let closed_under_work = closes_under_work(&t, i) && closer.is_none();
             let status = match (moved, l.state.as_str()) {
-                (true, "closed") if working => None,
+                (true, "closed") if closed_under_work => None,
                 (true, "closed") => Some(if i["state_reason"] == "not_planned" { "cancelled" } else { "done" }),
                 (true, _) => Some("inbox"),
                 _ => None,
             };
-            let closed_under_work = moved && working && l.state == "closed";
             if t.github.as_ref().is_some_and(|g| g.state == "open") && l.state == "closed" && labels.iter().any(|l| l == "ready-for-agent") {
                 report.closed_tickets.push((i["number"].as_i64().unwrap_or_default(), description.clone()));
             }
@@ -819,8 +867,13 @@ fn apply(state: &AppState, project: &str, repo: &str, i: &Value, report: &mut Re
             if state.db.save_task(&t).is_ok() {
                 crate::tasks::emit(state, &t);
                 if let Some(s) = status {
-                    let text = match s { "done" => "Closed on GitHub", "cancelled" => "Closed on GitHub as not planned", _ => "Reopened on GitHub" };
-                    crate::tasks::log_status(state, &t, FROM_GITHUB, text);
+                    let text = match (s, closer) {
+                        ("done", Some(c)) => format!("Closed on GitHub by {c}"),
+                        ("done", None) => "Closed on GitHub".into(),
+                        ("cancelled", _) => "Closed on GitHub as not planned".into(),
+                        _ => "Reopened on GitHub".into(),
+                    };
+                    crate::tasks::log_status(state, &t, FROM_GITHUB, &text);
                 }
                 if closed_under_work {
                     let n = t.github.as_ref().map_or(0, |g| g.number);
@@ -1165,7 +1218,7 @@ pub async fn write_through(state: &AppState, before: &Task, after: &Task) {
         let now_there = crate::github::get(state, &path).await?;
         // A close the poll hasn't applied yet (its link still says open) is a change too: GitHub's reason isn't written over.
         if now_there["updated_at"].as_str().is_some_and(|u| u != known.updated_at) || now_there["state"].as_str().is_some_and(|s| s != known.state) {
-            apply(state, &after.project, &g.repo, &now_there, &mut Report::default());
+            apply_read(state, &after.project, &g.repo, &now_there, &mut Report::default()).await;
             links_from_github(state, &g.repo, &now_there).await;
             if let Ok(Some(t)) = state.db.get_task(&after.id) {
                 crate::tasks::log_status(state, &t, FROM_GITHUB, &format!("GitHub #{} changed meanwhile: its version wins", g.number));
@@ -2548,6 +2601,90 @@ pub(crate) mod tests {
         let err = keep_working(State(st.clone()), axum::extract::Path(id.clone())).await.unwrap_err();
         assert!(err.1.starts_with("Nobody is working on it now"), "{}", err.1);
         assert_eq!(fake.seen("/repos/octo/cw/issues/1").len(), before);
+    }
+
+    /// GraphQL's answer for what closed an issue: `closer` as GitHub gives it (null: by hand).
+    fn closed_event(closer: Value) -> Value {
+        json!({ "data": { "repository": { "issue": { "timelineItems": { "nodes": [{ "closer": closer }] } } } } })
+    }
+
+    /// Project `name` mirroring #1, being worked on, then closed on GitHub, with this answer to "what closed it?". The
+    /// Loft issue's id and the fake.
+    async fn closed_under_work(name: &str, closer: (u16, Value)) -> (AppState, String, std::sync::Arc<crate::github::tests::Fake>) {
+        let st = state();
+        let fake = own_fake(&st);
+        let repo = format!("octo/{name}");
+        let id = one_mirrored(&st, &fake, name, &repo, "2026-10-02T00:00:00Z").await;
+        let a = crate::tasks::tests::agent(&st, "Builder");
+        crate::tasks::tests::busy(&st, &a);
+        crate::tasks::execute(&st, &id, Some(&a.id), "", crate::tasks::By::User).unwrap();
+        let mut closed = gh(&repo, 1, "Retry cap", "closed", "2026-10-05T00:00:00Z");
+        closed["state_reason"] = json!("completed");
+        fake.route("GET", &format!("/repos/{repo}/issues"), 200, json!([closed]));
+        fake.route("POST", "/graphql", closer.0, closer.1);
+        sync_project(&st, name, false).await.unwrap();
+        (st, id, fake)
+    }
+
+    fn history(st: &AppState, id: &str) -> Vec<String> {
+        st.db.list_task_comments(id, 50, None).unwrap().into_iter().map(|c| c.text).collect()
+    }
+
+    #[tokio::test]
+    async fn closed_by_a_merged_pr_or_a_commit_while_being_worked_on_is_done_without_asking() {
+        let pr = |repo: &str| json!({ "__typename": "PullRequest", "number": 7, "merged": true, "repository": { "nameWithOwner": repo } });
+        for (name, closer, said) in [
+            ("cm-pr", pr("octo/cm-pr"), "Closed on GitHub by #7"),
+            ("cm-fork", pr("someone/else"), "Closed on GitHub by someone/else#7"),
+            ("cm-commit", json!({ "__typename": "Commit", "abbreviatedOid": "1a2b3c4" }), "Closed on GitHub by commit 1a2b3c4"),
+        ] {
+            let (st, id, fake) = closed_under_work(name, (200, closed_event(closer))).await;
+            let t = st.db.get_task(&id).unwrap().unwrap();
+            assert_eq!((t.status.as_str(), t.github.as_ref().unwrap().state.as_str()), ("done", "closed"), "{name}");
+            let h = history(&st, &id);
+            assert!(h.iter().any(|c| c == said), "{name}: {h:?}");
+            assert!(!h.iter().any(|c| c.contains("while it's being worked on")), "{name}: {h:?}");
+            assert!(crate::needs_you::collect(&st).unwrap().iter().all(|i| i.kind != "closed_on_github"), "{name}");
+            // One read, of #1 of this repo.
+            let asked: Vec<Value> = fake.seen("/graphql").into_iter().map(|r| r.body["variables"].clone()).collect();
+            assert_eq!(asked, [json!({ "owner": "octo", "name": name, "n": 1 })], "{name}");
+        }
+
+        // Nobody works on it: it closes as before, and costs no read of what closed it.
+        let st = state();
+        let fake = own_fake(&st);
+        let id = one_mirrored(&st, &fake, "cm-idle", "octo/cm-idle", "2026-10-02T00:00:00Z").await;
+        fake.route("GET", "/repos/octo/cm-idle/issues", 200, json!([gh("octo/cm-idle", 1, "Retry cap", "closed", "2026-10-05T00:00:00Z")]));
+        sync_project(&st, "cm-idle", false).await.unwrap();
+        assert_eq!(st.db.get_task(&id).unwrap().unwrap().status, "done");
+        assert!(fake.seen("/graphql").is_empty());
+    }
+
+    #[tokio::test]
+    async fn closed_by_hand_or_by_an_unmerged_pr_while_being_worked_on_still_asks() {
+        let unmerged = json!({ "__typename": "PullRequest", "number": 7, "merged": false, "repository": { "nameWithOwner": "octo/ch-unmerged" } });
+        for (name, closer) in [("ch-hand", Value::Null), ("ch-unmerged", unmerged)] {
+            let (st, id, fake) = closed_under_work(name, (200, closed_event(closer))).await;
+            assert_eq!(fake.seen("/graphql").len(), 1, "{name}: GitHub was asked what closed it");
+            let t = st.db.get_task(&id).unwrap().unwrap();
+            assert_eq!((t.status.as_str(), t.github.as_ref().unwrap().state.as_str()), ("in_progress", "closed"), "{name}");
+            assert!(history(&st, &id).iter().any(|c| c == "#1 was closed on GitHub while it's being worked on: cancel it, or keep working (reopens #1)"), "{name}");
+            let ask: Vec<Value> = crate::needs_you::collect(&st).unwrap().iter().filter(|i| i.kind == "closed_on_github").map(crate::needs_you::to_json).collect();
+            assert_eq!(ask.len(), 1, "{name}");
+            let labels: Vec<&str> = ask[0]["actions"].as_array().unwrap().iter().filter_map(|a| a["label"].as_str()).collect();
+            assert!(labels.contains(&"Cancel issue") && labels.contains(&"Keep working (reopens #1)"), "{name}: {labels:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_what_closed_it_asks_never_closes_silently() {
+        for (name, reply) in [("cf-down", (502, json!({ "message": "Bad gateway" }))), ("cf-errors", (200, json!({ "data": null, "errors": [{ "message": "Something went wrong" }] })))] {
+            let (st, id, fake) = closed_under_work(name, reply).await;
+            assert_eq!(fake.seen("/graphql").len(), 1, "{name}");
+            let t = st.db.get_task(&id).unwrap().unwrap();
+            assert_eq!(t.status, "in_progress", "{name}");
+            assert_eq!(crate::needs_you::collect(&st).unwrap().iter().filter(|i| i.kind == "closed_on_github").count(), 1, "{name}");
+        }
     }
 
     #[tokio::test]
