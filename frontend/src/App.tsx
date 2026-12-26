@@ -13,7 +13,7 @@ import SimulatorPage from "./pages/Simulator";
 import TasksPage from "./pages/Tasks";
 import SavedPage from "./pages/Saved";
 import NeedsYouPage from "./pages/NeedsYou";
-import WrappedPage from "./pages/Wrapped";
+import RecapPage from "./pages/Recap";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { Shortcuts } from "./components/Shortcuts";
 import { Toaster } from "./components/FloatingBar";
@@ -87,7 +87,9 @@ export default function App() {
           <Route path="/saved/:id" element={<SavedPage />} />
           <Route path="/simulator" element={<SimulatorRoute />} />
           <Route path="/live" element={<LiveViewPage />} />
-          <Route path="/wrapped" element={<WrappedPage />} />
+          <Route path="/recap" element={<RecapPage />} />
+          {/* Loft Recap was Loft Wrapped (#1287). */}
+          <Route path="/wrapped" element={<Navigate to="/recap" replace />} />
           <Route path="/settings" element={<OldSettings />} />
           <Route path="/settings/:page" element={<SettingsPage />} />
           <Route path="/settings/clean" element={<CleanPage />} />

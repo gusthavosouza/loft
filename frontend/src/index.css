@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* The Recap's story as a framed 9:16 card: a window with room for it. A phone, also held sideways, gets it full screen. */
+@custom-variant framed (@media (width >= 40rem) and (height >= 600px));
+
 @theme {
   --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;
@@ -398,20 +401,20 @@ body::after {
 .prose-chat th, .prose-chat td { @apply border-b border-line px-2 py-1 text-left; }
 .prose-chat blockquote { @apply border-l-2 border-line-strong pl-3 text-fg-2; }
 
-/* Loft Wrapped (#1287): a card slides and scales in; the current progress bar fills over the card's time. Under reduced
-   motion (`motion-calm`) both render in their final state. */
-@keyframes wrapped-in {
-  from { opacity: 0; transform: translateX(24px) scale(0.94); }
+/* Loft Recap (#1291): the one transition, a card's content sliding in; the current progress bar fills over the card's
+   time. Under reduced motion (`motion-calm`) both render in their final state. */
+@keyframes recap-in {
+  from { opacity: 0; transform: translateX(24px); }
   to { opacity: 1; transform: none; }
 }
-.wrapped-in {
-  animation: wrapped-in 450ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+.recap-in {
+  animation: recap-in 450ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
-@keyframes wrapped-bar {
+@keyframes recap-bar {
   from { transform: scaleX(0); }
   to { transform: scaleX(1); }
 }
-.wrapped-bar {
+.recap-bar {
   transform-origin: left;
-  animation: wrapped-bar linear both;
+  animation: recap-bar linear both;
 }

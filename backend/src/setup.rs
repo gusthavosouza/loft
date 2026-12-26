@@ -33,7 +33,7 @@ pub const GROUP_RULE: &str = "mcp__loft__set_group";
 pub const SCHEDULE_RULE: &str = "mcp__loft__set_schedule";
 
 /// `loft`'s sticker on a new install: a little house. The user can change it like any other agent's.
-const LOFT_AVATAR: &str = include_str!("loft-avatar.svg");
+pub(crate) const LOFT_AVATAR: &str = include_str!("loft-avatar.svg");
 
 /// Agents an agent may create in total before the user has to clear some out.
 const MAX_AGENTS: usize = 60;

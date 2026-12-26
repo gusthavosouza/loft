@@ -164,8 +164,8 @@ export default function HomePage() {
           {stats ? (
             <div className="space-y-6">
               <Stats />
-              <Link to="/wrapped" data-wrapped-link className="inline-block text-[12.5px] text-fg-3 hover:text-accent">
-                Loft Wrapped: your last 2 weeks, month or year as a story →
+              <Link to="/recap" data-recap-link className="inline-block text-[12.5px] text-fg-3 hover:text-accent">
+                Loft Recap: your last 2 weeks, month or year as a story →
               </Link>
             </div>
           ) : (
