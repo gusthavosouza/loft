@@ -4318,6 +4318,17 @@ esac
         until("the run", 60, || !is_running(st, id) && memory_parts(st, id).len() == runs).await;
     }
 
+    /// The Codex side is codex::tests::a_run_that_fails_logged_out_says_how_to_log_codex_in.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claude_run_that_fails_logged_out_says_how_to_log_claude_in() {
+        let (st, a) = fake_claude_state();
+        let line = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1,"session_id":"s1","total_cost_usd":0}"#;
+        crate::fake_program::write(&st.cfg.root.join("fake-claude"), format!("#!/bin/sh\nread -r _\necho '{line}'\nexit 1\n"));
+        let error = run_once(&st, &a.id, "hi", "user", true, false, Arc::new(Notify::new()), &mut false, &mut false).await.unwrap().expect("the run failed");
+        assert!(error.contains("claude auth login") && !error.contains("codex"), "{error}");
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pr_shared_in_a_run_is_tracked_for_the_agent_that_shared_it() {

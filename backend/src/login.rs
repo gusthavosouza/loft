@@ -84,13 +84,29 @@ pub async fn text() -> String {
     }
 }
 
-/// Whether Codex is logged in, as `codex login status` says it, for `/login` on a Codex agent.
-pub async fn codex_text(bin: &str) -> String {
-    let steps = if crate::hosted::on() {
+/// Where and how to log Codex in, as the end of a sentence.
+fn codex_steps() -> &'static str {
+    if crate::hosted::on() {
         "in the Terminal tab: run `codex login --device-auth`, open the link it prints and enter the code"
     } else {
         "from a terminal on this machine: run `codex login` and finish in the browser"
-    };
+    }
+}
+
+/// A Codex run's error text, with the fix added when Codex isn't logged in: it says so, its model API answers 401
+/// (what `codex exec` gets with no login), or its login ended ("Please log out and sign in again").
+pub fn codex_with_fix(msg: &str) -> String {
+    let m = msg.to_lowercase();
+    if ["not logged in", "401 unauthorized", "sign in again"].iter().any(|s| m.contains(s)) {
+        format!("{msg}\nLoft can't log in for you. Log Codex in {}.", codex_steps())
+    } else {
+        msg.to_string()
+    }
+}
+
+/// Whether Codex is logged in, as `codex login status` says it, for `/login` on a Codex agent.
+pub async fn codex_text(bin: &str) -> String {
+    let steps = codex_steps();
     let mut cmd = crate::sys::async_command(crate::sys::program(bin));
     cmd.args(["login", "status"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = match tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await {
@@ -144,5 +160,6 @@ mod tests {
         assert_eq!(api_key["logged_in"], false);
         assert!(with_fix("Not logged in · Please run /login").contains("claude auth login"));
         assert_eq!(with_fix("boom"), "boom");
+        assert_eq!(codex_with_fix("boom"), "boom");
     }
 }

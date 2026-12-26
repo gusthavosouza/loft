@@ -448,7 +448,7 @@ pub(crate) async fn run_process(
                 }));
             }
             "turn.failed" => {
-                let msg = ev["error"]["message"].as_str().unwrap_or("Codex turn failed").to_string();
+                let msg = crate::login::codex_with_fix(ev["error"]["message"].as_str().unwrap_or("Codex turn failed"));
                 run_msg(quiet, state, agent_id, rid, "system", "error", &msg, json!({}));
                 run_msg(quiet, state, agent_id, rid, "system", "run_end", "", json!({ "is_error": true, "harness": "codex" }));
                 got_result = true;
@@ -477,10 +477,7 @@ pub(crate) async fn run_process(
             return Ok(RunOutcome::StaleSession);
         }
         let tail: String = err.lines().filter(|l| !l.trim().is_empty()).rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        let text = match last_error {
-            Some(e) => crate::login::with_fix(&e),
-            None => format!("codex exited ({status}) without finishing its turn.\n{tail}"),
-        };
+        let text = crate::login::codex_with_fix(&last_error.unwrap_or_else(|| format!("codex exited ({status}) without finishing its turn.\n{tail}")));
         tracing::warn!("agent {agent_id}: codex run {run_id}: {text}");
         run_msg(quiet, state, agent_id, rid, "system", "error", &text, json!({}));
         run_msg(quiet, state, agent_id, rid, "system", "run_end", "", json!({ "is_error": true, "harness": "codex" }));
@@ -539,6 +536,30 @@ mod tests {
         // It just failed, saying nothing: the thread is gone, start a new one.
         fake("");
         assert!(matches!(resume().await, RunOutcome::StaleSession));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_that_fails_logged_out_says_how_to_log_codex_in() {
+        let (st, mut a) = crate::agents::tests::fake_claude_state();
+        let script = st.cfg.root.join("fake-codex");
+        let mut s = st.settings.get();
+        s.codex_bin = script.to_string_lossy().into();
+        st.settings.save(s).unwrap();
+        (a.harness, a.model) = ("codex".into(), String::new());
+        st.db.save_agent(&a).unwrap();
+        for says in [
+            r#"echo '{"type":"error","message":"Not logged in"}'"#,
+            r#"echo '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized"}}'"#,
+            r#"echo '{"type":"turn.failed","error":{"message":"Your refresh token has expired. Please log out and sign in again."}}'"#,
+            "echo 'Not logged in' >&2",
+        ] {
+            crate::fake_program::write(&script, format!("#!/bin/sh\ncat > /dev/null\n{says}\nexit 1\n"));
+            let RunOutcome::Done { error: Some(e), .. } = run_process(&st, &a.id, "hi", "user", true, false, Arc::new(Notify::new()), false, &mut false).await.unwrap() else { panic!("{says}: no error") };
+            assert!(e.contains("run `codex login`") && !e.contains("claude"), "{says}: {e}");
+            let shown = st.db.list_messages(&a.id, 50, None).unwrap().into_iter().rfind(|m| m.kind == "error").unwrap();
+            assert_eq!(shown.content, e, "the chat shows it");
+        }
     }
 
     /// Codex takes no images: Loft's markers reach it as plain text naming the file, and the marker token never does,
