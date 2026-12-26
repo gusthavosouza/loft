@@ -94,7 +94,7 @@ fn codex_steps() -> &'static str {
 }
 
 /// A Codex run's error text, with the fix added when Codex isn't logged in: it says so, its model API answers 401
-/// (what `codex exec` gets with no login), or its login ended ("Please log out and sign in again").
+/// (expected with no login, not tried on a real Codex), or its login ended ("Please log out and sign in again").
 pub fn codex_with_fix(msg: &str) -> String {
     let m = msg.to_lowercase();
     if ["not logged in", "401 unauthorized", "sign in again"].iter().any(|s| m.contains(s)) {
