@@ -53,6 +53,57 @@ final class AgentCommandsTests: XCTestCase {
         XCTAssertNil(CommandQuery.action(for: "/clear", commands: []), "no list yet: a plain message")
     }
 
+    /// A Codex agent's list, as the server sends it (#1321).
+    private func codexList() throws -> [AgentCommand] {
+        try JSONCoding.decoder.decode([AgentCommand].self, from: Data("""
+        [{"name":"/clear","description":"Start fresh.","tag":"loft","reason":null},
+         {"name":"/prompts:Ship","description":"Ship a branch.","tag":"passthrough","reason":null,"args":"BRANCH=<name>"},
+         {"name":"/tidy","description":"Tidy up.","tag":"passthrough","reason":null},
+         {"name":"/compact","description":"Summarize.","tag":"terminal","reason":"Codex compacts its context on its own."},
+         {"name":"/resume","description":"Resume a chat.","tag":"terminal","reason":"Older ones open only in Codex."}]
+        """.utf8))
+    }
+
+    func testOnCodexCompactAndResumeSayWhyTheyCantRun() throws {
+        let codex = try codexList()
+        let compact = "/compact can't run here. Codex compacts its context on its own."
+        let resume = "/resume can't run here. Older ones open only in Codex."
+        for t in ["/compact", "/Compact", "/compact keep the plan"] {
+            XCTAssertEqual(CommandQuery.action(for: t, commands: codex), .terminal(compact), t)
+        }
+        XCTAssertEqual(CommandQuery.action(for: "/resume", commands: codex), .terminal(resume))
+        // Picked from the menu: the composer's line says it before anything is sent.
+        XCTAssertEqual(CommandQuery.hint(for: CommandQuery.insert(codex[3]), commands: codex), compact)
+        XCTAssertEqual(CommandQuery.hint(for: CommandQuery.insert(codex[4]), commands: codex), resume)
+        XCTAssertNil(CommandQuery.hint(for: "/compact", commands: codex), "still typing: the menu is up")
+    }
+
+    func testOnClaudeCodeCompactAndResumeStillRun() {
+        let claude = [AgentCommand(name: "/compact", description: "", tag: "loft"), AgentCommand(name: "/resume", description: "", tag: "loft")]
+        XCTAssertEqual(CommandQuery.action(for: "/compact keep the plan", commands: claude), .compact("keep the plan"))
+        XCTAssertEqual(CommandQuery.action(for: "/resume", commands: claude), .resume)
+        XCTAssertNil(CommandQuery.hint(for: "/compact ", commands: claude))
+    }
+
+    func testACommandWithArgumentsWaitsForThem() throws {
+        let codex = try codexList()
+        let picked = CommandQuery.insert(codex[1])
+        XCTAssertEqual(picked, "/prompts:Ship ")
+        XCTAssertEqual(CommandQuery.hint(for: picked, commands: codex), "Add BRANCH=<name>, then send.")
+        XCTAssertNil(CommandQuery.hint(for: "/prompts:Ship BRANCH=x", commands: codex))
+        XCTAssertNil(CommandQuery.hint(for: CommandQuery.insert(codex[2]), commands: codex), "it takes none")
+        XCTAssertNil(CommandQuery.hint(for: "hello ", commands: codex))
+        // Sent under its own name, capitals and all, however it was typed.
+        XCTAssertEqual(CommandQuery.action(for: "/prompts:ship BRANCH=x", commands: codex), .chat("/prompts:Ship BRANCH=x"))
+    }
+
+    func testAnOlderServersListWithoutArgsStillLoads() throws {
+        let json = #"[{"name":"/review","description":"Review.","tag":"passthrough","reason":null}]"#
+        let list = try JSONCoding.decoder.decode([AgentCommand].self, from: Data(json.utf8))
+        XCTAssertEqual(list, [AgentCommand(name: "/review", description: "Review.", tag: "passthrough")])
+        XCTAssertNil(list[0].args)
+    }
+
     /// `/grill-ui ` picked or sent alone: the composer's line says what to add, until a topic follows.
     func testGrillUIWaitingForATopicShowsTheHint() {
         XCTAssertTrue(UIGrillRoute.awaitsTopic("/grill-ui "))
