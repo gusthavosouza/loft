@@ -1,5 +1,5 @@
 //! The commands an agent's Claude Code offers: what the CLI reports when a run starts, merged with Loft's own,
-//! and each tagged with how it runs.
+//! and each tagged with how it runs. A Codex agent's are in codex_commands.rs.
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,10 +34,13 @@ pub struct Command {
     pub tag: &'static str,
     /// Why a terminal command can't run.
     pub reason: Option<String>,
+    /// The arguments it takes, as its author wrote them (`BRANCH=<name>`), for a client to ask for before it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
 }
 
 /// Loft's own: they run in Loft, not in the CLI, even where the CLI has one of the same name.
-const LOFT: [(&str, &str); 13] = [
+pub(crate) const LOFT: [(&str, &str); 13] = [
     ("clear", "Clear the conversation context and start fresh. Memory is kept."),
     ("compact", "Summarize the conversation so later runs carry less context. Add instructions after it to steer the summary."),
     ("resume", "Go back to one of this agent's past sessions."),
@@ -127,7 +130,7 @@ fn user_description(claude_dir: &Path, name: &str) -> Option<String> {
 pub fn merged(reported: &Reported, claude_dir: &Path) -> Vec<Command> {
     let mut out: Vec<Command> = LOFT
         .iter()
-        .map(|(n, d)| Command { name: format!("/{n}"), description: d.to_string(), tag: "loft", reason: None })
+        .map(|(n, d)| Command { name: format!("/{n}"), description: d.to_string(), tag: "loft", reason: None, args: None })
         .collect();
     let mut cli: Vec<&String> = reported.commands.iter().chain(&reported.terminal).filter(|n| !LOFT.iter().any(|(l, _)| l == n) && !n.starts_with("__")).collect();
     cli.sort();
@@ -142,6 +145,7 @@ pub fn merged(reported: &Reported, claude_dir: &Path) -> Vec<Command> {
             description,
             tag: if terminal { "terminal" } else { "passthrough" },
             reason: terminal.then(|| "Claude Code runs it only in its own terminal app, not in the headless mode Loft uses.".to_string()),
+            args: None,
         });
     }
     out
@@ -290,7 +294,11 @@ pub fn sync_user_plugin(storage: &Path, claude_dir: &Path) -> Option<std::path::
 
 /// `GET /api/agents/{id}/commands`
 pub async fn list(axum::extract::State(state): axum::extract::State<crate::state::AppState>, axum::extract::Path(id): axum::extract::Path<String>) -> crate::api::ApiResult<Value> {
-    state.db.get_agent(&id)?.ok_or_else(crate::api::not_found)?;
+    let a = state.db.get_agent(&id)?.ok_or_else(crate::api::not_found)?;
+    if a.harness() == crate::harness::CODEX {
+        let list = tokio::task::spawn_blocking(move || crate::codex_commands::list(&state, &a)).await.unwrap_or_default();
+        return Ok(axum::Json(json!(list)));
+    }
     let reported = load(&state.cfg.storage_dir, &id);
     Ok(axum::Json(json!(merged(&reported, &crate::sessions::claude_dir()))))
 }

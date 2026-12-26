@@ -1,7 +1,7 @@
 // Run with `pnpm test` (Node's own test runner; Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterCommands, parseLoop, terminalNote } from "../src/lib/commands.ts";
+import { filterCommands, findCommand, parseLoop, terminalNote } from "../src/lib/commands.ts";
 import type { AgentCommand } from "../src/lib/api.ts";
 
 const c = (name: string, description = "", tag: AgentCommand["tag"] = "passthrough", reason: string | null = null): AgentCommand => ({ name, description, tag, reason });
@@ -24,6 +24,13 @@ test("a word nothing matches lists nothing", () => {
 test("a terminal command's note says why it can't run, with a default", () => {
   assert.equal(terminalNote(LIST[3]), "/doctor can't run here. Terminal only.");
   assert.equal(terminalNote(c("/x", "", "terminal")), "/x can't run here. Claude Code runs it only in its own terminal app.");
+});
+
+test("a command is found in any case, its exact name first", () => {
+  const list = [c("/prompts:Ship"), c("/a"), c("/A")];
+  assert.equal(findCommand(list, "/prompts:ship")?.name, "/prompts:Ship");
+  assert.equal(findCommand(list, "/A")?.name, "/A");
+  assert.equal(findCommand(list, "/nope"), undefined);
 });
 
 test("/loop takes an interval and a prompt, or stop", () => {

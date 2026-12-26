@@ -805,8 +805,18 @@ pub fn enqueue_chat(state: &AppState, agent_id: &str, text: String, meta: Value)
 }
 
 fn enqueue_message(state: &AppState, agent_id: &str, text: Option<String>, meta: Value, trigger: &'static str, cancellable: bool) -> Option<Message> {
+    // On Codex, a command in the message is resolved before the quote, attachments and headers go around it: they are
+    // no part of its arguments. One Codex can't run stays bare, and the run refuses it.
+    let on_codex = text.as_deref().filter(|t| t.starts_with('/')).and_then(|_| state.db.get_agent(agent_id).ok().flatten()).filter(|a| a.harness() == crate::harness::CODEX);
     let prompt = text.as_ref().map(|t| {
-        let p = crate::uploads::prompt(t, &meta);
+        let resolved = match &on_codex {
+            Some(a) => match crate::codex_commands::prompt(state, a, t) {
+                Ok(p) => p,
+                Err(_) => return t.clone(),
+            },
+            None => t.clone(),
+        };
+        let p = crate::uploads::prompt(&resolved, &meta);
         let p = match crate::reply::prompt_block(state, agent_id, &meta) {
             Some(q) => format!("{q}\n\n{p}"),
             None => p,
@@ -4316,6 +4326,17 @@ esac
     async fn run(st: &AppState, id: &str, text: &str, runs: usize) {
         enqueue(st, id, Some(text.into()), "user");
         until("the run", 60, || !is_running(st, id) && memory_parts(st, id).len() == runs).await;
+    }
+
+    /// The Codex side is codex::tests::a_run_that_fails_logged_out_says_how_to_log_codex_in.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claude_run_that_fails_logged_out_says_how_to_log_claude_in() {
+        let (st, a) = fake_claude_state();
+        let line = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1,"session_id":"s1","total_cost_usd":0}"#;
+        crate::fake_program::write(&st.cfg.root.join("fake-claude"), format!("#!/bin/sh\nread -r _\necho '{line}'\nexit 1\n"));
+        let error = run_once(&st, &a.id, "hi", "user", true, false, Arc::new(Notify::new()), &mut false, &mut false).await.unwrap().expect("the run failed");
+        assert!(error.contains("claude auth login") && !error.contains("codex"), "{error}");
     }
 
     #[cfg(unix)]

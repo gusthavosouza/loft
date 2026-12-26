@@ -51,6 +51,7 @@ mod ci_suggestion;
 mod ci_usage;
 mod chat_commands;
 mod codex;
+mod codex_commands;
 mod harness;
 mod login;
 mod loops;
