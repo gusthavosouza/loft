@@ -48,7 +48,8 @@ pub struct App {
     pub scroll: usize,
     pub max_scroll: usize,
     pub composer: Composer,
-    /// This agent's commands, from Loft; read again when a run ends, as every run reports its list afresh.
+    /// This agent's commands, from Loft; read again when a run ends, as every run reports its list afresh,
+    /// and when its harness changes.
     pub commands: Vec<Command>,
     pub menu_sel: usize,
     /// Esc closed the command menu; it opens again when the text changes.
@@ -148,6 +149,16 @@ impl App {
         self.load_commands();
     }
 
+    fn set_agent(&mut self, a: Value) {
+        let was_running = self.running();
+        let harness = str_of(&self.agent, "harness") != str_of(&a, "harness");
+        let first = self.agent.is_null();
+        self.agent = a;
+        if !first && (harness || (was_running && !self.running())) {
+            self.load_commands();
+        }
+    }
+
     fn load_commands(&self) {
         let id = self.id.clone();
         self.work("commands", move |l| l.get(&format!("/agents/{id}/commands")));
@@ -231,7 +242,7 @@ impl App {
         match str_of(&e, "type") {
             "agent_updated" => {
                 if let Some(a) = e.get("agent").filter(|a| str_of(a, "id") == self.id) {
-                    self.agent = a.clone();
+                    self.set_agent(a.clone());
                     self.mark_read();
                 }
             }
@@ -291,12 +302,7 @@ impl App {
         match what {
             "commands" => self.commands = commands::from_json(&v),
             "agent" => {
-                let was_running = self.agent.get("running").and_then(|r| r.as_bool()) == Some(true);
-                let running = v.get("running").and_then(|r| r.as_bool()) == Some(true);
-                self.agent = v;
-                if was_running && !running {
-                    self.load_commands();
-                }
+                self.set_agent(v);
                 self.loaded = true;
                 self.mark_read();
             }
@@ -320,7 +326,7 @@ impl App {
                     self.say("Saved.");
                 }
                 if v.get("id").is_some() {
-                    self.agent = v;
+                    self.set_agent(v);
                 }
             }
             "sessions" => {
@@ -444,7 +450,7 @@ impl App {
             KeyCode::Char('j') if ctrl => self.composer.insert('\n'),
             KeyCode::Enter => {
                 if let Some(c) = menu.get(self.menu_sel.min(menu.len().saturating_sub(1))) {
-                    if self.composer.text.trim().to_lowercase() != c.name {
+                    if self.composer.text.trim().to_lowercase() != c.name || c.args.is_some() {
                         return self.pick(c.clone());
                     }
                 }
@@ -539,6 +545,10 @@ impl App {
         if c.terminal() {
             return self.fail(c.terminal_note());
         }
+        if let Some(args) = &c.args {
+            self.composer.set(&format!("{} ", c.name));
+            return self.say(format!("Add {args}, then press Enter."));
+        }
         match c.name.as_str() {
             "/grill" => {
                 self.composer.set("/grill ");
@@ -590,6 +600,8 @@ impl App {
                     self.answer(q, "yes".into());
                 }
             }
+            // Before the names: a Codex agent's list has /compact and /resume as terminal-only.
+            Parsed::Run(c, _) if c.terminal() => self.fail(c.terminal_note()),
             Parsed::Run(Command { name, .. }, rest) if name == "/clear" => {
                 self.composer.set(&rest);
                 self.work("reset", move |l| l.action(&id, "reset-session"));
@@ -634,7 +646,6 @@ impl App {
                 let name = name[1..].to_string();
                 self.work("info", move |l| l.post(&format!("/agents/{id}/command"), json!({ "name": name, "arg": arg })));
             }
-            Parsed::Run(c, _) if c.terminal() => self.fail(c.terminal_note()),
             // The CLI's own: the agent gets it as the message ("/review 12").
             Parsed::Run(c, rest) => self.send_message(if rest.is_empty() { c.name } else { format!("{} {rest}", c.name) }),
             Parsed::Unknown(name) => self.fail(format!("Unknown command {name}.")),
@@ -681,6 +692,10 @@ impl App {
         self.work(label, move |l| l.action(&id, what));
     }
 
+    fn terminal_command(&self, name: &str) -> Option<Command> {
+        self.commands.iter().find(|c| c.name == name && c.terminal()).cloned()
+    }
+
     fn run_do(&mut self, d: Do) {
         let id = self.id.clone();
         match d {
@@ -688,11 +703,19 @@ impl App {
             Do::Unfocus => self.sidebar_focus = false,
             Do::Post(what) => self.post(what),
             Do::Compact => {
+                if let Some(c) = self.terminal_command("/compact") {
+                    return self.fail(c.terminal_note());
+                }
                 self.sidebar_focus = false;
                 self.composer.set("/compact ");
                 self.say("Add instructions to steer the summary (optional), then press Enter.");
             }
-            Do::Resume => self.work("sessions", move |l| l.get(&format!("/agents/{id}/sessions"))),
+            Do::Resume => {
+                if let Some(c) = self.terminal_command("/resume") {
+                    return self.fail(c.terminal_note());
+                }
+                self.work("sessions", move |l| l.get(&format!("/agents/{id}/sessions")));
+            }
             Do::Code => self.work("editor", move |l| l.action(&id, "open-editor")),
             Do::ClearHistory => {
                 self.overlay = Some(Overlay::Confirm { text: format!("Delete every message in {}'s chat? Its session and memory stay.", self.name()), then: Confirmed::ClearHistory })
@@ -779,5 +802,131 @@ mod loop_tests {
         assert_eq!(parse_loop("10m"), None);
         assert_eq!(parse_loop("soon go"), None);
         assert_eq!(parse_loop("m go"), None);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    /// An app with this command list, and no Loft to answer it: each call it makes comes back as a failed `Msg::Done`.
+    fn app(commands: Value) -> (App, Receiver<Msg>) {
+        let (tx, rx) = channel();
+        let mut a = App::new(Loft::new("http://127.0.0.1:1"), "a1".into(), tx, None);
+        a.agent = json!({ "id": "a1", "harness": "codex" });
+        a.commands = commands::from_json(&commands);
+        (a, rx)
+    }
+
+    fn codex() -> (App, Receiver<Msg>) {
+        app(json!([
+            { "name": "/compact", "description": "", "tag": "terminal", "reason": "Codex compacts by itself." },
+            { "name": "/resume", "description": "", "tag": "terminal", "reason": "Codex resumes in its own app." },
+            { "name": "/prompts:Ship", "description": "", "tag": "passthrough", "reason": null, "args": "BRANCH=<name>" },
+            { "name": "/prompts:deploy", "description": "", "tag": "passthrough", "reason": null, "args": "[env]" },
+            { "name": "/tidy", "description": "", "tag": "passthrough", "reason": null },
+        ]))
+    }
+
+    /// An older server's list: no `args` at all.
+    fn claude() -> (App, Receiver<Msg>) {
+        app(json!([
+            { "name": "/compact", "description": "", "tag": "loft", "reason": null },
+            { "name": "/resume", "description": "", "tag": "loft", "reason": null },
+            { "name": "/review", "description": "", "tag": "passthrough", "reason": null },
+        ]))
+    }
+
+    fn enter(a: &mut App, text: &str) {
+        a.composer.set(text);
+        a.key(KeyEvent::from(KeyCode::Enter));
+    }
+
+    /// What the app asked Loft for, and for a message its text.
+    fn asked(rx: &Receiver<Msg>) -> Option<(&'static str, String)> {
+        match rx.recv_timeout(Duration::from_secs(5)).ok()? {
+            Msg::Done(what, r) => Some((what, r.unwrap_err().split_once('\u{0}').map(|(_, t)| t.to_string()).unwrap_or_default())),
+            Msg::Live(_) => None,
+        }
+    }
+
+    fn asked_nothing(rx: &Receiver<Msg>) -> bool {
+        rx.recv_timeout(Duration::from_millis(200)).is_err()
+    }
+
+    fn note(a: &App) -> (&str, bool) {
+        a.note.as_ref().map(|n| (n.text.as_str(), n.error)).unwrap_or_default()
+    }
+
+    #[test]
+    fn codex_compact_and_resume_say_why_they_cant_run() {
+        let compact = ("/compact can't run here. Codex compacts by itself.", true);
+        let resume = ("/resume can't run here. Codex resumes in its own app.", true);
+        // Picked from the menu, typed whole, and typed with more after it.
+        for (text, want) in [("/comp", compact), ("/compact", compact), ("/compact keep the notes", compact), ("/res", resume), ("/resume", resume), ("/resume now", resume)] {
+            let (mut a, rx) = codex();
+            enter(&mut a, text);
+            assert_eq!(note(&a), want, "{text}");
+            assert_eq!(a.composer.text, text);
+            assert!(asked_nothing(&rx), "{text}");
+        }
+        // The sidebar's actions.
+        for (action, want) in [(Do::Compact, compact), (Do::Resume, resume)] {
+            let (mut a, rx) = codex();
+            a.run_do(action);
+            assert_eq!(note(&a), want);
+            assert!(a.composer.is_empty() && asked_nothing(&rx));
+        }
+    }
+
+    #[test]
+    fn a_command_with_args_waits_for_them() {
+        for text in ["/ship", "/prompts:Ship", "/prompts:ship"] {
+            let (mut a, rx) = codex();
+            enter(&mut a, text);
+            assert_eq!(a.composer.text, "/prompts:Ship ", "{text}");
+            assert_eq!(note(&a), ("Add BRANCH=<name>, then press Enter.", false));
+            assert!(asked_nothing(&rx), "{text}");
+            enter(&mut a, "/prompts:Ship BRANCH=x");
+            assert_eq!(asked(&rx), Some(("message", "/prompts:Ship BRANCH=x".into())));
+        }
+        let (mut a, rx) = codex();
+        enter(&mut a, "/prompts:deploy");
+        assert_eq!((a.composer.text.as_str(), note(&a)), ("/prompts:deploy ", ("Add [env], then press Enter.", false)));
+        assert!(asked_nothing(&rx), "typed whole, it waits too");
+        a.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(asked(&rx), Some(("message", "/prompts:deploy".into())), "a second Enter sends it without any");
+        let (mut a, rx) = codex();
+        enter(&mut a, "/ti");
+        assert_eq!(asked(&rx), Some(("message", "/tidy".into())), "one without args runs when picked");
+    }
+
+    #[test]
+    fn claude_code_compact_and_resume_work_as_before() {
+        let (mut a, rx) = claude();
+        enter(&mut a, "/comp");
+        assert_eq!(a.composer.text, "/compact ");
+        assert!(asked_nothing(&rx));
+        enter(&mut a, "/compact keep the notes");
+        assert_eq!(asked(&rx).unwrap().0, "compact");
+        enter(&mut a, "/res");
+        assert_eq!(asked(&rx).unwrap().0, "sessions");
+        enter(&mut a, "/rev");
+        assert_eq!(asked(&rx), Some(("message", "/review".into())));
+        a.run_do(Do::Resume);
+        assert_eq!(asked(&rx).unwrap().0, "sessions");
+        a.run_do(Do::Compact);
+        assert_eq!(a.composer.text, "/compact ");
+    }
+
+    #[test]
+    fn a_new_harness_reads_the_commands_again() {
+        let (mut a, rx) = claude();
+        a.on_event(json!({ "type": "agent_updated", "agent": { "id": "a1", "harness": "codex" } }));
+        assert!(asked_nothing(&rx), "the same harness");
+        a.on_event(json!({ "type": "agent_updated", "agent": { "id": "a1", "harness": "claude" } }));
+        assert_eq!(asked(&rx).unwrap().0, "commands");
     }
 }
