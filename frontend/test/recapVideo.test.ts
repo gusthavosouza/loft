@@ -17,6 +17,10 @@ before(async () => {
 });
 after(() => vite.close());
 
+/** Made-up stickers, told apart by their colour; the second is the Lead's. */
+const face = (i: number) => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#${String(i).padStart(6, "0")}"/></svg>`, lead: i === 1 });
+const team = (n: number) => Array.from({ length: n }, (_, i) => face(i));
+
 const W = {
   period: "2w" as const,
   from: "2026-12-07T15:00:00+00:00",
@@ -30,13 +34,15 @@ const W = {
   memories: 120,
   agents: 9,
   teams: 2,
-  top_agent: { name: "Kiln Dev", count: 140 },
+  top_agent: { name: "Kiln Dev", count: 140, sticker: face(0) },
+  stickers: team(9),
   top_project: { name: "kiln", count: 33 },
+  github: null,
 };
 
 test("each card shows for its own time, as in the app, and the last one ends the video", () => {
   const cards = recap.cards(W);
-  assert.equal(video.videoMs(cards), 3000 * 6 + 5000 * 2);
+  assert.equal(video.videoMs(cards), 3000 * 7 + 5000 * 2);
   let start = 0;
   cards.forEach((c, i) => {
     assert.deepEqual(video.frameAt(cards, start), { at: i, elapsed: 0 }, `${c.key} comes in at ${start} ms`);
@@ -105,7 +111,7 @@ test("each frame writes the card's number as the app counts it up, sliding in, u
     assert.equal(line.text, cards[at].line);
   }
   // A name wraps between words to the card's width and stays whole.
-  const named = frame(25_000 - 1);
+  const named = frame(28_000 - 1);
   assert.ok(named.some((x) => x.text === "kiln") && named.some((x) => x.text === "your top project"));
 });
 
@@ -148,7 +154,7 @@ test("the square cut (#1297) fills a 1080×1080 frame, and every card's content 
   // A private project's name is cut to 60 letters (recap.rs), and an agent's line names it again.
   const long = "a-very-long-private-project-name-for-a-client-of-the-studio";
   const cards = [
-    ...recap.cards({ ...W, busiest_day: null, runs_from: "2026-12-10T12:00:00+00:00", top_agent: { name: `An agent on ${long}`, count: 1234 } }),
+    ...recap.cards({ ...W, busiest_day: null, runs_from: "2026-12-10T12:00:00+00:00", top_agent: { name: `An agent on ${long}`, count: 1234, sticker: face(0) } }),
     { key: "project", value: long, line: "your top project", sub: "33 issues done.", ms: 5000 },
   ];
   for (const card of cards) {

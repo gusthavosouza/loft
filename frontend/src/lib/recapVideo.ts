@@ -3,20 +3,26 @@
 // as `useCountUp` does, the content sliding in as `.recap-in` does (index.css), the bars filling. No server and no audio
 // track.
 import { countUpAt } from "../hooks/useCountUp";
-import { num, type Card } from "./recap";
+import { stickerSvg } from "../components/Sticker";
+import { FACE, namePx, num, placeStickers, type Card, type Face } from "./recap";
 
-/** A video's size, and the card it's laid out on (in CSS px, with the app's type sizes) before it's scaled up to it. */
-export type Shape = { w: number; h: number; cardW: number; cardH: number };
+/** A video's size, the card it's laid out on (in CSS px, with the app's type sizes) before it's scaled up to it, and the top
+ *  agent's sticker on that card. */
+export type Shape = { w: number; h: number; cardW: number; cardH: number; face: number };
 /** The app's 9:16 story card, 760 px tall. */
-export const STORY: Shape = { w: 1080, h: 1920, cardW: (760 * 9) / 16, cardH: 760 };
+export const STORY: Shape = { w: 1080, h: 1920, cardW: (760 * 9) / 16, cardH: 760, face: FACE };
 /** A square card for feeds: wider than the story's, so names wrap less, and tall enough for every card's content. */
-export const SQUARE: Shape = { w: 1080, h: 1080, cardW: 540, cardH: 540 };
+export const SQUARE: Shape = { w: 1080, h: 1080, cardW: 540, cardH: 540, face: 140 };
 
 const PAD = 24;
 /** The label row's height: 11 px text at the page's 1.5 line height. */
 const LABEL_H = 16.5;
 const BODY_TOP = PAD + 3 + 12 + LABEL_H;
 const VALUE_H = 112;
+/** A name's (or a title's) line height, for its size. */
+const nameLine = (card: Card) => namePx(card) * 0.95;
+/** Where the value's box starts, in the middle of the body. */
+const valueTopOf = (cardH: number) => BODY_TOP + (cardH - PAD - BODY_TOP - VALUE_H) / 2;
 
 /** The one transition between cards, as `.recap-in`: the content fades in from 24 px to the right. */
 export const SLIDE_MS = 450;
@@ -114,12 +120,47 @@ function spaced(ctx: CanvasRenderingContext2D, text: string, x: number, y: numbe
   }
 }
 
-/** The frame `t` ms into the video, on a canvas of `shape`'s size. */
-export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: string, t: number, look: Look, shape: Shape = STORY) {
+/** An agent's sticker as an image, its border and shadow included; null when the browser can't draw it. */
+async function faceImage(f: Face): Promise<HTMLImageElement | null> {
+  try {
+    const img = new Image(512, 512);
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(stickerSvg(f.svg, f.lead));
+    await img.decode();
+    return img;
+  } catch {
+    return null;
+  }
+}
+
+/** Each card's stickers drawn once on a clear canvas of `shape`'s size, laid out as in the app: every frame then lays the
+ *  whole picture down at once, so it fades in as one and dozens of stickers cost no more than one. */
+export async function stickerLayers(cards: Card[], look: Look, shape: Shape): Promise<Map<Card, HTMLCanvasElement>> {
+  const layers = new Map<Card, HTMLCanvasElement>();
+  for (const card of cards) {
+    if (!card.stickers?.length) continue;
+    const images = await Promise.all(card.stickers.map(faceImage));
+    const layer = document.createElement("canvas");
+    layer.width = shape.w;
+    layer.height = shape.h;
+    const ctx = layer.getContext("2d")!;
+    const scale = shape.h / shape.cardH;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    // The free row: from under the label to 12 px above the value, or above its lines when they outgrow its box.
+    ctx.font = `${namePx(card)}px ${look.serif}`;
+    const width = shape.cardW - 2 * PAD;
+    const over = Math.max(0, wrap(ctx, String(card.value), " ", width).length * nameLine(card) - VALUE_H);
+    const { size, at } = placeStickers(card, width, valueTopOf(shape.cardH) - BODY_TOP - 12 - over, shape.face);
+    images.forEach((img, i) => img && ctx.drawImage(img, PAD + at[i].x, BODY_TOP + at[i].y, size, size));
+    layers.set(card, layer);
+  }
+  return layers;
+}
+
+/** The frame `t` ms into the video, on a canvas of `shape`'s size, with the cards' stickers from `stickerLayers`. */
+export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: string, t: number, look: Look, shape: Shape = STORY, layers?: Map<Card, HTMLCanvasElement>) {
   const { at, elapsed } = frameAt(cards, t);
   const card = cards[at];
   const { cardW, cardH } = shape;
-  const bodyBottom = cardH - PAD;
   const scale = shape.h / cardH;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.globalAlpha = 1;
@@ -155,8 +196,9 @@ export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: 
   ctx.globalAlpha = opacity;
   ctx.translate(dx, 0);
   const width = cardW - 2 * PAD;
-  const valueTop = BODY_TOP + (bodyBottom - BODY_TOP - VALUE_H) / 2;
-  const valueBottom = valueTop + VALUE_H;
+  const layer = layers?.get(card);
+  if (layer) ctx.drawImage(layer, 0, 0, cardW, cardH);
+  const valueBottom = valueTopOf(cardH) + VALUE_H;
   const title = card.key === "summary" || card.key === "empty";
   ctx.fillStyle = title ? look.fg : look.accent;
   if (typeof card.value === "number") {
@@ -164,8 +206,8 @@ export function drawFrame(ctx: CanvasRenderingContext2D, cards: Card[], period: 
     const lineH = 112 * 0.95;
     ctx.fillText(num(countUpAt(card.value, elapsed)), PAD, valueBottom - lineH + baseline(ctx, lineH));
   } else {
-    ctx.font = `60px ${look.serif}`;
-    const lineH = 60 * 0.95;
+    ctx.font = `${namePx(card)}px ${look.serif}`;
+    const lineH = nameLine(card);
     const lines = wrap(ctx, card.value, " ", width);
     lines.forEach((l, i) => ctx.fillText(l, PAD, valueBottom - (lines.length - i) * lineH + baseline(ctx, lineH)));
   }
@@ -208,10 +250,11 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
   const look = lookOf(getComputedStyle(document.documentElement));
   // The web fonts load on demand: before the first frame, or it's drawn in a fallback.
   await Promise.all([`112px ${look.serif}`, `500 22px ${look.sans}`, `15px ${look.sans}`, `11px ${look.mono}`].map((f) => document.fonts?.load(f).catch(() => {})));
+  const layers = await stickerLayers(cards, look, shape);
   signal?.throwIfAborted();
-  // Already in the background (or sent there during the font wait): no visibilitychange will come to stop it.
+  // Already in the background (or sent there while the fonts and stickers loaded): no visibilitychange will come to stop it.
   if (document.hidden) throw new Error(HIDDEN);
-  drawFrame(ctx, cards, period, 0, look, shape);
+  drawFrame(ctx, cards, period, 0, look, shape, layers);
   const stream = canvas.captureStream(30);
   const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8_000_000 });
   const parts: Blob[] = [];
@@ -248,7 +291,7 @@ export async function recordRecap(canvas: HTMLCanvasElement, cards: Card[], peri
     const start = performance.now();
     const tick = () => {
       const t = Math.min(total, performance.now() - start);
-      drawFrame(ctx, cards, period, t, look, shape);
+      drawFrame(ctx, cards, period, t, look, shape, layers);
       onProgress?.(t / total);
       if (t >= total) rec.stop();
       else frame = requestAnimationFrame(tick);

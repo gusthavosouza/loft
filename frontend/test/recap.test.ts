@@ -31,6 +31,10 @@ before(async () => {
 });
 after(() => vite.close());
 
+/** Made-up stickers, told apart by their colour; the second is the Lead's. */
+const face = (i: number) => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#${String(i).padStart(6, "0")}"/></svg>`, lead: i === 1 });
+const team = (n: number) => Array.from({ length: n }, (_, i) => face(i));
+
 const W = {
   period: "2w" as const,
   from: "2026-12-07T15:00:00+00:00",
@@ -44,7 +48,8 @@ const W = {
   memories: 120,
   agents: 9,
   teams: 2,
-  top_agent: { name: "Kiln Dev", count: 140 },
+  top_agent: { name: "Kiln Dev", count: 140, sticker: face(0) },
+  stickers: team(9),
   top_project: { name: "kiln", count: 33 },
   github: null,
 };
@@ -52,29 +57,36 @@ const W = {
 const G = { commits: 1204, prs_opened: 80, prs_merged: 66, reviews: 23, top_repos: [{ name: "kiln", count: 40 }, { name: "Side gig", count: 20 }, { name: "notes", count: 6 }] };
 const EMPTY = { ...W, runs: 0, busiest_day: null, prs_opened: 0, prs_merged: 0, issues_done: 0, memories: 0, top_agent: null, top_project: null };
 
-test("the cards play runs, the busiest day, PRs, issues, memories, the team, the top project, then the summary", () => {
+test("the cards play runs, the busiest day, PRs, issues, memories, the team, the top agent, the top project, then the summary", () => {
   const c = lib.cards(W);
-  assert.deepEqual(c.map((x) => x.key), ["runs", "busiest", "prs", "issues", "memories", "team", "project", "summary"]);
-  assert.deepEqual(c.map((x) => [x.value, x.line]).slice(0, 7), [
+  assert.deepEqual(c.map((x) => x.key), ["runs", "busiest", "prs", "issues", "memories", "team", "top-agent", "project", "summary"]);
+  assert.deepEqual(c.map((x) => [x.value, x.line]).slice(0, 8), [
     [412, "agent runs"],
     [58, "runs on Tuesday, Dec 15"],
     [64, "pull requests tracked"],
     [37, "Loft issues done"],
     [120, "memories saved"],
     [9, "agents in 2 teams"],
+    ["Kiln Dev", "your top agent"],
     ["kiln", "your top project"],
   ]);
   assert.equal(c[2].sub, "51 merged.");
-  assert.equal(c[5].sub, "Kiln Dev ran the most: 140 runs.");
-  assert.equal(c[7].value, "That's the recap");
+  assert.equal(c[5].sub, undefined, "the top agent has a card of its own");
+  assert.equal(c[6].sub, "140 runs.");
+  assert.equal(lib.cards({ ...W, top_agent: { ...W.top_agent, count: 1 } })[6].sub, "1 run.");
+  assert.equal(c[8].value, "That's the recap");
+  // The top agent's card has its sticker and the last one everyone's, in the API's order; no other card has any.
+  assert.deepEqual(c.filter((x) => x.stickers).map((x) => [x.key, x.stickers]), [["top-agent", [face(0)]], ["summary", W.stickers]]);
   // A card with a project or agent name stays 5 s, the others 3 s.
-  assert.deepEqual(c.map((x) => x.ms), [3000, 3000, 3000, 3000, 3000, 5000, 5000, 3000]);
-  assert.equal(lib.cards({ ...W, top_agent: null }).find((x) => x.key === "team")!.ms, 3000, "the team card without an agent's name is short");
-  // Without a busiest day or a top project there are six; runs counted from later than the period say since when.
+  assert.deepEqual(c.map((x) => x.ms), [3000, 3000, 3000, 3000, 3000, 3000, 5000, 5000, 3000]);
+  // No top agent: no card for it, and the last card still lines everyone up.
+  const none = lib.cards({ ...W, top_agent: null });
+  assert.deepEqual([none.some((x) => x.key === "top-agent"), none.at(-1)!.stickers], [false, W.stickers]);
+  // Without a busiest day or a top project there are seven; runs counted from later than the period say since when.
   const few = lib.cards({ ...W, busiest_day: null, top_project: null, runs_from: "2026-12-10T12:00:00+00:00" });
-  assert.equal(few.length, 6);
+  assert.equal(few.length, 7);
   assert.match(few[0].sub!, /^Counted since Dec 1[01]\.$/);
-  assert.deepEqual(lib.cards(EMPTY).map((x) => x.key), ["empty"]);
+  assert.deepEqual(lib.cards(EMPTY).map((x) => [x.key, x.stickers]), [["empty", undefined]]);
 });
 
 async function render(el: ReactNode) {
@@ -101,13 +113,13 @@ test("Play runs the story: the right half goes on, the left half back, the bars 
   const card = () => [q("[data-card]")!.getAttribute("data-card"), q("[data-value]")!.textContent, q("[data-line]")!.textContent];
   const bars = () => [...div.querySelectorAll("[data-bar]")].map((b) => ({ done: "■", now: "▶", next: "□" })[b.getAttribute("data-bar")!]).join("");
   assert.deepEqual(card(), ["runs", "412", "agent runs"]);
-  assert.equal(bars(), "▶□□□□□□□");
+  assert.equal(bars(), "▶□□□□□□□□");
   await click(q('[aria-label="Next card"]'));
   assert.deepEqual(card(), ["busiest", "58", "runs on Tuesday, Dec 15"]);
-  assert.equal(bars(), "■▶□□□□□□");
+  assert.equal(bars(), "■▶□□□□□□□");
   await click(q('[aria-label="Previous card"]'));
   assert.equal(card()[0], "runs");
-  for (let i = 0; i < 7; i++) await click(q('[aria-label="Next card"]'));
+  for (let i = 0; i < 8; i++) await click(q('[aria-label="Next card"]'));
   assert.equal(card()[0], "summary");
   assert.deepEqual([...q("[data-line]")!.querySelectorAll(".whitespace-nowrap")].map((p) => p.textContent), ["412 runs", "51 merged", "37 issues done"], "the summary's line breaks only between its parts");
   assert.equal(q('[aria-label="Next card"]'), null, "nothing after the last card");
@@ -120,7 +132,7 @@ test("Play runs the story: the right half goes on, the left half back, the bars 
   await click(play);
   assert.deepEqual(asked, ["2w", "month"]);
   assert.equal(card()[1], "1,200");
-  for (let i = 0; i < 7; i++) await click(q('[aria-label="Next card"]'));
+  for (let i = 0; i < 8; i++) await click(q('[aria-label="Next card"]'));
   assert.equal(q("[data-line]")!.textContent, "1,200 runs · 51 merged · 37 issues done", "the summary writes counts as the cards do");
   unmount();
 });
@@ -291,6 +303,64 @@ test("when the projects don't load the page says so, and Try again loads them", 
   api.recapProjects = async () => [];
 });
 
+/** The colour each sticker on the card is drawn with, whether it wears the hat, and its size. */
+const drawn = (div: Element) =>
+  [...div.querySelectorAll<HTMLImageElement>("[data-stickers] img")].map((i) => {
+    const svg = decodeURIComponent(i.src);
+    return { fill: svg.match(/r="40" fill="(#\d{6})"/)![1], lead: svg.includes("rotate(-9 50 6)"), size: i.width, alt: i.alt };
+  });
+
+test("the top agent's card shows its sticker large, and the last card everyone's, the Lead's with its hat", async () => {
+  api.recap = async () => W;
+  const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
+  const { div, unmount } = await render(h(RecapPage));
+  await click(find(div, "Play"));
+  const next = () => click(div.querySelector('[aria-label="Next card"]'));
+  const card = () => div.querySelector("[data-card]")!.getAttribute("data-card");
+  const seen: Record<string, ReturnType<typeof drawn>> = {};
+  for (let i = 0; i < 9; i++) {
+    seen[card()!] = drawn(div);
+    if (card() === "top-agent") {
+      assert.deepEqual([div.querySelector("[data-value]")!.textContent, div.querySelector("[data-said]")!.textContent], ["Kiln Dev", "7 of 9. Kiln Dev your top agent. 140 runs."]);
+      assert.ok(div.querySelector("[data-value]")!.className.includes("text-accent"), "the name in the accent");
+      assert.ok(div.querySelector("[data-body]")!.className.includes("grid-cols-[minmax(0,1fr)]") && div.querySelector("[data-value] span")!.className.includes("min-w-0"), "a name that's one long word breaks instead of widening the card");
+      assert.ok(div.querySelector("[data-stickers]")!.className.includes("pointer-events-none"), "no tilt on hover, and taps reach the halves");
+    }
+    if (i < 8) await next();
+  }
+  assert.deepEqual(seen["top-agent"], [{ fill: "#000000", lead: false, size: 168, alt: "" }]);
+  assert.deepEqual(seen.summary, W.stickers.map((_, i) => ({ fill: `#${String(i).padStart(6, "0")}`, lead: i === 1, size: 84, alt: "" })), "everyone, most runs first");
+  assert.deepEqual(Object.keys(seen).filter((k) => seen[k].length), ["top-agent", "summary"], "stickers only on those two");
+  assert.ok(find(div, "Play again"), "Play again stays");
+  unmount();
+});
+
+test("the team photo wraps and shrinks to fit the phone's card, the 9:16 frame and the square one, and leaves nobody out", () => {
+  const photo = (n: number, w: number, h: number) => {
+    const p = lib.placeStickers({ key: "summary", value: "", line: "", stickers: team(n), ms: 3000 }, w, h);
+    return { ...p, rows: new Set(p.at.map((a) => a.y)).size };
+  };
+  // The free row above the title: 342 × 246 on a 390 × 693 phone card, 379.5 × 272 in the 9:16 frame, 492 × 162 square.
+  const PHONE = [342, 246.75] as const;
+  for (const [n, size, rows] of [[3, 112, 1], [9, 84, 2], [24, 52, 3]]) {
+    const p = photo(n, ...PHONE);
+    assert.deepEqual([p.size, p.rows], [size, rows], `${n} agents on the phone card`);
+  }
+  assert.deepEqual([photo(9, 492, 162.25).size, photo(9, 492, 162.25).rows], [84, 2], "9 in the square frame");
+  for (const [w, h] of [PHONE, [379.5, 272.25], [492, 162.25], [800, 80]])
+    for (const n of [1, 2, 8, 9, 16, 24, 40, 60, 90, 150]) {
+      const { size, at } = photo(n, w, h);
+      assert.equal(at.length, n, "everyone shows");
+      // The drawing's own margin may cross the edges; the faces (100 of its 128 units) don't.
+      const room = (size * 14) / 128;
+      for (const a of at) assert.ok(a.x + room >= -0.01 && a.x + size - room <= w + 0.01 && a.y >= -0.01 && a.y + size <= h + 0.01, `${n} in ${w}×${h}: ${JSON.stringify(a)} at ${size}`);
+      assert.equal(new Set(at.map((a) => `${a.x} ${a.y}`)).size, n, "each in a place of its own");
+    }
+  // The top agent's: 168 px (140 in the square cut), smaller only when a long name leaves no room.
+  const top = { key: "top-agent", value: "", line: "", stickers: team(1), ms: 5000 };
+  assert.deepEqual([lib.placeStickers(top, ...PHONE).size, lib.placeStickers(top, 492, 162, 140).size, lib.placeStickers(top, 342, 114).size], [168, 140, 114]);
+});
+
 test("a period with nothing in it plays one friendly card, not zeros", async () => {
   api.recap = async () => EMPTY;
   const { default: RecapPage } = await vite.ssrLoadModule("/src/pages/Recap.tsx");
@@ -298,24 +368,25 @@ test("a period with nothing in it plays one friendly card, not zeros", async () 
   await click([...div.querySelectorAll("button")].find((b) => b.textContent!.includes("Play")));
   assert.equal(div.querySelector("[data-card]")!.getAttribute("data-card"), "empty");
   assert.equal(div.querySelector("[data-value]")!.textContent, "Quiet so far");
+  assert.equal(div.querySelector("[data-stickers]"), null);
   assert.ok(!/\b0\b/.test(div.querySelector("[data-recap-story]")!.textContent!));
   unmount();
 });
 
 test("GitHub's cards play commits, PRs opened and merged, reviews and the top repos after Loft's, under the names given", () => {
   const c = lib.cards({ ...W, github: G });
-  assert.deepEqual(c.map((x) => x.key), ["runs", "busiest", "prs", "issues", "memories", "team", "project", "commits", "github-prs", "reviews", "repos", "summary"]);
-  assert.deepEqual(c.slice(7, 11).map((x) => [x.value, x.line, x.sub, x.ms]), [
+  assert.deepEqual(c.map((x) => x.key), ["runs", "busiest", "prs", "issues", "memories", "team", "top-agent", "project", "commits", "github-prs", "reviews", "repos", "summary"]);
+  assert.deepEqual(c.slice(8, 12).map((x) => [x.value, x.line, x.sub, x.ms]), [
     [1204, "commits on GitHub", undefined, 3000],
     [80, "pull requests opened on GitHub", "66 merged.", 3000],
     [23, "pull requests reviewed", undefined, 3000],
     ["kiln", "your top repo on GitHub", "40 pull requests merged. Then Side gig (20) and notes (6).", 5000],
   ]);
-  assert.equal(lib.cards({ ...W, github: { ...G, top_repos: [{ name: "kiln", count: 1 }] } })[10].sub, "1 pull request merged.");
+  assert.equal(lib.cards({ ...W, github: { ...G, top_repos: [{ name: "kiln", count: 1 }] } })[11].sub, "1 pull request merged.");
   // A GitHub number with nothing to tell has no card of its own; nothing on GitHub, no GitHub cards. Only GitHub work:
   // not a quiet period.
-  assert.deepEqual(lib.cards({ ...W, github: { commits: 0, prs_opened: 2, prs_merged: 0, reviews: 0, top_repos: [] } }).slice(7).map((x) => x.key), ["github-prs", "summary"]);
-  assert.deepEqual(lib.cards({ ...W, github: { commits: 5, prs_opened: 0, prs_merged: 0, reviews: 1, top_repos: [] } }).slice(7).map((x) => x.key), ["commits", "reviews", "summary"]);
+  assert.deepEqual(lib.cards({ ...W, github: { commits: 0, prs_opened: 2, prs_merged: 0, reviews: 0, top_repos: [] } }).slice(8).map((x) => x.key), ["github-prs", "summary"]);
+  assert.deepEqual(lib.cards({ ...W, github: { commits: 5, prs_opened: 0, prs_merged: 0, reviews: 1, top_repos: [] } }).slice(8).map((x) => x.key), ["commits", "reviews", "summary"]);
   assert.deepEqual(lib.cards({ ...W, github: { commits: 0, prs_opened: 0, prs_merged: 0, reviews: 0, top_repos: [] } }).map((x) => x.key), lib.cards(W).map((x) => x.key));
   assert.deepEqual(lib.cards({ ...EMPTY, github: { ...G, top_repos: [] } }).map((x) => x.key), ["runs", "prs", "issues", "memories", "team", "commits", "github-prs", "reviews", "summary"]);
   // No cost or spend on any card.
@@ -416,10 +487,12 @@ test("a card with a name stays 5 s, a short one 3 s, and the bar fills over that
   for (let i = 0; i < 4; i++) await click(div.querySelector('[aria-label="Next card"]'));
   assert.equal(at(), "memories");
   await tick(3000);
-  assert.equal(at(), "team", "Kiln Dev's card");
+  assert.equal(at(), "team");
+  await tick(3000);
+  assert.equal(at(), "top-agent", "Kiln Dev's card");
   assert.equal(duration(), "5000ms");
   await tick(4999);
-  assert.equal(at(), "team");
+  assert.equal(at(), "top-agent");
   await tick(1);
   assert.equal(at(), "project");
   await tick(5000);
@@ -457,7 +530,7 @@ test("label, bars and number stay put while only the card's content changes; the
   };
   const first = shape();
   const seen = new Set<string>();
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 8; i++) {
     await click(div.querySelector('[aria-label="Next card"]'));
     assert.deepEqual(shape(), first, `card ${i + 2} lays out as the first`);
     // The frame isn't drawn again: only the content does, with the one transition.
@@ -480,9 +553,9 @@ test("the story is a dialog: focus moves into it, each card is announced, and fo
   assert.deepEqual([story.getAttribute("role"), story.getAttribute("aria-modal"), story.getAttribute("aria-label")], ["dialog", "true", "Loft Recap"]);
   assert.equal(document.activeElement, story, "focus moves into the story");
   const said = div.querySelector('[aria-live="polite"]')!;
-  assert.equal(said.textContent, "1 of 8. 412 agent runs.");
+  assert.equal(said.textContent, "1 of 9. 412 agent runs.");
   await click(div.querySelector('[aria-label="Next card"]'));
-  assert.equal(said.textContent, "2 of 8. 58 runs on Tuesday, Dec 15. Your busiest day.");
+  assert.equal(said.textContent, "2 of 9. 58 runs on Tuesday, Dec 15. Your busiest day.");
   assert.equal(div.querySelector('[aria-live="polite"]'), said, "the same live region, so the change is announced");
   // Space on the focused Close button holds the card instead of closing the story.
   (div.querySelector('[aria-label="Close"]') as HTMLElement).focus();
@@ -574,10 +647,10 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     assert.ok(box()!.querySelector("canvas"), "the video shows as it's drawn");
     const meter = () => box()!.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow");
     assert.equal(meter(), "0");
-    skew += 7000; // a quarter of the 28 s story
+    skew += 7000; // 22% of the 31 s story
     await frames();
-    assert.equal(meter(), "25", "the meter moves as the story records");
-    assert.equal(box()!.querySelector("[data-done]")!.textContent, "25%");
+    assert.equal(meter(), "22", "the meter moves as the story records");
+    assert.equal(box()!.querySelector("[data-done]")!.textContent, "22%");
     await click(button("Cancel"));
     assert.equal(box(), null, "Cancel closes it");
     assert.deepEqual([recorders[0].state, stopped], ["inactive", ["track"]], "and stops the recording");
@@ -586,7 +659,7 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     await frames();
     skew += 60_000;
     await frames();
-    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1920, 28s, no sound\.$/, "announced");
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1920, 31s, no sound\.$/, "announced");
     await click(button("Save"));
     assert.deepEqual(saved, ["loft-recap-2w.mp4"]);
     // The square cut for feeds (#1297): the same story recorded again on a 1080×1080 canvas, saved under its own name.
@@ -599,7 +672,7 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     await frames();
     const canvas = box()!.querySelector("canvas")!;
     assert.deepEqual([canvas.width, canvas.height], [1080, 1080]);
-    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1080, 28s, no sound\.$/);
+    assert.match(box()!.querySelector('[role="status"]')!.textContent!, /^Your video is ready: 1080×1080, 31s, no sound\.$/);
     await click(button("Save"));
     assert.deepEqual(saved, ["loft-recap-2w.mp4", "loft-recap-2w-square.mp4"]);
     await click(button("Close"));
@@ -638,7 +711,8 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     assert.ok(button("Save"), "the first recording finished");
     await type(div.querySelector('[data-project="secret-sauce"] input.input')!, "Side gig");
     await leave(div.querySelector('[data-project="secret-sauce"] input.input')!);
-    await frames();
+    // The new numbers, the fonts and the stickers load first: longer than a frame or two on a busy machine.
+    for (let i = 0; i < 40 && recorders.at(-1).state !== "recording"; i++) await frames();
     assert.equal(recorders.at(-1).state, "recording", "recording again");
     assert.equal(box()!.querySelector('[role="status"]')!.textContent, "", "no \"ready\" for the old file");
     assert.ok(box()!.querySelector('[role="progressbar"]'), "the meter shows");

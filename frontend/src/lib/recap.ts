@@ -11,6 +11,10 @@ export type Github = {
   top_repos: { name: string; count: number }[];
 };
 
+/** An agent's sticker (#1293): its avatar's SVG, and whether it wears the Lead's hat. Loft's default one for an agent with
+ *  none or on a private project. */
+export type Face = { svg: string; lead: boolean };
+
 export type Period = "2w" | "month" | "year";
 
 export type Recap = {
@@ -27,7 +31,9 @@ export type Recap = {
   memories: number;
   agents: number;
   teams: number;
-  top_agent: { name: string; count: number } | null;
+  top_agent: { name: string; count: number; sticker: Face } | null;
+  /** Every agent of `agents`, the most runs first. */
+  stickers: Face[];
   top_project: { name: string; count: number } | null;
   /** Null when GitHub couldn't be reached: the Recap plays Loft's own cards and says GitHub's are missing. */
   github: Github | null;
@@ -81,8 +87,8 @@ export function picks(projects: RecapProject[], saved: Record<string, Choice>): 
   });
 }
 
-/** One card: a big number (counted up) or a name, the lines around it, and how long it shows (`ms`). */
-export type Card = { key: string; value: number | string; line: string; sub?: string; ms: number };
+/** One card: a big number (counted up) or a name, the lines around it, the stickers above it, and how long it shows (`ms`). */
+export type Card = { key: string; value: number | string; line: string; sub?: string; stickers?: Face[]; ms: number };
 
 /** How long a card shows: time to read it, about 3 s for a short card and 5 s for one with a project or agent name. */
 export const SHORT_MS = 3000;
@@ -119,9 +125,9 @@ export function cards(w: Recap): Card[] {
     key: "team",
     value: w.agents,
     line: `${plural(w.agents, "agent", "agents")}${w.teams ? ` in ${num(w.teams)} ${plural(w.teams, "team", "teams")}` : ""}`,
-    sub: w.top_agent ? `${w.top_agent.name} ran the most: ${num(w.top_agent.count)} ${plural(w.top_agent.count, "run", "runs")}.` : undefined,
-    ms: w.top_agent ? NAMED_MS : SHORT_MS,
+    ms: SHORT_MS,
   });
+  if (w.top_agent) out.push({ key: "top-agent", value: w.top_agent.name, line: "your top agent", sub: `${num(w.top_agent.count)} ${plural(w.top_agent.count, "run", "runs")}.`, stickers: [w.top_agent.sticker], ms: NAMED_MS });
   if (w.top_project) out.push({ key: "project", value: w.top_project.name, line: "your top project", sub: `${num(w.top_project.count)} pull ${plural(w.top_project.count, "request", "requests")} merged.`, ms: NAMED_MS });
   // GitHub's cards, each when there's work there to tell: someone working alone reviews no one's PRs.
   if (g) {
@@ -134,6 +140,36 @@ export function cards(w: Recap): Card[] {
       out.push({ key: "repos", value: top.name, line: "your top repo on GitHub", sub: `${num(top.count)} pull ${plural(top.count, "request", "requests")} merged.${then}`, ms: NAMED_MS });
     }
   }
-  out.push({ key: "summary", value: "That's the recap", line: `${num(w.runs)} ${plural(w.runs, "run", "runs")} · ${num(w.prs_merged)} merged · ${num(w.issues_done)} ${plural(w.issues_done, "issue", "issues")} done`, ms: SHORT_MS });
+  out.push({ key: "summary", value: "That's the recap", line: `${num(w.runs)} ${plural(w.runs, "run", "runs")} · ${num(w.prs_merged)} merged · ${num(w.issues_done)} ${plural(w.issues_done, "issue", "issues")} done`, stickers: w.stickers, ms: SHORT_MS });
   return out;
+}
+
+/** A name's (or a title's) size in px: 60, or the stat size for a top agent's too long to leave its sticker room ("An agent
+ *  on" and up to 60 letters of a private project's picked name). */
+export const namePx = (card: Card) => (card.key === "top-agent" && String(card.value).length > 40 ? 40 : 60);
+
+/** The final card's sticker sizes, in px: the largest at which everyone fits. */
+const PHOTO_SIZES = [112, 96, 84, 72, 52, 44];
+/** The top agent's sticker, in px. */
+export const FACE = 168;
+/** A sticker's drawing has room around it for its border and shadow (Sticker.tsx): 14 of its 128 units a side. */
+const ROOM = 14 / 128;
+
+/** Where a card's stickers sit in the free row above its value, `w` × `h` px, the same in the app and in the video. Both
+ *  start at the text's left edge and sit on the row's bottom. The top agent's is one, `face` px. The final card's are a
+ *  team photo: each overlaps the one before by 30%, each row the one above by 18%, and everyone shows. */
+export function placeStickers(card: Card, w: number, h: number, face = FACE): { size: number; at: { x: number; y: number }[] } {
+  const n = card.stickers?.length ?? 0;
+  if (card.key === "top-agent") {
+    const size = Math.max(0, Math.min(face, h));
+    return { size, at: [{ x: -size * ROOM, y: h - size * 0.94 }] };
+  }
+  const perRow = (s: number) => Math.max(1, 1 + Math.floor((w + s * ROOM - s) / (s * 0.7)));
+  const fits = (s: number) => s + (Math.ceil(n / perRow(s)) - 1) * s * 0.82 <= h;
+  // More than fit at the smallest size (a huge team, a low window): smaller still, so nobody is left out.
+  let size = PHOTO_SIZES.find(fits) ?? PHOTO_SIZES.at(-1)!;
+  while (size > 12 && !fits(size)) size -= 4;
+  const cols = perRow(size);
+  const rows = Math.ceil(n / cols);
+  return { size, at: Array.from({ length: n }, (_, i) => ({ x: (i % cols) * size * 0.7 - size * ROOM, y: h - size - (rows - 1 - Math.floor(i / cols)) * size * 0.82 })) };
 }

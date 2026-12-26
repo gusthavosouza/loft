@@ -1,13 +1,14 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { Download, Play, RotateCcw, X } from "lucide-react";
 import { api } from "../lib/api";
 import { cx } from "../lib/format";
 import { errorText } from "../lib/useAction";
-import { cards, choiceOf, num, PERIODS, picks, PRIVATE_NAME, saveChoices, savedChoices, type Card, type Choice, type Period, type Recap, type RecapProject } from "../lib/recap";
+import { cards, choiceOf, namePx, num, PERIODS, picks, placeStickers, PRIVATE_NAME, saveChoices, savedChoices, type Card, type Choice, type Period, type Recap, type RecapProject } from "../lib/recap";
 import { useCountUp } from "../hooks/useCountUp";
 import { recordRecap, SQUARE, STORY, videoMs } from "../lib/recapVideo";
 import { Dialog, useDialogKeys } from "../components/Dialog";
 import { PageHeader } from "../components/PageHeader";
+import { Sticker } from "../components/Sticker";
 import { Segmented } from "./home/StatCharts";
 
 /** A press longer than this holds the card; its release doesn't also go back or on. */
@@ -356,6 +357,36 @@ function Story({ cards, period, onClose }: { cards: Card[]; period: string; onCl
   );
 }
 
+/** A card's stickers (#1293), in the free row above its value: decorative, and the taps on them are the halves'. A name
+ *  of more lines than the value's box grows up into the row, so they sit above it. */
+function Stickers({ card, value }: { card: Card; value: RefObject<HTMLSpanElement | null> }) {
+  const row = useRef<HTMLDivElement>(null);
+  // A phone's card until it's measured, before the first paint.
+  const [box, setBox] = useState({ w: 342, h: 246 });
+  useLayoutEffect(() => {
+    const measure = () => {
+      const { clientWidth: w, clientHeight: h } = row.current!;
+      const over = Math.max(0, value.current!.offsetHeight - value.current!.parentElement!.clientHeight);
+      if (w && h) setBox({ w, h: h - over });
+    };
+    measure();
+    const seen = new ResizeObserver(measure);
+    seen.observe(row.current!);
+    seen.observe(value.current!);
+    return () => seen.disconnect();
+  }, [value]);
+  const { size, at } = placeStickers(card, box.w, box.h);
+  return (
+    <div ref={row} data-stickers aria-hidden className="pointer-events-none relative row-start-1 mb-3 min-h-0">
+      {card.stickers!.map((s, i) => (
+        <div key={i} className="absolute" style={{ left: at[i].x, top: at[i].y }}>
+          <Sticker avatar={s} lead={s.lead} size={size} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** A card on ink: its number (or name) big in the serif and the accent, the summary's and the empty card's title in `fg`.
  *  The number sits in the middle of the card at the same height on every card, its line and sub-line under it, so only
  *  the content changes; the number counts up, then holds. The one transition: the content slides in. */
@@ -363,17 +394,20 @@ function CardBody({ card }: { card: Card }) {
   const n = useCountUp(typeof card.value === "number" ? card.value : null);
   const big = typeof card.value === "number" ? num(n ?? 0) : card.value;
   const title = card.key === "summary" || card.key === "empty";
+  const value = useRef<HTMLSpanElement>(null);
   return (
-    <div data-body className="recap-in grid flex-1 grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+    <div data-body className="recap-in grid flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       <div
         data-value
         className={cx(
           "row-start-2 flex h-[112px] items-end break-words font-serif leading-[0.95] tabular-nums max-sm:h-[96px]",
           title ? "text-fg" : "text-accent",
-          typeof card.value === "number" ? "text-[112px] max-sm:text-[96px]" : "text-[60px]",
+          typeof card.value === "number" ? "text-[112px] max-sm:text-[96px]" : namePx(card) === 40 ? "text-[40px]" : "text-[60px]",
         )}
       >
-        {big}
+        <span ref={value} className="min-w-0">
+          {big}
+        </span>
       </div>
       <div className="row-start-3 flex flex-col gap-3 pt-3">
         {/* A line with dots breaks between its parts, never inside one. */}
@@ -382,6 +416,8 @@ function CardBody({ card }: { card: Card }) {
         </p>
         {card.sub && <p className="text-[15px] leading-snug text-fg-2">{card.sub}</p>}
       </div>
+      {/* After the value, whose lines it measures; the grid still puts it above. */}
+      {!!card.stickers?.length && <Stickers card={card} value={value} />}
     </div>
   );
 }

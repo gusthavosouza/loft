@@ -1,7 +1,7 @@
 // Loft Recap's video (#1296) in a real browser: headless Chrome, driven over the DevTools protocol (Node's own WebSocket,
 // no new dependency), records a short made-up story with `recordRecap`, as the 9:16 story and as the square cut (#1297), and
 // the test checks each file: an MP4 with a video track and no sound, 1080×1920 or 1080×1080, as long as its cards, and that
-// it plays. Skipped where there's no Chrome.
+// it plays; and that the stickers (#1293) are drawn onto the frames. Skipped where there's no Chrome.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -114,6 +114,59 @@ test("Save video records a playable MP4 with no sound, as long as its cards: 108
       assert.ok(Math.abs(file.duration - 2.4) < 0.4, `${shape}: as long as its two cards, 2.4 s (${file.duration} s)`);
       assert.ok(file.played > 0.3, `${shape}: it plays`);
       assert.ok(file.calls > 20, `${shape}: progress was reported as it recorded`);
+    }
+  } finally {
+    await close();
+  }
+});
+
+test("the video draws the top agent's sticker and the whole team's, with their white border, in both shapes", { skip: !chrome && "no Chrome on this machine", timeout: 60_000 }, async () => {
+  const code = await bundle();
+  const { run, close } = await openChrome(chrome!);
+  // Flat round stickers, each its own colour, so a pixel says whose it is.
+  const colours = ["#ff0000", "#0000ff", "#ff00ff", "#00ffff", "#ffff00", "#ff8000", "#8000ff", "#0080ff", "#ff0080"];
+  const stickers = colours.map((c) => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="${c}"/></svg>`, lead: false }));
+  const cards = [
+    { key: "top-agent", value: "Kiln Dev", line: "your top agent", sub: "412 runs.", stickers: [stickers[0]], ms: 5000 },
+    { key: "summary", value: "That's the recap", line: "1,204 runs", stickers, ms: 3000 },
+    // Longer than the card is tall at 60 px: the sticker keeps its room, clear of the name.
+    { key: "top-agent", value: "An agent on a-very-long-private-project-name-for-a-client-of-the-studio", line: "your top agent", stickers: [stickers[0]], ms: 5000 },
+  ];
+  try {
+    await run(code);
+    await run(`for (const [k, v] of Object.entries(${JSON.stringify(tokens())})) document.documentElement.style.setProperty(k, v)`);
+    for (const shape of ["STORY", "SQUARE"]) {
+      // Per card, once it has slid in: the box each colour covers, in the card's px, and how much white border there is.
+      const seen = (await run(`(async () => {
+        const shape = RecapVideo.${shape}, cards = ${JSON.stringify(cards)}, look = RecapVideo.lookOf(getComputedStyle(document.documentElement));
+        const canvas = Object.assign(document.createElement("canvas"), { width: shape.w, height: shape.h });
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const layers = await RecapVideo.stickerLayers(cards, look, shape);
+        const scale = shape.h / shape.cardH;
+        return cards.map((card) => {
+          RecapVideo.drawFrame(ctx, [card], "Last 2 weeks", 2000, look, shape, layers);
+          const { data } = ctx.getImageData(0, 0, shape.w, shape.h);
+          const found = {}; let white = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            const hex = "#" + [data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, "0")).join("");
+            if (hex === "#ffffff") white++;
+            if (!${JSON.stringify(colours)}.includes(hex)) continue;
+            const x = (i / 4 % shape.w) / scale, y = Math.floor(i / 4 / shape.w) / scale, b = (found[hex] ??= [x, y, x, y]);
+            found[hex] = [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)];
+          }
+          return { found, white, w: shape.cardW };
+        });
+      })()`)) as { found: Record<string, number[]>; white: number; w: number }[];
+      const width = (b: number[]) => b[2] - b[0];
+      const [top, photo, long] = seen;
+      // A circle of 80 of the drawing's 128 units: 105 px of a 168 px sticker, 87.5 of a 140 px one.
+      const across = ((shape === "SQUARE" ? 140 : 168) * 80) / 128;
+      assert.deepEqual(Object.keys(top.found), ["#ff0000"], `${shape}: only the top agent's`);
+      assert.ok(Math.abs(width(top.found["#ff0000"]) - across) < 2, `${shape}: large (${width(top.found["#ff0000"])} px)`);
+      assert.deepEqual(Object.keys(photo.found).sort(), [...colours].sort(), `${shape}: everyone is in the photo`);
+      for (const [c, b] of Object.entries(photo.found)) assert.ok(b[0] >= 24 && b[2] <= photo.w - 24 && b[1] > 55, `${shape}: ${c} is inside the card, under the label (${b})`);
+      for (const s of seen) assert.ok(s.white > 1000, `${shape}: the white die-cut border`);
+      assert.ok(width(long.found["#ff0000"]) > 30, `${shape}: a long name leaves the sticker room (${width(long.found["#ff0000"])} px)`);
     }
   } finally {
     await close();
