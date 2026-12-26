@@ -183,7 +183,7 @@ const SKIP: [&str; 2] = ["node_modules", ".git"];
 /// Every file under `src` as (path relative to `src`, size, modified time). Links are followed, so a linked skill
 /// folder counts as what it points at; a broken link is skipped, and so is a folder already being walked (a loop).
 /// `above` holds the real paths of the folders being walked.
-pub(crate) fn files(src: &Path, rel: &Path, depth: u32, above: &mut Vec<std::path::PathBuf>, out: &mut Vec<(std::path::PathBuf, u64, u128)>) -> std::io::Result<()> {
+fn files(src: &Path, rel: &Path, depth: u32, above: &mut Vec<std::path::PathBuf>, out: &mut Vec<(std::path::PathBuf, u64, u128)>) -> std::io::Result<()> {
     if depth > 8 {
         return Ok(());
     }

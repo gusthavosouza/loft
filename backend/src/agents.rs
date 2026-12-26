@@ -805,8 +805,18 @@ pub fn enqueue_chat(state: &AppState, agent_id: &str, text: String, meta: Value)
 }
 
 fn enqueue_message(state: &AppState, agent_id: &str, text: Option<String>, meta: Value, trigger: &'static str, cancellable: bool) -> Option<Message> {
+    // On Codex, a command in the message is resolved before the quote, attachments and headers go around it: they are
+    // no part of its arguments. One Codex can't run stays bare, and the run refuses it.
+    let on_codex = text.as_deref().filter(|t| t.starts_with('/')).and_then(|_| state.db.get_agent(agent_id).ok().flatten()).filter(|a| a.harness() == crate::harness::CODEX);
     let prompt = text.as_ref().map(|t| {
-        let p = crate::uploads::prompt(t, &meta);
+        let resolved = match &on_codex {
+            Some(a) => match crate::codex_commands::prompt(state, a, t) {
+                Ok(p) => p,
+                Err(_) => return t.clone(),
+            },
+            None => t.clone(),
+        };
+        let p = crate::uploads::prompt(&resolved, &meta);
         let p = match crate::reply::prompt_block(state, agent_id, &meta) {
             Some(q) => format!("{q}\n\n{p}"),
             None => p,

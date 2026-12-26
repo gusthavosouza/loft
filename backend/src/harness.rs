@@ -93,9 +93,15 @@ pub fn models(harness: &str) -> Vec<Model> {
         .collect()
 }
 
-/// The efforts `model` takes on `harness`, lightest first; Claude Code's for a model it doesn't list.
+/// The efforts `model` takes on `harness`, lightest first. For a model it doesn't list, Claude Code's, or on Codex those
+/// of its first model (an agent with no model set runs Codex's default).
 pub fn efforts(harness: &str, model: &str) -> Vec<String> {
-    models(harness).into_iter().find(|m| m.id == model).map(|m| m.efforts).unwrap_or_else(|| CLAUDE_EFFORTS.map(String::from).to_vec())
+    efforts_in(models(harness), harness, model)
+}
+
+fn efforts_in(ms: Vec<Model>, harness: &str, model: &str) -> Vec<String> {
+    let m = ms.iter().find(|m| m.id == model).or(ms.first().filter(|_| harness == CODEX));
+    m.map(|m| m.efforts.clone()).unwrap_or_else(|| CLAUDE_EFFORTS.map(String::from).to_vec())
 }
 
 /// The model an agent switched to `harness` starts on: its first.
@@ -154,6 +160,7 @@ mod tests {
         assert_eq!(ms.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(ms[0].efforts, ["low", "high"]);
         assert_eq!(ms[0].description, "best");
+        assert_eq!((efforts_in(ms.clone(), CODEX, "b"), efforts_in(ms, CODEX, "")), (vec!["low".to_string()], vec!["low".to_string(), "high".into()]), "no model set: the first's, not Claude's");
     }
 
     #[test]

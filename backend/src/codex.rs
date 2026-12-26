@@ -277,7 +277,8 @@ pub(crate) async fn run_process(
     }
     let quiet = trigger == "grill" || trigger == "avatar" || trigger == crate::dream::FLUSH_TRIGGER;
     // Before anything starts: a command Codex can't run ends here, with why.
-    let prompt = &crate::codex_commands::prompt(state, &agent, prompt)?;
+    let (st, a, text) = (state.clone(), agent.clone(), prompt.to_string());
+    let prompt = &tokio::task::spawn_blocking(move || crate::codex_commands::prompt(&st, &a, &text)).await??;
     state.rt.lock().unwrap().heartbeat_acks.remove(agent_id);
     std::fs::create_dir_all(workspace(state, agent_id))?;
     let mirrors = crate::mentions::take_mirrors(state, agent_id, prompt);

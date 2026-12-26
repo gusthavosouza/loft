@@ -531,7 +531,7 @@ export function Chat({
     stick.current = true;
     // On Codex, Loft runs only a command the message starts with: one picked further in goes first.
     const body = known && harnessOf(agent) === "codex" ? `${known.name} ${cmd.rest}`.trim() : v;
-    await act(sending, () => sendText(body, []));
+    await act(sending, () => sendText(body, [], files));
   };
   // A quote whose message is gone is dropped, so the next send goes through; the error says why.
   const sendText = async (v: string, imgs: string[], fs: AttachedFile[] = []) => {

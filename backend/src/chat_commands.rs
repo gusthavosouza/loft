@@ -73,6 +73,8 @@ pub async fn run(State(state): State<AppState>, Path(id): Path<String>, Json(b):
     let a = state.db.get_agent(&id)?.ok_or_else(not_found)?;
     let text = match b.name.as_str() {
         // The choices are the agent's harness's: its models, and the efforts its model takes.
+        // Before Codex's first run Loft knows none of its models by name.
+        "model" if crate::harness::models(a.harness()).iter().all(|m| m.id.is_empty()) => "Model (Codex): Codex default. Codex lists its other models once it has run on this machine.".into(),
         "model" => {
             let models: Vec<String> = crate::harness::models(a.harness()).into_iter().map(|m| m.id).filter(|m| !m.is_empty()).collect();
             let what = format!("Model ({})", crate::harness::label(a.harness()));

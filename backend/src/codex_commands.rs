@@ -5,7 +5,8 @@
 //! Folders and formats are Codex's own (openai/codex): skills from `codex-rs/ext/skills/src/host_roots.rs`, custom
 //! prompts from `core/src/custom_prompts.rs` and `tui/src/bottom_pane/prompt_args.rs`, as they were before Codex
 //! dropped custom prompts (openai/codex#16115). Loft expands them itself, so they work on a newer Codex too.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -112,13 +113,60 @@ fn home(state: &AppState) -> PathBuf {
     if cfg!(test) { state.cfg.storage_dir.clone() } else { dirs::home_dir().unwrap_or_default() }
 }
 
-/// A prompt or skill file's text. Only a regular file of a sane size: an agent can write in its workspace's skills.
-fn read(path: &Path) -> Option<String> {
-    let m = std::fs::metadata(path).ok()?;
-    if !m.is_file() || m.len() > 1_000_000 {
+/// The first `max` bytes of a regular file, as text.
+fn read(path: &Path, max: u64) -> Option<String> {
+    if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    let mut out = vec![];
+    std::fs::File::open(path).ok()?.take(max).read_to_end(&mut out).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The most of a prompt, or of Codex's config, that is read.
+const MAX_FILE: u64 = 1_000_000;
+/// A `SKILL.md` is read only for the front matter it starts with.
+const MAX_FRONT: u64 = 16_000;
+/// The most characters of a description the menu takes.
+const MAX_DESCRIPTION: usize = 1000;
+/// Codex's own limits on its walk of a skills folder.
+const MAX_DEPTH: usize = 6;
+const MAX_FOLDERS: usize = 2000;
+/// The most files, folders and links one walk looks at.
+const MAX_ENTRIES: usize = 20_000;
+
+/// The folders under `root` that hold a `SKILL.md`, in order. An agent writes in its workspace's skills, so the walk is
+/// bounded: each real folder once, however many links lead to it, down to Codex's own limits. Dot folders are skipped.
+fn skill_folders(root: &Path) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut left = MAX_ENTRIES;
+    let mut out = vec![];
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..=MAX_DEPTH {
+        let mut next = vec![];
+        for dir in level {
+            let Ok(real) = crate::sys::canonical(&dir) else { continue };
+            if seen.len() >= MAX_FOLDERS || !seen.insert(real) {
+                continue;
+            }
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                let name = e.file_name();
+                if name == "SKILL.md" {
+                    out.push(dir.clone());
+                } else if !name.to_string_lossy().starts_with('.') && e.path().is_dir() {
+                    next.push(e.path());
+                }
+            }
+        }
+        next.sort();
+        level = next;
+    }
+    out.sort();
+    out
 }
 
 /// The top-level `key: value` lines between the `---` lines a file starts with, and the text after them. A value may
@@ -144,7 +192,10 @@ fn front_matter(text: &str) -> Option<(HashMap<String, String>, &str)> {
             return Some((keys, &text[at..]));
         } else if line.starts_with([' ', '\t']) {
             if let Some(v) = keys.get_mut(&last).filter(|_| !t.is_empty()) {
-                *v = format!("{v} {t}").trim().to_string();
+                if !v.is_empty() {
+                    v.push(' ');
+                }
+                v.push_str(t);
             }
         } else if let Some((k, v)) = t.split_once(':').filter(|_| !t.starts_with('#')) {
             last = k.trim().to_ascii_lowercase().replace('_', "-");
@@ -165,10 +216,10 @@ fn prompts(codex_home: &Path) -> Vec<Prompt> {
             let path = e.path();
             path.extension().filter(|x| x.eq_ignore_ascii_case("md"))?;
             let name = path.file_stem()?.to_str().filter(|n| !n.contains(char::is_whitespace))?.to_string();
-            let text = read(&path)?;
+            let text = read(&path, MAX_FILE)?;
             let (mut keys, body) = front_matter(&text).unwrap_or((HashMap::new(), &text));
             let hint = keys.remove("argument-hint").unwrap_or_else(|| arg_names(body).iter().map(|n| format!("{n}=…")).collect::<Vec<_>>().join(" "));
-            Some(Prompt { name, description: keys.remove("description").unwrap_or_default(), hint, body: body.to_string() })
+            Some(Prompt { name, description: keys.remove("description").unwrap_or_default().chars().take(MAX_DESCRIPTION).collect(), hint, body: body.to_string() })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -189,7 +240,7 @@ fn skill_roots(codex_home: &Path, home: &Path, workspace: &Path) -> Vec<PathBuf>
 
 /// The names and paths of the skills the user turned off in Codex's config (`[[skills.config]]`, `enabled = false`).
 fn skills_off(codex_home: &Path) -> Vec<String> {
-    let config: toml::Table = read(&codex_home.join("config.toml")).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+    let config: toml::Table = read(&codex_home.join("config.toml"), MAX_FILE).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
     let list = config.get("skills").and_then(|s| s.get("config")).and_then(|c| c.as_array());
     let off = list.into_iter().flatten().filter(|c| c.get("enabled").and_then(|e| e.as_bool()) == Some(false));
     off.filter_map(|c| c.get("name").or(c.get("path"))?.as_str().map(String::from)).collect()
@@ -201,24 +252,17 @@ fn skills(codex_home: &Path, home: &Path, workspace: &Path) -> Vec<Skill> {
     let off = skills_off(codex_home);
     let mut out: Vec<Skill> = vec![];
     for root in skill_roots(codex_home, home, workspace) {
-        let mut found = vec![];
-        let _ = crate::commands::files(&root, Path::new(""), 0, &mut vec![crate::sys::canonical(&root).unwrap_or_default()], &mut found);
-        let mut paths: Vec<PathBuf> = found.into_iter().map(|(rel, _, _)| rel).collect();
-        paths.sort();
-        for rel in paths {
-            // Hidden folders aren't skills: `.system` is a root of its own.
-            if rel.file_name().is_none_or(|f| f != "SKILL.md") || rel.iter().any(|p| p.to_string_lossy().starts_with('.')) {
-                continue;
-            }
-            let path = root.join(&rel);
-            let Some(text) = read(&path) else { continue };
+        for dir in skill_folders(&root) {
+            let path = dir.join("SKILL.md");
+            let Some(text) = read(&path, MAX_FRONT) else { continue };
             let Some((mut keys, _)) = front_matter(&text) else { continue };
-            let folder = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+            let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let name = keys.remove("name").filter(|n| !n.is_empty()).unwrap_or(folder);
             let Some(description) = keys.remove("description").filter(|d| !d.is_empty()) else { continue };
-            let mentionable = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));
+            // `prompts:` is the custom prompts'.
+            let mentionable = !name.is_empty() && !name.to_ascii_lowercase().starts_with("prompts:") && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));
             if mentionable && !off.iter().any(|o| *o == name || Path::new(o) == path) && !out.iter().any(|s| s.name == name) {
-                out.push(Skill { name, description });
+                out.push(Skill { name, description: description.chars().take(MAX_DESCRIPTION).collect() });
             }
         }
     }
@@ -258,7 +302,7 @@ pub fn list(state: &AppState, a: &Agent) -> Vec<Command> {
         let description = if p.description.is_empty() { "A Codex custom prompt.".into() } else { p.description };
         out.push(Command { name: format!("/prompts:{}", p.name), description, tag: "passthrough", reason: None, args: (!p.hint.is_empty()).then_some(p.hint) });
     }
-    for s in skills(&codex_home, &home(state), &crate::agents::workspace(state, &a.id)).into_iter().filter(|s| !is_loft(&s.name)) {
+    for s in skills(&codex_home, &home(state), &crate::agents::workspace(state, &a.id)).into_iter().filter(|s| !is_loft(&s.name.to_ascii_lowercase())) {
         out.push(Command { name: format!("/{}", s.name), description: s.description, tag: "passthrough", reason: None, args: None });
     }
     for (n, d) in TERMINAL {
@@ -283,8 +327,9 @@ pub fn prompt(state: &AppState, a: &Agent, text: &str) -> Result<String> {
         let Some(p) = all.iter().find(|p| p.name == wanted).or_else(|| all.iter().find(|p| p.name.eq_ignore_ascii_case(wanted))) else {
             bail!("Codex has no custom prompt named {wanted} in {}.", codex_home.join("prompts").display());
         };
-        let (args, attached) = crate::uploads::split_attached(rest);
-        return Ok(expand(&p.body, args).map_err(|e| anyhow::anyhow!("/{name}: {e}"))? + attached);
+        let text = expand(&p.body, rest).map_err(|e| anyhow::anyhow!("/{name}: {e}"))?;
+        // A prompt that itself starts with a `/` is text: the line break keeps it from being read as a command again.
+        return Ok(if text.starts_with('/') { format!("\n{text}") } else { text });
     }
     let lower = name.to_ascii_lowercase();
     if !is_loft(&lower) {
@@ -302,13 +347,13 @@ pub fn prompt(state: &AppState, a: &Agent, text: &str) -> Result<String> {
     Ok(text.into())
 }
 
-/// `args` cut into words as a shell does: quotes keep spaces, a backslash keeps the next character. With a quote left
-/// open (an apostrophe in plain text), cut at spaces alone, so nothing typed is lost.
+/// `args` cut into words as a shell does: quotes keep spaces, and a backslash keeps the next character (in double
+/// quotes, only one that is special there: `"C:\new"` stays whole). With a quote left open (an apostrophe in plain text), cut at spaces alone, so nothing typed is lost.
 fn words(args: &str) -> Vec<String> {
     let mut out = vec![];
     let mut word: Option<String> = None;
     let mut quote = None;
-    let mut chars = args.chars();
+    let mut chars = args.chars().peekable();
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
@@ -316,6 +361,7 @@ fn words(args: &str) -> Vec<String> {
                 quote = Some(c);
                 word.get_or_insert_default();
             }
+            (Some('"'), '\\') if !chars.peek().is_some_and(|n| matches!(n, '"' | '\\' | '$' | '`')) => word.get_or_insert_default().push(c),
             (None | Some('"'), '\\') => word.get_or_insert_default().extend(chars.next()),
             (None, c) if c.is_whitespace() => out.extend(word.take()),
             (_, c) => word.get_or_insert_default().push(c),
@@ -359,6 +405,8 @@ fn expand(body: &str, args: &str) -> Result<String, String> {
         for w in &words {
             match w.split_once('=') {
                 Some((k, v)) if !k.is_empty() => named.insert(k, v),
+                // A `#` tag or a link to a Loft issue or saved item is no argument: Loft describes it after the prompt.
+                _ if ["#", "/issues/", "/tasks/", "/saved/", "loft://task/"].iter().any(|l| w.contains(l)) => continue,
                 _ => return Err(format!("expected NAME=value but found '{w}'. Put a value with spaces in double quotes.")),
             };
         }
@@ -494,6 +542,34 @@ mod tests {
         assert!(names.contains(&"/kept".into()) && !names.contains(&"/by-name".into()) && !names.contains(&"/by-path".into()));
     }
 
+    /// An agent writes these files itself, so nothing in them may keep Loft busy.
+    #[cfg(unix)]
+    #[test]
+    fn linked_folders_and_big_files_in_a_workspace_dont_slow_the_scan() {
+        let (st, a) = codex_agent();
+        let root = crate::agents::workspace(&st, &a.id).join(".agents/skills");
+        // 12 links a level to the next folder, 6 levels deep: 12^6 paths to `end`.
+        let away = st.cfg.storage_dir.join("away");
+        for i in 0..6 {
+            let (from, to) = (if i == 0 { root.clone() } else { away.join(i.to_string()) }, if i == 5 { away.join("end") } else { away.join((i + 1).to_string()) });
+            std::fs::create_dir_all(&from).unwrap();
+            std::fs::create_dir_all(&to).unwrap();
+            for l in 0..12 {
+                std::os::unix::fs::symlink(&to, from.join(format!("l{l}"))).unwrap();
+            }
+        }
+        write(away.join("end/SKILL.md"), &format!("---\nname: deep\ndescription: >\n{}\n---\n{}", "  word\n".repeat(2000), "x".repeat(3_000_000)));
+        for n in ["Clear", "prompts:ship"] {
+            write(root.join(n.replace(':', "-")).join("SKILL.md"), &format!("---\nname: {n}\ndescription: Not Loft's\n---\n"));
+        }
+        let started = std::time::Instant::now();
+        let menu = list(&st, &a);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        let deep: Vec<_> = menu.iter().filter(|c| c.name == "/deep").collect();
+        assert!(deep.len() == 1 && deep[0].description.chars().count() == MAX_DESCRIPTION, "{}", deep.len());
+        assert!(!menu.iter().any(|c| c.name == "/Clear" || c.name == "/prompts:ship"), "no skill passes for one of Loft's or a prompt");
+    }
+
     #[test]
     fn a_skill_named_like_a_terminal_command_runs_and_one_of_lofts_stays_lofts() {
         let (st, a) = codex_agent();
@@ -519,12 +595,12 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_keeps_its_attachments_after_it_out_of_its_arguments() {
+    fn a_prompt_is_found_in_any_case_and_its_text_is_never_read_as_a_command_again() {
         let (st, a) = codex_agent();
-        write(st.cfg.storage_dir.join(".codex/prompts/Fix.md"), "Fix $1. Done.");
-        let file = "2f1c4a8e-1d7b-4c43-9a43-0f6f0d7c1a11.png";
-        let sent = crate::uploads::prompt("/prompts:fix login", &serde_json::json!({ "images": [file] }));
-        assert_eq!(prompt(&st, &a, &sent).unwrap(), format!("Fix login. Done.{}", crate::uploads::marker(file)), "found in any case");
+        write(st.cfg.storage_dir.join(".codex/prompts/Fix.md"), "/compact is what $1 is about");
+        let once = prompt(&st, &a, "/prompts:fix this").unwrap();
+        assert_eq!(once, "\n/compact is what this is about");
+        assert_eq!(prompt(&st, &a, &once).unwrap(), once);
     }
 
     #[test]
@@ -533,10 +609,12 @@ mod tests {
         assert_eq!(ok("Review $1 for $2$3", r#"src/a.rs "two words""#), "Review src/a.rs for two words");
         assert_eq!(ok("Do: $ARGUMENTS!", r#"a  "b c" d"#), "Do: a b c d!");
         assert_eq!(ok("Do: $ARGUMENTS", "don't lose this"), "Do: don't lose this", "an apostrophe is no open quote");
+        assert_eq!(ok("$1", r#""C:\new \"x\" \\ \$HOME""#), r#"C:\new "x" \ $HOME"#, "a shell's escapes in double quotes");
         assert_eq!(ok("$USER on $BRANCH, $USER", r#"BRANCH=main USER="Ann Lee""#), "Ann Lee on main, Ann Lee");
         assert_eq!(ok("$$USER costs $5 and $x", ""), "$$USER costs  and $x");
         assert_eq!(ok("$A then $$A and $1 é$A", "A=1"), "1 then $$A and $1 é1");
         assert!(expand("$USER on $BRANCH", "USER=x").unwrap_err().contains("missing BRANCH"));
+        assert_eq!(ok("$A", "#18 A=#2 octo/web#3 http://mac:7420/issues/x"), "#2", "tags and issue links are no arguments");
         assert!(expand("$USER", "x").unwrap_err().contains("found 'x'"));
     }
 
@@ -564,5 +642,49 @@ mod tests {
         assert_eq!(codex_gets(&st, &a, "/release-notes for v2").await.unwrap(), "$release-notes for v2");
         assert!(codex_gets(&st, &a, "/compact").await.unwrap_err().to_string().contains("compacts its context on its own"));
         assert!(!st.cfg.root.join("codex-stdin").exists(), "Codex isn't started for it");
+    }
+
+    /// Loft puts a reply's quote before a message, and its attachments, issue header and tags after it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_runs_with_a_reply_an_issue_link_and_a_file_around_it() {
+        let (st, a) = codex_agent();
+        let s = &st.cfg.storage_dir;
+        write(s.join(".codex/prompts/fix.md"), "Fix: $ARGUMENTS.");
+        write(s.join(".codex/prompts/ship.md"), "Ship $BRANCH.");
+        skill(s.join(".agents/skills/release-notes"), "Write release notes");
+        let (script, got) = (st.cfg.root.join("fake-codex"), st.cfg.root.join("codex-stdin"));
+        crate::fake_program::write(&script, format!("#!/bin/sh\ncat > '{}'\necho '{{\"type\":\"turn.completed\",\"usage\":{{}}}}'\n", got.display()));
+        let mut set = st.settings.get();
+        set.codex_bin = script.to_string_lossy().into();
+        st.settings.save(set).unwrap();
+        let said = st.db.add_message(&a.id, None, "assistant", "text", "Done.", serde_json::json!({})).unwrap().id;
+        let task = crate::tasks::create(&st, &serde_json::json!({ "title": "Login bug" }), "user").unwrap().0.id;
+        let image = "2f1c4a8e-1d7b-4c43-9a43-0f6f0d7c1a11.png";
+        let quoted = serde_json::json!({ "reply_to": crate::reply::reply_meta(&st, &a, said).map_err(|e| e.1).unwrap() });
+        // What Codex was sent for a message with `meta`, and the last error in the chat.
+        let sent = async |text: &str, meta: serde_json::Value| {
+            let _ = std::fs::remove_file(&got);
+            crate::agents::enqueue_chat(&st, &a.id, text.into(), meta);
+            for _ in 0..500 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                if !crate::agents::is_running(&st, &a.id) {
+                    break;
+                }
+            }
+            let error = st.db.list_messages(&a.id, 50, None).unwrap().into_iter().rfind(|m| m.kind == "error").map(|m| m.content);
+            (std::fs::read_to_string(&got).unwrap_or_default(), error.unwrap_or_default())
+        };
+        let (stdin, _) = sent("/prompts:fix login", quoted.clone()).await;
+        assert!(stdin.contains("> Done.") && stdin.contains("\n\nFix: login."), "{stdin}");
+        let (stdin, _) = sent("/release-notes v2", quoted.clone()).await;
+        assert!(stdin.contains("> Done.") && stdin.contains("\n\n$release-notes v2"), "{stdin}");
+        let refs = serde_json::json!({ "task_refs": [task], "images": [image] });
+        let (stdin, _) = sent("/prompts:fix login", refs.clone()).await;
+        assert!(stdin.contains(&format!("Fix: login.\n[Image attached: uploads/{image}]\n\n")) && stdin.contains(&task), "{stdin}");
+        let (stdin, error) = sent(&format!("/prompts:ship BRANCH=x /issues/{task}"), refs).await;
+        assert!(stdin.starts_with("Ship x.\n") && error.is_empty(), "{stdin} {error}");
+        let (stdin, error) = sent("/compact", quoted).await;
+        assert!(stdin.is_empty() && error.contains("/compact can't run here"), "{stdin} {error}");
     }
 }
