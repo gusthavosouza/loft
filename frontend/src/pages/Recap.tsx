@@ -240,9 +240,9 @@ function SaveVideo({ cards, period, name, onClose }: { cards: Card[]; period: st
   );
 }
 
-/** The story: a 9:16 dialog over the dimmed page, as tall as the window allows (full screen on a phone), progress bars on
- *  top; the right half goes on and the left half back. Pressing and holding, or Space, holds the card; under reduced
- *  motion cards wait for a tap or →. Only the card's content changes: bars and label stay put. */
+/** The story: a 9:16 dialog over the dimmed page, as tall as the window allows (full screen on a phone, held upright or
+ *  sideways), progress bars on top; the right half goes on and the left half back. Pressing and holding, or Space, holds
+ *  the card; under reduced motion cards wait for a tap or →. Only the card's content changes: bars and label stay put. */
 function Story({ cards, period, onClose }: { cards: Card[]; period: string; onClose: () => void }) {
   const box = useRef<HTMLElement>(null);
   useDialogKeys(box, onClose);
@@ -312,7 +312,7 @@ function Story({ cards, period, onClose }: { cards: Card[]; period: string; onCl
       tabIndex={-1}
       data-recap-story
       data-held={held || undefined}
-      className="motion-calm fixed inset-0 z-50 flex items-center justify-center outline-none sm:bg-ink-950/80 sm:p-6 sm:backdrop-blur"
+      className="motion-calm fixed inset-0 z-50 flex items-center justify-center outline-none framed:bg-ink-950/80 framed:p-6 framed:backdrop-blur"
     >
       <div
         data-card={card.key}
@@ -324,7 +324,7 @@ function Story({ cards, period, onClose }: { cards: Card[]; period: string; onCl
         onPointerCancel={letGo}
         onPointerLeave={letGo}
         onContextMenu={(e) => e.preventDefault()}
-        className="relative flex h-full w-full select-none flex-col overflow-hidden bg-ink-850 p-6 text-fg sm:aspect-[9/16] sm:h-[min(100%,760px)] sm:w-auto sm:rounded-2xl sm:border sm:border-line sm:shadow-xl"
+        className="relative flex h-full w-full select-none flex-col overflow-hidden bg-ink-850 p-6 text-fg framed:aspect-[9/16] framed:h-[min(100%,760px)] framed:w-auto framed:rounded-2xl framed:border framed:border-line framed:shadow-xl"
       >
         <div className="flex gap-1" aria-hidden>
           {cards.map((c, i) => (
@@ -388,8 +388,9 @@ function Stickers({ card, value }: { card: Card; value: RefObject<HTMLSpanElemen
 }
 
 /** A card on ink: its number (or name) big in the serif and the accent, the summary's and the empty card's title in `fg`.
- *  The number sits in the middle of the card at the same height on every card, its line and sub-line under it, so only
- *  the content changes; the number counts up, then holds. The one transition: the content slides in. */
+ *  Both shrink in a low window (a phone held sideways). The number sits in the middle of the card at the same height on
+ *  every card, its line and sub-line under it, so only the content changes; the number counts up, then holds. The one
+ *  transition: the content slides in. */
 function CardBody({ card }: { card: Card }) {
   const n = useCountUp(typeof card.value === "number" ? card.value : null);
   const big = typeof card.value === "number" ? num(n ?? 0) : card.value;
@@ -400,9 +401,9 @@ function CardBody({ card }: { card: Card }) {
       <div
         data-value
         className={cx(
-          "row-start-2 flex h-[112px] items-end break-words font-serif leading-[0.95] tabular-nums max-sm:h-[96px]",
+          "row-start-2 flex h-[min(96px,20vh)] items-end break-words font-serif leading-[0.95] tabular-nums framed:h-[112px]",
           title ? "text-fg" : "text-accent",
-          typeof card.value === "number" ? "text-[112px] max-sm:text-[96px]" : namePx(card) === 40 ? "text-[40px]" : "text-[60px]",
+          typeof card.value === "number" ? "text-[min(96px,20vh)] framed:text-[112px]" : namePx(card) === 40 ? "text-[40px]" : "text-[min(60px,12vh)]",
         )}
       >
         <span ref={value} className="min-w-0">

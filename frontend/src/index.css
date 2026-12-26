@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* The Recap's story as a framed 9:16 card: a window with room for it. A phone, also held sideways, gets it full screen. */
+@custom-variant framed (@media (width >= 40rem) and (height >= 600px));
+
 @theme {
   --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;

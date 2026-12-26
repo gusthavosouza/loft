@@ -526,7 +526,7 @@ test("label, bars and number stay put while only the card's content changes; the
   assert.ok(countUpAt(412, 350) < 412 && countUpAt(412, 700) === 412 && countUpAt(412, 3000) === 412, "it counts up in 0.7 s, then holds");
   const shape = () => {
     const v = div.querySelector("[data-value]")!;
-    return [v.className.replace(/text-(accent|fg)\b|text-\[(112|60)px\]|max-sm:text-\[96px\]/g, "").replace(/\s+/g, " "), v.nextElementSibling!.contains(div.querySelector("[data-line]"))];
+    return [v.className.replace(/text-(accent|fg)\b|(framed:)?text-\[[^\]]+\]/g, "").replace(/\s+/g, " "), v.nextElementSibling!.contains(div.querySelector("[data-line]"))];
   };
   const first = shape();
   const seen = new Set<string>();
@@ -539,7 +539,9 @@ test("label, bars and number stay put while only the card's content changes; the
     seen.add(div.querySelector("[data-body]")!.className.split(" ").filter((c) => c.startsWith("recap-")).join());
   }
   assert.deepEqual([...seen], ["recap-in"], "one transition between every card");
-  assert.ok(first[0].includes("row-start-2") && first[0].includes("h-[112px]"), "the number sits in the middle row at a fixed height");
+  assert.ok(first[0].includes("row-start-2") && first[0].includes("framed:h-[112px]"), "the number sits in the middle row at a fixed height");
+  // A phone held sideways is wide but low: the 9:16 frame needs height too, and without it the number shrinks to the window.
+  assert.ok(!/(^|\s)sm:/.test(div.querySelector("[data-card]")!.className) && first[0].includes(" h-[min(96px,20vh)]"), "no frame by width alone");
   unmount();
 });
 
