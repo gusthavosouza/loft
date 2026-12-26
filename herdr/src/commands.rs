@@ -10,6 +10,8 @@ pub struct Command {
     /// `passthrough` (sent to the CLI as the message), `loft` (Loft runs it) or `terminal` (can't run here).
     pub tag: String,
     pub reason: Option<String>,
+    /// The arguments it takes, as its author wrote them (`BRANCH=<name>`). An older Loft doesn't send it.
+    pub args: Option<String>,
 }
 
 impl Command {
@@ -28,7 +30,7 @@ pub fn from_json(v: &Value) -> Vec<Command> {
     v.as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| Some(Command { name: text(c, "name")?, description: text(c, "description").unwrap_or_default(), tag: text(c, "tag")?, reason: text(c, "reason") }))
+        .filter_map(|c| Some(Command { name: text(c, "name")?, description: text(c, "description").unwrap_or_default(), tag: text(c, "tag")?, reason: text(c, "reason"), args: text(c, "args") }))
         .collect()
 }
 
@@ -52,7 +54,8 @@ pub fn parse(text: &str, list: &[Command]) -> Parsed {
     if t.starts_with('/') && !list.is_empty() {
         let (word, rest) = t.split_once(char::is_whitespace).map(|(w, r)| (w, r.trim())).unwrap_or((t, ""));
         let lower = word.to_lowercase();
-        if let Some(c) = list.iter().find(|c| c.name == lower) {
+        // A user's own command can have capitals.
+        if let Some(c) = list.iter().find(|c| c.name == word).or_else(|| list.iter().find(|c| c.name.to_lowercase() == lower)) {
             return Parsed::Run(c.clone(), rest.to_string());
         }
         if rest.is_empty() {
@@ -101,6 +104,19 @@ mod tests {
         assert!(l[2].terminal());
         assert_eq!(l[2].terminal_note(), "/doctor can't run here. Only in the terminal app.");
         assert!(from_json(&json!({ "error": "x" })).is_empty());
+    }
+
+    #[test]
+    fn reads_the_arguments_a_command_takes_when_the_list_has_them() {
+        let l = from_json(&json!([
+            { "name": "/prompts:Ship", "description": "Ship it.", "tag": "passthrough", "reason": null, "args": "BRANCH=<name>" },
+            { "name": "/review", "description": "Review.", "tag": "passthrough", "reason": null },
+        ]));
+        assert_eq!(l[0].args.as_deref(), Some("BRANCH=<name>"));
+        assert_eq!(l[1].args, None);
+        assert!(matches!(parse("/prompts:Ship BRANCH=x", &l), Parsed::Run(c, r) if c.name == "/prompts:Ship" && r == "BRANCH=x"));
+        assert!(matches!(parse("/prompts:ship", &l), Parsed::Run(c, _) if c.name == "/prompts:Ship"));
+        assert!(list().iter().all(|c| c.args.is_none()), "an older Loft's list has no args");
     }
 
     #[test]
