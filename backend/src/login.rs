@@ -84,6 +84,32 @@ pub async fn text() -> String {
     }
 }
 
+/// Whether Codex is logged in, as `codex login status` says it, for `/login` on a Codex agent.
+pub async fn codex_text(bin: &str) -> String {
+    let steps = if crate::hosted::on() {
+        "in the Terminal tab: run `codex login --device-auth`, open the link it prints and enter the code"
+    } else {
+        "from a terminal on this machine: run `codex login` and finish in the browser"
+    };
+    let mut cmd = crate::sys::async_command(crate::sys::program(bin));
+    cmd.args(["login", "status"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return format!("Couldn't run `{bin}`: {e}. Install Codex, or set its command in Settings, then log in {steps}."),
+        Err(_) => return format!("Codex didn't say whether it is logged in. To log in, do it {steps}."),
+    };
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        // Codex prints part of an API key: only how it is logged in goes in the chat.
+        let how = if said.contains("API key") { " with an API key" } else if said.contains("ChatGPT") { " with ChatGPT" } else { "" };
+        return format!("Codex is logged in{how}. To switch accounts, log in again {steps}.");
+    }
+    if said.contains("Not logged in") {
+        return format!("Codex is not logged in. Log in {steps}.");
+    }
+    format!("Couldn't tell whether Codex is logged in: {}\nTo log in, do it {steps}.", said.trim().lines().last().unwrap_or("it gave no reason."))
+}
+
 /// Opens Terminal on the Mac running `claude auth login`.
 pub async fn open_terminal() -> ApiResult<Value> {
     if crate::hosted::on() {

@@ -1,5 +1,10 @@
 import type { AgentCommand } from "./api";
 
+/** The command `name` runs, in any case: a user's own can have capitals, and a typed one is matched lowercased. */
+export function findCommand(list: AgentCommand[], name: string): AgentCommand | undefined {
+  return list.find((c) => c.name === name) ?? list.find((c) => c.name.toLowerCase() === name.toLowerCase());
+}
+
 /** The commands matching the `/word` being typed: names that start with it first, then names that contain it,
  * then descriptions that do. A bare `/` lists them all. */
 export function filterCommands(list: AgentCommand[], word: string): AgentCommand[] {

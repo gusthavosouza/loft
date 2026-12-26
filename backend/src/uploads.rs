@@ -521,6 +521,12 @@ pub fn prompt(text: &str, meta: &Value) -> String {
     p
 }
 
+/// A user message's prompt cut where the attachments `prompt` put after its text start.
+pub fn split_attached(prompt: &str) -> (&str, &str) {
+    let at = [format!("\n{}", mark()), "\n[File attached: uploads/".to_string()].iter().filter_map(|m| prompt.find(m.as_str())).min();
+    prompt.split_at(at.unwrap_or(prompt.len()))
+}
+
 /// Markers (as in `prompt`) for `files`, in order, while their total stays under a message's limit. The rest
 /// are left out: the grill's round prompt also lists every image's path, so the agent can still read them.
 pub fn markers(state: &AppState, agent_id: &str, files: &[String]) -> String {

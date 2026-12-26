@@ -48,7 +48,7 @@ import { openTalk } from "../../lib/talk";
 import { needsSetup } from "../../lib/voiceSetup";
 import { useWhisper } from "../../hooks/voice";
 import { useDraft } from "../../lib/useDraft";
-import { filterCommands, parseLoop, terminalNote } from "../../lib/commands";
+import { filterCommands, findCommand, parseLoop, terminalNote } from "../../lib/commands";
 import { useCommands } from "../../lib/useCommands";
 import { attachImages, pastedImages, useFileDrop } from "../../lib/attach";
 import { isVideo, pickerAccept } from "../../lib/video";
@@ -177,7 +177,7 @@ export function Chat({
   useEffect(() => {
     api.settings().then((v) => setUploadTypes(v?.settings?.upload_types ?? []), () => {});
   }, []);
-  const commands = useCommands(agent.id, !!agent.running);
+  const commands = useCommands(agent);
   const offers = useOffered();
   const commandNames = useMemo(() => commands.map((c) => c.name), [commands]);
   const sending = useAction();
@@ -440,6 +440,15 @@ export function Chat({
   // `keep`: the rest of the message the command was sent in, put back in the composer once it has run.
   const runCommand = async (name: string, keep = ""): Promise<void> => {
     setCmdNote(null);
+    // A terminal-only one says why it can't run, also where another harness has one of Loft's by that name (/compact).
+    const c = findCommand(commands, name);
+    if (c?.tag === "terminal") return setCmdError(terminalNote(c));
+    if (c?.args && !keep) {
+      // Picked from the menu: leave room for its arguments; Enter again sends it.
+      setText(`${c.name} `);
+      setCmdNote(`Add ${c.args}, then press Enter.`);
+      return;
+    }
     if (name === "/clear") return clearContext(keep);
     if (name === "/compact") return compactContext("");
     if (name === "/code") return openEditor(keep);
@@ -466,9 +475,7 @@ export function Chat({
       return;
     }
     if (name === "/grill-ui") return startUiGrill(keep);
-    // The CLI's own: a terminal-only one says why it can't run; any other goes to the agent as the message.
-    const c = commands.find((x) => x.name === name);
-    if (c?.tag === "terminal") return setCmdError(terminalNote(c));
+    // The CLI's own goes to the agent as the message.
     return send(keep ? `${name} ${keep}` : name, null);
   };
 
@@ -513,15 +520,18 @@ export function Chat({
       await act(sending, () => sendText(v, images, files));
       return;
     }
+    const known = cmd && findCommand(commands, cmd.command);
+    if (cmd && known?.tag === "terminal") return runCommand(cmd.command, cmd.rest);
     if (cmd?.command === "/compact") return compactContext(cmd.rest);
     if (cmd?.command === "/loop") return loopCommand(cmd.rest);
     if (cmd?.command === "/schedule") return scheduleCommand(cmd.rest);
     if (cmd && INFO_COMMANDS.includes(cmd.command)) return infoCommand(cmd.command.slice(1), cmd.rest);
-    // A command the CLI knows, typed first, goes to it as the message ("/review 12"); a terminal-only one doesn't.
-    const known = cmd && commands.find((c) => c.name === cmd.command);
+    // A command the CLI knows, typed first, goes to it as the message ("/review 12").
     if (cmd && known?.tag !== "passthrough") return runCommand(cmd.command, cmd.rest);
     stick.current = true;
-    await act(sending, () => sendText(v, []));
+    // On Codex, Loft runs only a command the message starts with: one picked further in goes first.
+    const body = known && harnessOf(agent) === "codex" ? `${known.name} ${cmd.rest}`.trim() : v;
+    await act(sending, () => sendText(body, []));
   };
   // A quote whose message is gone is dropped, so the next send goes through; the error says why.
   const sendText = async (v: string, imgs: string[], fs: AttachedFile[] = []) => {

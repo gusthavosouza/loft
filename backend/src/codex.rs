@@ -106,7 +106,7 @@ fn mcp_overrides(state: &AppState, a: &Agent) -> Vec<String> {
 }
 
 /// Codex's home, where `--profile <name>` reads `<name>.config.toml` from. Tests use their own.
-fn codex_home(state: &AppState) -> std::path::PathBuf {
+pub(crate) fn codex_home(state: &AppState) -> std::path::PathBuf {
     if cfg!(test) { state.cfg.storage_dir.join(".codex") } else { crate::harness::codex_home() }
 }
 
@@ -276,6 +276,8 @@ pub(crate) async fn run_process(
         agent = state.db.update_agent(agent_id, |a| a.memory_index = Some(block))?.unwrap_or(agent);
     }
     let quiet = trigger == "grill" || trigger == "avatar" || trigger == crate::dream::FLUSH_TRIGGER;
+    // Before anything starts: a command Codex can't run ends here, with why.
+    let prompt = &crate::codex_commands::prompt(state, &agent, prompt)?;
     state.rt.lock().unwrap().heartbeat_acks.remove(agent_id);
     std::fs::create_dir_all(workspace(state, agent_id))?;
     let mirrors = crate::mentions::take_mirrors(state, agent_id, prompt);

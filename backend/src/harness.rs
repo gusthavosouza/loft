@@ -93,6 +93,11 @@ pub fn models(harness: &str) -> Vec<Model> {
         .collect()
 }
 
+/// The efforts `model` takes on `harness`, lightest first; Claude Code's for a model it doesn't list.
+pub fn efforts(harness: &str, model: &str) -> Vec<String> {
+    models(harness).into_iter().find(|m| m.id == model).map(|m| m.efforts).unwrap_or_else(|| CLAUDE_EFFORTS.map(String::from).to_vec())
+}
+
 /// The model an agent switched to `harness` starts on: its first.
 pub fn default_model(harness: &str) -> String {
     models(harness).into_iter().next().map(|m| m.id).unwrap_or_default()

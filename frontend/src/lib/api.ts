@@ -1232,7 +1232,7 @@ export type SimulatorInput =
   | { action: "key"; code: number }
   | { action: "button"; name: "home" | "lock" };
 
-export type AgentCommand = { name: string; description: string; tag: "passthrough" | "loft" | "terminal"; reason: string | null };
+export type AgentCommand = { name: string; description: string; tag: "passthrough" | "loft" | "terminal"; reason: string | null; /** The arguments it takes, when it says. */ args?: string };
 
 export const api = {
   simulators: () => req<{ interactive: boolean; devices: Simulator[]; error?: string }>("GET", "/simulator"),
