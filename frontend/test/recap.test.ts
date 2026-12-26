@@ -623,6 +623,13 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
   const anchor = dom.window.HTMLAnchorElement.prototype;
   const anchorClick = anchor.click;
   const { getContext, captureStream } = proto;
+  // Save revokes its download's URL a minute later: that timer mustn't keep the test run waiting.
+  const timeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms?: number) => {
+    const id = timeout(f, ms);
+    if (ms === 60_000) id.unref();
+    return id;
+  }) as typeof setTimeout;
   Object.assign(proto, { getContext: () => ctx, captureStream: () => ({ getTracks: () => [{ stop: () => stopped.push("track") }] }) });
   Object.assign(globalThis, { getComputedStyle: dom.window.getComputedStyle });
   performance.now = () => real() + skew;
@@ -723,6 +730,7 @@ test("Save video shows the recording with a moving meter, Cancel stops it, and a
     api.recapProjects = async () => [];
     localStorage.clear();
     performance.now = real;
+    globalThis.setTimeout = timeout;
     anchor.click = anchorClick;
     Object.assign(proto, { getContext, captureStream });
     delete (globalThis as any).MediaRecorder;
