@@ -28,6 +28,21 @@ pub struct Named {
     pub count: i64,
 }
 
+/// An agent's sticker on the cards (#1293): its avatar's SVG, and whether it's a Lead (the sticker gets the captain hat).
+#[derive(Debug, Serialize, PartialEq, Clone)]
+pub struct Face {
+    pub svg: String,
+    pub lead: bool,
+}
+
+/// The agent with the most runs, and its sticker.
+#[derive(Debug, Serialize, PartialEq, Clone)]
+pub struct TopAgent {
+    pub name: String,
+    pub count: i64,
+    pub sticker: Face,
+}
+
 /// `GET /api/recap`.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Recap {
@@ -47,7 +62,9 @@ pub struct Recap {
     pub agents: i64,
     pub teams: i64,
     /// The agent with the most runs, of those that still exist.
-    pub top_agent: Option<Named>,
+    pub top_agent: Option<TopAgent>,
+    /// Every agent the Recap counts (`agents`), most runs in the period first, then by name: the final card's team photo.
+    pub stickers: Vec<Face>,
     /// The repo with the most merged PRs.
     pub top_project: Option<Named>,
     /// The user's work on GitHub in the ticked projects' repos. None when GitHub couldn't be reached.
@@ -189,6 +206,17 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
             (a.id.as_str(), name)
         })
         .collect();
+    // Loft's default sticker for an agent with none, and for one on a private project or one that isn't ticked (it may be
+    // private too): its own may draw the project.
+    let faces: HashMap<&str, Face> = agents
+        .iter()
+        .map(|a| {
+            let project = a.project.trim();
+            let own = project.is_empty() || ticked.get(project).is_some_and(|t| !t.private);
+            let svg = if !own || a.avatar.svg.trim().is_empty() { crate::setup::LOFT_AVATAR.trim().to_string() } else { a.avatar.svg.clone() };
+            (a.id.as_str(), Face { svg, lead: a.role == "lead" })
+        })
+        .collect();
     let counts = |project: &str| project.is_empty() || ticked.contains_key(project);
     let out: HashSet<&str> = agents.iter().filter(|a| !counts(a.project.trim())).map(|a| a.id.as_str()).collect();
     let shown_by_repo: HashMap<&str, &str> = ticked.values().filter_map(|t| Some((t.repo.as_deref()?, t.shown.as_str()))).collect();
@@ -208,7 +236,10 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
     }
     // The most, the earliest on a tie.
     let busiest_day = days.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(d, n)| Day { date: d.format("%Y-%m-%d").to_string(), runs: *n });
-    let top_agent = by_agent.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| names[b.0.as_str()].cmp(&names[a.0.as_str()]))).map(|(id, n)| Named { name: names[id.as_str()].clone(), count: *n });
+    let top_agent = by_agent.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| names[b.0.as_str()].cmp(&names[a.0.as_str()]))).map(|(id, n)| TopAgent { name: names[id.as_str()].clone(), count: *n, sticker: faces[id.as_str()].clone() });
+    let mut lineup: Vec<&crate::db::Agent> = agents.iter().collect();
+    lineup.sort_by(|a, b| by_agent.get(&b.id).unwrap_or(&0).cmp(by_agent.get(&a.id).unwrap_or(&0)).then_with(|| names[a.id.as_str()].cmp(&names[b.id.as_str()])));
+    let stickers = lineup.iter().map(|a| faces[a.id.as_str()].clone()).collect();
 
     // Pull requests: each one once, though several agents can track it. "Opened" is when Loft first tracked it (the
     // earliest agent's row): the database has no GitHub open time.
@@ -251,6 +282,7 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
         agents: agents.len() as i64,
         teams,
         top_agent,
+        stickers,
         top_project,
         github: None,
     }))
@@ -473,7 +505,7 @@ mod tests {
         let ticks = public(&["kiln", "notes", "old"]);
         let w = recap(&st, "2w", now, &ticks).unwrap().unwrap();
         assert_eq!((w.runs, w.busiest_day), (5, Some(Day { date: day(1, 0).format("%Y-%m-%d").to_string(), runs: 3 })));
-        assert_eq!(w.top_agent, Some(Named { name: "Kiln Dev".into(), count: 3 }));
+        assert_eq!(w.top_agent.as_ref().map(|t| (t.name.as_str(), t.count)), Some(("Kiln Dev", 3)));
         assert_eq!((w.prs_opened, w.prs_merged), (3, 3), "octo/kiln#1 counts once; #3 merged now though opened 40 days ago; octo/old#9 was first tracked 30 days ago");
         assert_eq!(w.top_project, Some(Named { name: "kiln".into(), count: 2 }));
         assert_eq!((w.issues_done, w.memories), (1, 1));
@@ -605,7 +637,7 @@ mod tests {
         let body = recap(Some(json!([{ "name": "kiln" }, { "name": "secret-sauce", "as": "Side gig" }]))).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!((&v["prs_merged"], &v["top_project"]), (&json!(3), &json!({ "name": "Side gig", "count": 2 })));
-        assert_eq!(v["top_agent"], json!({ "name": "An agent on Side gig", "count": 3 }));
+        assert_eq!((&v["top_agent"]["name"], &v["top_agent"]["count"]), (&json!("An agent on Side gig"), &json!(3)));
         assert!(!leaks(&body), "{body}");
         // Ticked with no name, or only blanks, it's "a private project".
         let body = recap(Some(json!([{ "name": "secret-sauce", "as": "  " }]))).await;
@@ -633,9 +665,61 @@ mod tests {
         let ticks = HashMap::from([("secret-sauce".to_string(), Ticked { shown: "Side gig".into(), repo: Some("acme-corp/secret-sauce".into()), private: true })]);
         let r = recap(&st, "2w", now, &ticks).unwrap().unwrap();
         assert_eq!(r.runs, 3, "its runs still count");
-        assert_eq!(r.top_agent, Some(Named { name: "An agent on Side gig".into(), count: 3 }));
+        assert_eq!(r.top_agent.as_ref().map(|t| (t.name.as_str(), t.count)), Some(("An agent on Side gig", 3)));
         let body = json!(r).to_string().to_lowercase();
         assert!(!["secret", "sauce", "acme"].iter().any(|w| body.contains(w)), "{body}");
+    }
+
+    /// The top agent's sticker, and every agent's in the team photo: most runs first, then by name, with the Lead's flag.
+    /// One with no sticker, on a private project or on one that isn't ticked gets Loft's default one, never its own.
+    #[test]
+    fn the_top_agent_and_every_counted_agent_come_with_their_sticker() {
+        let st = crate::tasks::tests::state();
+        let now = Local::now();
+        let svg = |c: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="{c}"/></svg>"#);
+        let agent = |name: &str, project: &str, role: &str, sticker: &str| {
+            let mut a = crate::tasks::tests::agent(&st, name);
+            (a.project, a.role, a.avatar.svg) = (project.into(), role.into(), sticker.into());
+            st.db.save_agent(&a).unwrap();
+            a.id
+        };
+        let (lead, dev, bare, secret, _) = (
+            agent("Kiln Lead", "kiln", "lead", &svg("#111111")),
+            agent("Kiln Dev", "kiln", "dev", &svg("#222222")),
+            agent("Bare", "kiln", "dev", ""),
+            agent("secret-sauce-dev", "secret-sauce", "dev", &svg("#ababab")),
+            agent("Aaa Idle", "kiln", "dev", &svg("#333333")),
+        );
+        let ran = |id: &str, n: i64| {
+            for h in 1..=n {
+                st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, ?2)", params![utc(now - chrono::Duration::hours(h)), id]).unwrap();
+            }
+        };
+        ran(&dev, 4);
+        ran(&lead, 2);
+        ran(&bare, 2);
+        ran(&secret, 1);
+        let mut ticks = public(&["kiln"]);
+        ticks.insert("secret-sauce".into(), Ticked { shown: "Side gig".into(), repo: Some("acme-corp/secret-sauce".into()), private: true });
+        let r = recap(&st, "2w", now, &ticks).unwrap().unwrap();
+        let house = crate::setup::LOFT_AVATAR.trim().to_string();
+        let face = |svg: String, lead: bool| Face { svg, lead };
+        assert_eq!(r.top_agent, Some(TopAgent { name: "Kiln Dev".into(), count: 4, sticker: face(svg("#222222"), false) }));
+        // 4 runs; 2 each, Bare before Kiln Lead; 1; then none.
+        assert_eq!(r.stickers, [face(svg("#222222"), false), face(house.clone(), false), face(svg("#111111"), true), face(house.clone(), false), face(svg("#333333"), false)]);
+        assert_eq!(r.stickers.len() as i64, r.agents, "the same agents as the team card's number");
+        assert!(!json!(r).to_string().contains("#ababab"), "the private project's agent's own sticker never leaves");
+
+        // Its agent ran the most: the top agent's sticker is Loft's default one too.
+        ran(&secret, 9);
+        let r = recap(&st, "2w", now, &ticks).unwrap().unwrap();
+        assert_eq!(r.top_agent, Some(TopAgent { name: "An agent on Side gig".into(), count: 10, sticker: face(house, false) }));
+        assert!(!json!(r).to_string().contains("#ababab"));
+
+        // Not ticked: the team card still counts it, so it's in the photo, last, with the default sticker.
+        let r = recap(&st, "2w", now, &public(&["kiln"])).unwrap().unwrap();
+        assert_eq!((r.agents, r.stickers.len()), (5, 5));
+        assert!(!json!(r).to_string().contains("#ababab"), "nor does an unticked project's agent's");
     }
 
     #[test]
@@ -666,7 +750,7 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["agents", "busiest_day", "count", "date", "from", "github", "issues_done", "memories", "name", "period", "prs_merged", "prs_opened", "runs", "runs", "runs_from", "teams", "to", "top_agent", "top_project"]
+            ["agents", "busiest_day", "count", "date", "from", "github", "issues_done", "lead", "memories", "name", "period", "prs_merged", "prs_opened", "runs", "runs", "runs_from", "sticker", "stickers", "svg", "teams", "to", "top_agent", "top_project"]
         );
         assert!(!v.to_string().contains("9.5"), "{v}");
     }
