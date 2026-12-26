@@ -104,6 +104,8 @@ impl Project {
 pub const PRIVATE_NAME: &str = "a private project";
 /// How long a repo's privacy is trusted before GitHub is asked again.
 const VISIBILITY_TTL: Duration = Duration::from_secs(3600);
+/// How long a repo GitHub couldn't answer for stays private before GitHub is asked again.
+const VISIBILITY_RETRY: Duration = Duration::from_secs(60);
 
 /// A ticked project, as the Recap counts it: the name it shows under, its GitHub repo (`owner/repo`, lowercase), and
 /// whether it's private (then its agents don't show under their own names either: they're often named after it).
@@ -113,17 +115,18 @@ pub struct Ticked {
     pub private: bool,
 }
 
-/// Whether `slug` is private and an organisation's, from GitHub, cached for an hour. None when GitHub can't tell.
+/// Whether `slug` is private and an organisation's, from GitHub, cached for an hour. None when GitHub can't tell,
+/// cached for a minute.
 async fn visibility(state: &AppState, slug: &str) -> Option<(bool, bool)> {
     if let Some((at, v)) = state.repos.visibility.lock().unwrap().get(slug)
-        && at.elapsed() < VISIBILITY_TTL
+        && at.elapsed() < if v.is_some() { VISIBILITY_TTL } else { VISIBILITY_RETRY }
     {
-        return Some(*v);
+        return *v;
     }
-    let r = crate::github::get(state, &format!("/repos/{slug}")).await.ok()?;
-    let v = (r["private"].as_bool()?, r["owner"]["type"].as_str() == Some("Organization"));
+    let r = crate::github::get(state, &format!("/repos/{slug}")).await.ok();
+    let v = r.and_then(|r| Some((r["private"].as_bool()?, r["owner"]["type"].as_str() == Some("Organization"))));
     state.repos.visibility.lock().unwrap().insert(slug.to_string(), (Instant::now(), v));
-    Some(v)
+    v
 }
 
 /// The user's Loft projects with their GitHub repo, if any.
@@ -188,13 +191,15 @@ fn in_range(t: &str, from: i64, to: i64) -> bool {
     DateTime::parse_from_rfc3339(t).is_ok_and(|t| (from..to).contains(&t.timestamp_millis()))
 }
 
-/// The Recap of the `ticked` projects. A run counts for its agent's main project, an issue for its own; those with no
-/// project (and runs of agents since deleted) always count. A PR counts only in a ticked project's repo.
+/// The Recap of the `ticked` projects. An agent and its runs count for its main project, an issue for its own; those with
+/// no project (and runs of agents since deleted) always count. A PR counts only in a ticked project's repo.
 pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &HashMap<String, Ticked>) -> Result<Option<Recap>> {
     let Some(from) = start(period, now) else { return Ok(None) };
     let (from_s, to_s) = (from.with_timezone(&Utc).to_rfc3339(), now.with_timezone(&Utc).to_rfc3339());
     let (lo, hi) = (from.timestamp_millis(), now.timestamp_millis());
-    let agents = state.db.list_agents()?;
+    let counts = |project: &str| project.is_empty() || ticked.contains_key(project);
+    let (agents, out): (Vec<_>, Vec<_>) = state.db.list_agents()?.into_iter().partition(|a| counts(a.project.trim()));
+    let out: HashSet<&str> = out.iter().map(|a| a.id.as_str()).collect();
     // An agent of a ticked private project shows as "An agent on <its picked name>", never under its own name.
     let names: HashMap<&str, String> = agents
         .iter()
@@ -206,19 +211,15 @@ pub fn recap(state: &AppState, period: &str, now: DateTime<Local>, ticked: &Hash
             (a.id.as_str(), name)
         })
         .collect();
-    // Loft's default sticker for an agent with none, and for one on a private project or one that isn't ticked (it may be
-    // private too): its own may draw the project.
+    // Loft's default sticker for an agent with none, and for one on a private project: its own may draw the project.
     let faces: HashMap<&str, Face> = agents
         .iter()
         .map(|a| {
-            let project = a.project.trim();
-            let own = project.is_empty() || ticked.get(project).is_some_and(|t| !t.private);
+            let own = ticked.get(a.project.trim()).is_none_or(|t| !t.private);
             let svg = if !own || a.avatar.svg.trim().is_empty() { crate::setup::LOFT_AVATAR.trim().to_string() } else { a.avatar.svg.clone() };
             (a.id.as_str(), Face { svg, lead: a.role == "lead" })
         })
         .collect();
-    let counts = |project: &str| project.is_empty() || ticked.contains_key(project);
-    let out: HashSet<&str> = agents.iter().filter(|a| !counts(a.project.trim())).map(|a| a.id.as_str()).collect();
     let shown_by_repo: HashMap<&str, &str> = ticked.values().filter_map(|t| Some((t.repo.as_deref()?, t.shown.as_str()))).collect();
 
     // Runs, by local day and by agent.
@@ -543,16 +544,16 @@ mod tests {
         assert_eq!(recap(&st, "2w", now, &ticks).unwrap().unwrap().runs_from, start("2w", now).unwrap().to_rfc3339());
     }
 
-    /// Unticking a project takes its runs (by its agents' main project), its PRs and its done issues out of every count;
-    /// what has no project still counts.
+    /// Unticking a project takes its agents (by their main project), their teams and runs, its PRs and its done issues out
+    /// of every count; what has no project still counts.
     #[test]
-    fn unticking_a_project_takes_out_its_runs_prs_and_issues() {
+    fn unticking_a_project_takes_out_its_agents_runs_prs_and_issues() {
         let st = crate::tasks::tests::state();
         let now = Local::now();
         let ago = |h: i64| now - chrono::Duration::hours(h);
         for (name, project, runs) in [("Alpha Dev", "alpha", 3), ("Beta Dev", "beta", 2), ("Helper", "", 1)] {
             let mut a = crate::tasks::tests::agent(&st, name);
-            a.project = project.into();
+            (a.project, a.group) = (project.into(), project.into());
             st.db.save_agent(&a).unwrap();
             for h in 1..=runs {
                 st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1.0, ?2)", params![utc(ago(h)), a.id]).unwrap();
@@ -568,11 +569,11 @@ mod tests {
         }
         let count = |ticks: &HashMap<String, Ticked>| {
             let r = recap(&st, "2w", now, ticks).unwrap().unwrap();
-            (r.runs, r.prs_opened, r.prs_merged, r.issues_done, r.top_project.map(|p| p.name))
+            (r.agents, r.teams, r.runs, r.prs_opened, r.prs_merged, r.issues_done, r.top_project.map(|p| p.name))
         };
-        assert_eq!(count(&public(&["alpha", "beta"])), (6, 3, 3, 4, Some("beta".into())));
-        assert_eq!(count(&public(&["alpha"])), (4, 1, 1, 2, Some("alpha".into())), "beta's 2 runs, 2 PRs and 2 issues are out");
-        assert_eq!(count(&HashMap::new()), (1, 0, 0, 1, None), "only what has no project");
+        assert_eq!(count(&public(&["alpha", "beta"])), (3, 2, 6, 3, 3, 4, Some("beta".into())));
+        assert_eq!(count(&public(&["alpha"])), (2, 1, 4, 1, 1, 2, Some("alpha".into())), "beta's agent, team, 2 runs, 2 PRs and 2 issues are out");
+        assert_eq!(count(&HashMap::new()), (1, 0, 1, 0, 0, 1, None), "only what has no project");
     }
 
     /// The checklist and the API through HTTP, with a fake GitHub: a private (organisation) project is unticked by
@@ -650,6 +651,25 @@ mod tests {
         assert!(get("/recap?period=2w&projects=nope".into()).await.contains("projects must be"));
     }
 
+    /// A repo GitHub can't answer for counts as private, and GitHub isn't asked about it again for a minute; then it is.
+    #[tokio::test]
+    async fn a_repo_github_can_t_answer_for_is_asked_about_once_a_minute() {
+        let st = crate::tasks::tests::state();
+        let fake = crate::github::tests::own_fake(&st);
+        crate::mirror::tests::project(&st, "kiln", Some("https://github.com/octo/kiln.git"));
+        fake.in_turn("GET", "/repos/octo/kiln", vec![(404, json!({ "message": "Not Found" })), (200, json!({ "private": false, "owner": { "type": "User" } }))]);
+        for _ in 0..3 {
+            assert!(known(&st).await.unwrap()[0].0.private);
+        }
+        assert_eq!(fake.seen("/repos/octo/kiln").len(), 1);
+        // A minute later GitHub answers, and that holds.
+        st.repos.visibility.lock().unwrap().get_mut("octo/kiln").unwrap().0 -= VISIBILITY_RETRY;
+        for _ in 0..3 {
+            assert!(!known(&st).await.unwrap()[0].0.private);
+        }
+        assert_eq!(fake.seen("/repos/octo/kiln").len(), 2);
+    }
+
     /// Agents are often named after their project ("secret-sauce-dev", as `mirror::tests::project` names them). When a
     /// ticked private project's agent ran the most, the team card mustn't name the project through its agent's name.
     #[test]
@@ -671,7 +691,8 @@ mod tests {
     }
 
     /// The top agent's sticker, and every agent's in the team photo: most runs first, then by name, with the Lead's flag.
-    /// One with no sticker, on a private project or on one that isn't ticked gets Loft's default one, never its own.
+    /// One with no sticker or on a private project gets Loft's default one, never its own; one on a project that isn't
+    /// ticked is left out.
     #[test]
     fn the_top_agent_and_every_counted_agent_come_with_their_sticker() {
         let st = crate::tasks::tests::state();
@@ -716,9 +737,9 @@ mod tests {
         assert_eq!(r.top_agent, Some(TopAgent { name: "An agent on Side gig".into(), count: 10, sticker: face(house, false) }));
         assert!(!json!(r).to_string().contains("#ababab"));
 
-        // Not ticked: the team card still counts it, so it's in the photo, last, with the default sticker.
+        // Not ticked: neither the team card nor the photo has it.
         let r = recap(&st, "2w", now, &public(&["kiln"])).unwrap().unwrap();
-        assert_eq!((r.agents, r.stickers.len()), (5, 5));
+        assert_eq!((r.agents, r.stickers.len()), (4, 4));
         assert!(!json!(r).to_string().contains("#ababab"), "nor does an unticked project's agent's");
     }
 
@@ -735,7 +756,7 @@ mod tests {
     fn the_answer_has_no_cost_spend_tokens_or_text() {
         let st = crate::tasks::tests::state();
         let a = crate::tasks::tests::agent(&st, "Kiln Dev");
-        st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 9.5, ?2)", params![utc(Local::now() - chrono::Duration::hours(1)), a.id]).unwrap();
+        st.db.conn().execute("INSERT INTO run_ledger (ended_at, cost_usd, agent_id) VALUES (?1, 1234.5, ?2)", params![utc(Local::now() - chrono::Duration::hours(1)), a.id]).unwrap();
         let v = json!(recap(&st, "2w", Local::now(), &HashMap::new()).unwrap().unwrap());
         let mut keys = vec![];
         fn walk(v: &serde_json::Value, keys: &mut Vec<String>) {
@@ -752,7 +773,8 @@ mod tests {
             keys,
             ["agents", "busiest_day", "count", "date", "from", "github", "issues_done", "lead", "memories", "name", "period", "prs_merged", "prs_opened", "runs", "runs", "runs_from", "sticker", "stickers", "svg", "teams", "to", "top_agent", "top_project"]
         );
-        assert!(!v.to_string().contains("9.5"), "{v}");
+        // A cost no timestamp can contain: 4 digits, then a dot.
+        assert!(!v.to_string().contains("1234.5"), "{v}");
     }
 
     /// Search results whose PRs are in `repo`, as GitHub lists them.

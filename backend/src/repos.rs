@@ -33,7 +33,8 @@ pub struct RepoCache {
     /// Per GitHub repo: its merged PRs and closed issues for the Stats tab (stats.rs).
     pub(crate) stats: Mutex<HashMap<String, (Instant, crate::stats::GithubTimes)>>,
     /// Per GitHub repo: whether it's private and whether an organisation owns it, for the Recap's checklist (recap.rs).
-    pub(crate) visibility: Mutex<HashMap<String, (Instant, (bool, bool))>>,
+    /// None when GitHub couldn't tell.
+    pub(crate) visibility: Mutex<HashMap<String, (Instant, Option<(bool, bool)>)>>,
     /// Per login, period and set of ticked repos: the Recap's GitHub-wide numbers (recap.rs).
     pub(crate) recap: Mutex<HashMap<String, (Instant, crate::recap::Found)>>,
 }
