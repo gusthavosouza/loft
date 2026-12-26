@@ -48,12 +48,30 @@ a clone. Its folder may sit inside another row's (`.next/cache` in `.next`): the
 The Sweep at the end of a ticket runs once the Delivery ends a ticket (its reviewers passed it, or it closed), in the
 workspace of each agent that worked on it: its Dev and the reviewers whose verdict it has. It waits for each agent's
 run to end, and tickets that end before it runs share one sweep per agent ("Sweep at ticket end #5, #6" in the log).
+The Sweeps at the end of the same ticket share one log, with every agent's lines and their totals: a Sweep goes on with
+the last sweep's log when that one was for one of its tickets too, also when its agent's run held it back. Any other
+sweep (the daily one, one for other tickets) starts a new log. Settings → Disk shows the last log.
 What the type changes is that Sweep for reviewers (Code reviewer, QA and Security,
 `drops_build_cache` in `sweep.rs`): their Build cache goes whatever its age, since they build each PR only a few
 times. The rest of their build output (`deps`, `node_modules`, `.next/server`) keeps the age rule, and a Dev keeps
-its Build cache under the usual caps. Where the tool has a switch Loft can write in the workspace, a reviewer's cache
+its Build cache under the caps below. Where the tool has a switch Loft can write in the workspace, a reviewer's cache
 isn't even made: the `.cargo/config.toml` Loft writes in every workspace before each run has `incremental = false`
 for a reviewer, and a role change takes effect from the agent's next run.
+
+An agent that works often never leaves its `.cargo-build/` old enough for the age rule, so every Sweep, the daily one
+and the one at the end of a ticket, also holds it to two caps:
+
+| In `.cargo-build/` | Cap | Past it |
+| --- | --- | --- |
+| Build cache: the profiles' `incremental` folders together | 6 GB (`INCREMENTAL_CAP`) | all of them go |
+| The rest, not counting the Build cache | 8 GB (`DEPS_CAP`) | the profiles' `deps` files no build wrote for a day go, oldest first, until it's under |
+
+A build with `--target` puts its profiles a folder deeper, so both caps, and the Sweep at a ticket's end for reviewers,
+take the profiles right in `.cargo-build/` (`debug`) and those in a target's folder (`x86_64-pc-windows-msvc/debug`)
+alike. A folder is a profile when it has `incremental`, `deps` or `build` in it.
+
+The first is sized for a Dev's cache to outlive its ticket: on Loft's own repo it takes 4.5 GB, and without it the next
+ticket's first build compiles the whole backend again.
 
 A new stack's cache is one more `cache(…)` row and its case in `CASES`;
 `at_the_end_of_a_ticket_a_reviewer_s_build_cache_goes_whatever_its_age_and_a_dev_s_stays` checks every cache row.

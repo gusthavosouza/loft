@@ -95,6 +95,17 @@ test("Loft CI's checkout is its own type, Loft's row: deletable but unticked dur
   assert.equal(DISK_CATEGORIES.loft_ci, "Loft CI");
 });
 
+test("a CI run's CI output is its own type in the Loft CI category, deletable but unticked while its ticket is open (#859)", async () => {
+  const { cleanStatus, cleanType, cleanOwner, filterClean, initialTicks } = await import("../src/lib/clean.ts");
+  const output = { ...item({ ticked: true }), kind: "ci_output" as const, agent: "", name: "CI output of kiln", rel: "loft-ci/outputs/7f3a", path: "/d/loft-ci/outputs/7f3a", category: "loft_ci" };
+  const open = { ...output, path: "/d/loft-ci/outputs/9b1c", ticked: false, label: "CI run of #41, still open" };
+  assert.equal(cleanType(output), "CI output");
+  assert.equal(cleanOwner([], output.agent), "Loft");
+  assert.deepEqual(cleanStatus(open, 0), { text: "Deletable", locked: false });
+  assert.deepEqual([...initialTicks([output, open])], [output.path]);
+  assert.equal(filterClean([output, { ...item(), category: "clones" }], { agent: "", type: "CI output", category: "loft_ci", deletable: false }).length, 1);
+});
+
 test("an agent's Simulator device is its own type, a filter value of its own, unticked and locked while the agent works", async () => {
   const { cleanStatus, cleanType, filterClean, initialTicks, cleanLineText } = await import("../src/lib/clean.ts");
   const device = { ...item({ note: "Erases its data; the device stays." }), kind: "device" as const, agent: "qa", name: "Kiln QA (Loft)", rel: "Kiln QA (Loft)", path: "/sim/A1", command: "xcrun simctl erase A1" };

@@ -157,10 +157,13 @@ fn redact_word(word: &str, hide: bool) -> (String, bool) {
     (redact_embedded(word), next)
 }
 
-/// "620 MB", "1.2 GB": as the web app's fmtBytes says a size, from MB up.
+/// "0 bytes", "620 MB", "1.2 GB": as the web app's fmtBytes says a size.
 fn size_text(bytes: u64) -> String {
-    let (mut n, mut unit) = (bytes as f64 / 1e6, "MB");
-    for u in ["GB", "TB"] {
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    let (mut n, mut unit) = (bytes as f64 / 1e3, "KB");
+    for u in ["MB", "GB", "TB"] {
         if n < 1000.0 {
             break;
         }
@@ -173,7 +176,13 @@ fn size_text(bytes: u64) -> String {
 pub(crate) const LOFT_BIG: &str = "loft_big";
 
 /// The web app's Clean, every row shown; a path of its own where Loft has no Tailscale address to give.
-const CLEAN: &str = "/settings/mac/clean";
+pub(crate) const CLEAN: &str = "/settings/mac/clean";
+
+/// Where Needs you opens the web app's `path`: on Loft's web address (`web`, Tailscale's) when it has one, else the
+/// path alone, which the app opens on the address it was loaded from.
+pub(crate) fn web_link(web: Option<String>, path: &str) -> String {
+    web.map_or_else(|| path.to_string(), |web| format!("{web}{path}"))
+}
 
 /// The three biggest categories of `d` that take anything: "Simulator devices 16 GB · Clones 7.9 GB · scratch/ 5.3 GB".
 fn biggest(d: &crate::sweep::LoftDisk) -> String {
@@ -506,11 +515,50 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
     by_rounds.extend(state.db.deliveries_in_state("needs_human").map_err(e)?);
     by_rounds.retain(crate::delivery::waits_for_user);
 
+    // What the agents on Deliveries' steps asked you (#862): one item a question, whose answer wakes the agent that asked on
+    // its step. The Loft issue each one blocks isn't listed again below.
+    let mut asked_on: HashSet<String> = HashSet::new();
+    for d in crate::delivery::IN_WORK.iter().flat_map(|s| state.db.deliveries_in_state(s).unwrap_or_default()) {
+        for q in d.questions.iter().filter(|q| q.open()) {
+            let Some(t) = crate::delivery::question_issue(state, &d, q) else { continue };
+            asked_on.insert(t.id.clone());
+            let id = crate::delivery::question_item_id(&d, q);
+            let who = who_name(&q.agent);
+            items.push(Item {
+                kind: "task_blocked",
+                urgency: 2,
+                agent: name(&q.agent),
+                task_id: Some(t.id.clone()),
+                title: text(&t.title, MAX_TITLE),
+                reason: text(&format!("{who} asks: {}", first_line(&q.text)), MAX_REASON),
+                text: text(&q.text, MAX_TEXT),
+                created_at: q.at.clone(),
+                links: vec![json!({ "label": "Issue", "path": format!("/issues/{}", t.id) })],
+                actions: vec![
+                    // It stays in Loft: posting it on GitHub would need an approval of its own. It names its question, so a
+                    // late one is refused, not taken as the answer to another.
+                    action("answer", "Reply", "POST", format!("/api/tasks/{}/comments", t.id), json!({ "text": "", "send": true, "github": false, "agent_id": q.agent, "question": id })),
+                    open_task(&t.id),
+                    dismiss(&id),
+                ],
+                push: (format!("{who} asks you something"), t.title.clone()),
+                project: Some(d.project.clone()).filter(|p| !p.is_empty()),
+                pr: None,
+                loftflow: None,
+                command: None,
+                tool: None,
+                severity: None,
+                diff: None,
+                id,
+            });
+        }
+    }
+
     // Tasks waiting for you, blocked or failed. A blocked or failed one whose GitHub issue was closed is settled
     // there: it waits on nobody.
     let closed_on_github = |t: &Task| t.github.as_ref().is_some_and(|g| g.state == "closed");
     for t in &tasks {
-        if matches!(t.status.as_str(), "blocked" | "failed") && closed_on_github(t) {
+        if matches!(t.status.as_str(), "blocked" | "failed") && closed_on_github(t) || t.status == "blocked" && asked_on.contains(&t.id) {
             continue;
         }
         let (urgency, reason) = match t.status.as_str() {
@@ -894,6 +942,10 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
         if let Some(url) = crate::delivery::checks_url(&d).filter(|_| infra || queued) {
             links.push(json!({ "label": "Checks on GitHub", "url": url }));
         }
+        // A CI run that didn't start for lack of disk: Clean, where the user frees it.
+        if loft_ci && crate::delivery::loft_ci_low_disk(state, &d) {
+            actions.push(json!({ "kind": "open", "label": "Open Clean", "target": { "url": web_link(crate::tailnet::web_url(state.cfg.port), CLEAN) } }));
+        }
         actions.extend([open, dismiss(&id)]);
         let (title, push) = match billing {
             Some(_) => (format!("GitHub Actions blocked by billing: {title}"), ("GitHub Actions blocked by billing".to_string(), title)),
@@ -1160,14 +1212,15 @@ pub(crate) fn collect(state: &AppState) -> Result<Vec<Item>, String> {
                 Value::Null,
             ),
         };
-        // Its measures: short in the reason, whole (with the Change rounds by role, the Actions weights and the flaky CI jobs) in its text.
+        // Its measures: short in the reason, whole (with the Change rounds by role, the Actions weights, the flaky CI jobs and the
+        // Infrastructure failures re-run) in its text.
         // Then the Follow-ups it left: how many of each severity at the end of the reason, kept whole past its clip, and one
         // line each in its text.
         let left = crate::follow_ups::left_by(state, &d);
         let reason = [Some(text(&[Some(reason), crate::delivery::measures_short(&d)].into_iter().flatten().collect::<Vec<_>>().join(" "), MAX_REASON)), crate::follow_ups::left_short(&left)];
         let reason = reason.into_iter().flatten().collect::<Vec<_>>().join(" ");
         let left = crate::follow_ups::left_list(&left, |t| t.title.clone());
-        let measured = [crate::delivery::measures_line(&d), crate::delivery::minutes_line(&d), crate::delivery::flaky_line(&d), left].into_iter().flatten().collect::<Vec<_>>().join("\n");
+        let measured = [crate::delivery::measures_line(&d), crate::delivery::minutes_line(&d), crate::delivery::flaky_line(&d), crate::delivery::infra_line(&d), left].into_iter().flatten().collect::<Vec<_>>().join("\n");
         let mut links: Vec<Value> = issue.as_ref().map(|t| vec![json!({ "label": "Issue", "path": format!("/issues/{}", t.id) })]).unwrap_or_default();
         links.extend(Some(link).filter(|l| !l.is_null()));
         items.push(Item {
@@ -1694,7 +1747,7 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
     let warn = crate::sweep::loft_warn(&state.settings.get());
     if let Some(d) = total.filter(|d| d.total_bytes > warn) {
         let (size, limit) = (size_text(d.total_bytes), size_text(warn));
-        let url = crate::tailnet::web_url(state.cfg.port).map_or_else(|| CLEAN.to_string(), |web| format!("{web}{CLEAN}"));
+        let url = web_link(crate::tailnet::web_url(state.cfg.port), CLEAN);
         let actions = vec![json!({ "kind": "open", "label": "Open Clean", "target": { "url": url } }), dismiss(LOFT_BIG)];
         items.push(Item {
             kind: LOFT_BIG,
@@ -1719,11 +1772,10 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
         });
     }
 
-    // Loft and its agents writing too much to disk (disk_writes.rs): one item per spike, naming the top writer, leading
-    // to the breakdown in Settings → Disk. A dismissed one shows again at the next spike.
-    if let Some(item) = disk_writes_item(state) {
-        items.push(item);
-    }
+    // Too much written to the disk (disk_writes.rs), by every program: where the drive says how worn it is, that it would
+    // last under 5 years at this rate; elsewhere, today's total with its parts. One item a day, leading to Settings →
+    // Disk. A dismissed one shows again on the next day that warns.
+    items.extend(ssd_wear_item(state).or_else(|| disk_writes_item(state)));
 
     // The agents' workspaces stayed in the checkout on start (storage.rs): until a start moves them. Not dismissible:
     // the guard asks about commands in a workspace with no clone until they move.
@@ -1816,39 +1868,26 @@ Backups folder: {}", err.message, backup.dir.display()), MAX_TEXT),
     Ok(items)
 }
 
-/// The disk writes item while they spike: who wrote most, and how much.
-fn disk_writes_item(state: &AppState) -> Option<Item> {
-    use crate::disk_writes::{ITEM, Spike};
-    // No spike (the usual case on each tick) returns here, before any agent is read.
-    let (spike, day, (hour, _)) = {
-        let rt = state.rt.lock().unwrap();
-        let m = &rt.disk_writes;
-        (m.spike?, m.day(), m.loft_hour(m.last_read()?))
-    };
-    let total = day.loft + day.agents_total();
-    let (title, reason) = match spike {
-        Spike::Total => {
-            let line = crate::disk_writes::line(&state.settings.get()).unwrap_or(0);
-            let top = match day.agents.first() {
-                Some((id, b)) if *b > day.loft => format!("{} ({})", crate::disk_writes::names(state).get(id).map_or("A deleted agent", String::as_str), size_text(*b)),
-                _ => format!("Loft itself ({})", size_text(day.loft)),
-            };
-            (format!("Loft and its agents wrote {} in 24 h", size_text(total)), format!("Over the {} warning in Settings → Disk. Most: {top}.", size_text(line)))
-        }
-        Spike::LoftRate => (format!("Loft wrote {} in the last hour", size_text(hour)), "Over ten times its usual rate. Most: Loft itself.".to_string()),
-    };
-    let path = "/settings/mac#disk-writes";
+/// The item for a drive that would last under 5 years: the projection, the rate it is of and what the drive says.
+fn ssd_wear_item(state: &AppState) -> Option<Item> {
+    use crate::disk_writes::{WARN_YEARS, WEAR_ITEM, years_text};
+    let (day, wear, p) = crate::disk_writes::wearing_out(state)?;
+    let title = if p.years > 0.0 { format!("At this rate the SSD would last {}", years_text(&p)) } else { "The SSD is past its rated life".to_string() };
+    let over = if p.days == 1 { "day".to_string() } else { format!("{} days", p.days) };
+    let reason = format!("{} written a day over the last {over}. {}% of its rated life used, {} written since new.", size_text(p.day), wear.used, size_text(wear.written));
+    let path = "/settings/mac#ssd-wear";
     let url = crate::tailnet::web_url(state.cfg.port).map_or_else(|| path.to_string(), |web| format!("{web}{path}"));
-    let actions = vec![json!({ "kind": "open", "label": "Open breakdown", "target": { "url": url } }), dismiss(ITEM)];
+    let id = format!("{WEAR_ITEM}:{day}");
+    let actions = vec![json!({ "kind": "open", "label": "Open SSD wear", "target": { "url": url } }), dismiss(&id)];
     Some(Item {
-        kind: ITEM,
+        kind: WEAR_ITEM,
         urgency: 1,
         agent: None,
         task_id: None,
         push: (title.clone(), reason.clone()),
         title: text(&title, MAX_TITLE),
         reason: text(&reason, MAX_REASON),
-        text: text("Disk writes are what wear an SSD out. Settings → Disk shows who wrote what in the last 24 h. Nothing is stopped for this warning; it goes once the writes fall back.", MAX_TEXT),
+        text: text(&format!("Loft warns when the drive has under {WARN_YEARS} years of its rated life left at the rate of the last days, by every program on this machine. The rated life is an estimate from the drive's own health record, and a drive can outlive it. Settings → Disk shows who writes. Loft stops nothing for this warning: tickets and CI runs start as usual."), MAX_TEXT),
         created_at: Utc::now().to_rfc3339(),
         links: vec![],
         actions,
@@ -1859,7 +1898,51 @@ fn disk_writes_item(state: &AppState) -> Option<Item> {
         tool: None,
         severity: None,
         diff: None,
-        id: ITEM.to_string(),
+        id,
+    })
+}
+
+/// The disk writes item on a day whose total passed Settings → Disk's line: the total and its parts.
+fn disk_writes_item(state: &AppState) -> Option<Item> {
+    use crate::disk_writes::ITEM;
+    // Under the line (the usual case on each tick) it returns here, before any agent is read.
+    let (day, w, line) = crate::disk_writes::over(state)?;
+    let title = format!("{} written to the disk today", size_text(w.total));
+    let ci: Vec<String> = w.projects().into_iter().map(|(project, b)| format!("{project} {}", size_text(b))).collect();
+    let with = |ci: String| format!("Over the {} warning in Settings → Disk. Loft {}, agents {}{ci}, not attributed {}.", size_text(line), size_text(w.loft), size_text(w.agents_total()), size_text(w.unattributed()));
+    // By project where they fit: the text has them all.
+    let reason = match ci.len() {
+        0 => with(String::new()),
+        _ => Some(with(format!(", Loft CI ({})", ci.join(", ")))).filter(|r| r.chars().count() <= MAX_REASON).unwrap_or_else(|| with(format!(", Loft CI {}", size_text(w.loft_ci_total())))),
+    };
+    let names = crate::disk_writes::names(state);
+    let top: Vec<String> = w.top().into_iter().take(3).map(|(id, b)| format!("{} ({})", names.get(id).map_or("a deleted agent", String::as_str), size_text(b))).collect();
+    let most = if top.is_empty() { String::new() } else { format!(" The agents that wrote most: {}.", top.join(", ")) };
+    let by_project = if ci.is_empty() { String::new() } else { format!(" Loft CI by project: {}.", ci.join(", ")) };
+    let path = "/settings/mac#disk-writes";
+    let url = crate::tailnet::web_url(state.cfg.port).map_or_else(|| path.to_string(), |web| format!("{web}{path}"));
+    let id = format!("{ITEM}:{day}");
+    let actions = vec![json!({ "kind": "open", "label": "Open breakdown", "target": { "url": url } }), dismiss(&id)];
+    Some(Item {
+        kind: ITEM,
+        urgency: 1,
+        agent: None,
+        task_id: None,
+        push: (title.clone(), reason.clone()),
+        title: text(&title, MAX_TITLE),
+        reason: text(&reason, MAX_REASON),
+        text: text(&format!("Disk writes are what wear an SSD out. The total counts every program on this machine.{most}{by_project} Loft stops nothing for this warning: tickets and CI runs start as usual."), MAX_TEXT),
+        created_at: Utc::now().to_rfc3339(),
+        links: vec![],
+        actions,
+        project: None,
+        pr: None,
+        loftflow: None,
+        command: None,
+        tool: None,
+        severity: None,
+        diff: None,
+        id,
     })
 }
 
@@ -2168,6 +2251,13 @@ mod tests {
     use super::*;
     use crate::db::{PermissionRequest, PullRequest, now};
     use crate::tasks::tests::{agent, state};
+
+    /// #839: Open Clean leads to Clean with a web address and without one (no Tailscale or LAN host): the path alone.
+    #[test]
+    fn open_clean_leads_to_clean_with_or_without_a_web_address() {
+        assert_eq!(web_link(Some("https://mac.tail1.ts.net".into()), CLEAN), "https://mac.tail1.ts.net/settings/mac/clean");
+        assert_eq!(web_link(None, CLEAN), "/settings/mac/clean");
+    }
 
     /// #683: a design wait's item keeps its id when what the user can do changes, so clients still hear of the change:
     /// its actions are in the fingerprint. Other items go by their ids and seen marks alone.
@@ -2916,66 +3006,134 @@ mod tests {
         assert_eq!(warned(&st).iter().map(|i| i.id.clone()).collect::<Vec<_>>(), vec![format!("notes_big:{}", big.id)], "a new time over the warning");
     }
 
-    /// #1271: Loft and its agents writing past Settings → Disk's line in 24 h (fake counter readings, no real writes)
-    /// show one item naming the top writer, leading to the breakdown. Dismissed, it stays hidden for that spike; once
-    /// the writes fall back it goes, and the next spike shows again. Loft's own rate spiking names Loft itself.
+    /// #854: a day whose total on the disk passes Settings → Disk's line (fake counter readings, no real writes) shows
+    /// one item with the total and its parts. Dismissed, it stays hidden for that day, and shows again on the next day
+    /// over the line.
     #[test]
-    fn disk_writes_past_the_line_show_once_per_spike_and_name_the_top_writer() {
+    fn a_day_over_the_disk_writes_line_shows_its_total_and_parts_and_dismissed_comes_back_the_next_day_over_it() {
+        use crate::disk_counters::{Disk, Io};
         use crate::disk_writes::{Owner, Proc, Reading, record};
         use chrono::TimeZone;
         const GB: u64 = 1_000_000_000;
         let st = state();
         let dev = agent(&st, "Kiln Dev");
-        let at = |h: i64| chrono::Local.with_ymd_and_hms(2026, 12, 20, 1, 0, 0).unwrap() + chrono::Duration::hours(h);
-        let read = |loft: u64, dev_bytes: u64| Reading {
-            procs: vec![Proc { pid: 1, start: 1, written: loft, owner: Owner::Loft }, Proc { pid: 2, start: 1, written: dev_bytes, owner: Owner::Agent(dev.id.clone()) }],
-            disk: Some(0),
+        let at = |h: i64| chrono::Local.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap() + chrono::Duration::hours(h);
+        let by_ci = std::cell::Cell::new((0, 0));
+        let read = |disk: u64, loft: u64, by_dev: u64| Reading {
+            procs: vec![
+                Proc { pid: 1, io: Io { start: 1, written: loft * GB, parent: 0 }, owner: Owner::Loft },
+                Proc { pid: 2, io: Io { start: 1, written: by_dev * GB, parent: 0 }, owner: Owner::Agent(dev.id.clone()) },
+                Proc { pid: 3, io: Io { start: 1, written: by_ci.get().0 * GB, parent: 0 }, owner: Owner::LoftCi("loft".into()) },
+                Proc { pid: 4, io: Io { start: 1, written: by_ci.get().1 * GB, parent: 0 }, owner: Owner::LoftCi("kiln".into()) },
+            ],
+            disk: Some(Disk { name: "SSD".into(), size: Some(500 * GB), written: disk * GB, booted: None, boot: None }),
+            adds_children: false,
         };
         let warned = |st: &AppState| collect(st).unwrap().into_iter().filter(|i| i.kind == "disk_writes").collect::<Vec<_>>();
-        record(&st, at(0), read(0, 0));
-        record(&st, at(1), read(GB, 40 * GB));
-        assert!(warned(&st).is_empty(), "41 GB is under the 50 GB default");
+        record(&st, at(1), read(1_000, 0, 0));
+        record(&st, at(10), read(1_249, 2, 60));
+        assert!(warned(&st).is_empty(), "249 GB is under half of the 500 GB disk");
 
-        record(&st, at(2), read(2 * GB, 60 * GB));
+        by_ci.set((40, 5));
+        record(&st, at(11), read(1_312, 3, 210));
         let w = warned(&st);
         assert_eq!(w.len(), 1);
-        assert_eq!((w[0].id.as_str(), w[0].title.as_str(), w[0].urgency), ("disk_writes", "Loft and its agents wrote 62 GB in 24 h", 1));
-        assert_eq!(w[0].reason, "Over the 50 GB warning in Settings → Disk. Most: Kiln Dev (60 GB).");
+        assert_eq!((w[0].id.as_str(), w[0].title.as_str(), w[0].urgency), ("disk_writes:2026-12-20", "312 GB written to the disk today", 1));
+        assert_eq!(w[0].reason, "Over the 250 GB warning in Settings → Disk. Loft 3.0 GB, agents 210 GB, Loft CI (loft 40 GB, kiln 5.0 GB), not attributed 54 GB.");
+        assert!(w[0].text.contains("Loft CI by project: loft 40 GB, kiln 5.0 GB."), "{}", w[0].text);
+        assert!(w[0].text.contains("The agents that wrote most: Kiln Dev (210 GB)."), "{}", w[0].text);
         assert_eq!((w[0].actions[0]["label"].as_str(), w[0].actions[1]["kind"].as_str()), (Some("Open breakdown"), Some("dismiss")));
         assert!(w[0].actions[0]["target"]["url"].as_str().unwrap().ends_with("/settings/mac#disk-writes"));
 
-        // Dismissed, it stays hidden while the spike lasts.
-        st.db.dismiss_needs_you("disk_writes").unwrap();
-        record(&st, at(3), read(2 * GB, 61 * GB));
+        // Dismissed, it stays hidden for the day, however much more is written.
+        st.db.dismiss_needs_you(&w[0].id).unwrap();
+        record(&st, at(23), read(1_900, 3, 210));
         assert!(warned(&st).is_empty());
-        // A day later the writes fell back: no item, and the dismissal is forgotten.
-        record(&st, at(27), read(2 * GB, 61 * GB));
-        assert!(warned(&st).is_empty());
-        assert!(st.rt.lock().unwrap().disk_writes.spike.is_none());
-        // The next spike shows again.
-        record(&st, at(28), read(2 * GB, 120 * GB));
-        assert_eq!(warned(&st).len(), 1);
+        // The next day has its own total: under the line, though the last 24 h are far over it, nothing shows.
+        record(&st, at(24), read(1_900, 3, 210));
+        record(&st, at(30), read(2_000, 3, 210));
+        assert!(warned(&st).is_empty(), "100 GB so far on December 21");
+        record(&st, at(40), read(2_200, 3, 210));
+        assert_eq!(warned(&st).iter().map(|i| (i.id.as_str(), i.title.as_str())).collect::<Vec<_>>(), [("disk_writes:2026-12-21", "300 GB written to the disk today")]);
 
-        // Turned off in Settings → Disk: nothing shows, however much is written.
-        let mut s = st.settings.get();
-        s.disk_writes_warn_gb = 0;
-        st.settings.save(s).unwrap();
-        record(&st, at(29), read(2 * GB, 200 * GB));
+        // The user's own line counts instead of half the disk, and 0 turns the warning off.
+        let set = |gb| st.settings.save(crate::settings::Settings { disk_writes_day_gb: gb, ..st.settings.get() }).unwrap();
+        set(Some(400));
         assert!(warned(&st).is_empty());
+        set(Some(80));
+        assert_eq!(warned(&st)[0].reason, "Over the 80 GB warning in Settings → Disk. Loft 0 bytes, agents 0 bytes, not attributed 300 GB.");
+        set(Some(0));
+        assert!(warned(&st).is_empty());
+    }
 
-        // Loft's own process at ten times its usual rate names Loft itself.
-        let mut s = st.settings.get();
-        s.disk_writes_warn_gb = 50;
-        st.settings.save(s).unwrap();
-        st.rt.lock().unwrap().disk_writes = Default::default();
-        record(&st, at(30), read(0, 0));
-        for h in 1..=4 {
-            record(&st, at(30 + h), read(h as u64 * GB / 10, 0));
-        }
-        record(&st, at(35), read(5 * GB, 0));
+    /// #856: where the drive's wear is read, only its projection warns (fake readings): under 5 years one item with the
+    /// projection and the rate, over them none, however far today is over the line. Dismissed, it shows again on the
+    /// next day. Where the wear can't be read, the line warns.
+    #[test]
+    fn a_drive_that_would_last_under_5_years_shows_its_projection_and_replaces_the_line_of_a_day() {
+        use crate::disk_counters::Wear;
+        use crate::disk_writes::tests::{WORN, wear_read, wrote};
+        let warned = |st: &AppState| collect(st).unwrap().into_iter().filter(|i| i.kind == "ssd_wear" || i.kind == "disk_writes").collect::<Vec<_>>();
+        // 292 TB left. At 150 GB a day, 5.3 years, with a line of 1 GB that today is over.
+        let st = wrote(7, 150);
+        st.settings.save(crate::settings::Settings { disk_writes_day_gb: Some(1), ..st.settings.get() }).unwrap();
+        crate::disk_writes::record(&st, chrono::Local::now() + chrono::Duration::seconds(1), crate::disk_writes::tests::reading(1_060_000_000_000, vec![]));
+        wear_read(&st, Some(WORN));
+        assert!(warned(&st).is_empty(), "{:?}", warned(&st).first().map(|i| i.title.clone()));
+        // The drive stops answering: the line counts.
+        st.rt.lock().unwrap().disk_writes.set_wear(chrono::Local::now() + chrono::Duration::hours(2), None);
+        assert_eq!(warned(&st).iter().map(|i| i.kind).collect::<Vec<_>>(), ["disk_writes"]);
+
+        // At 200 GB a day, 4 years.
+        let st = wrote(7, 200);
+        wear_read(&st, Some(WORN));
         let w = warned(&st);
         assert_eq!(w.len(), 1);
-        assert_eq!((w[0].title.as_str(), w[0].reason.as_str()), ("Loft wrote 4.6 GB in the last hour", "Over ten times its usual rate. Most: Loft itself."));
+        assert_eq!((w[0].title.as_str(), w[0].urgency), ("At this rate the SSD would last 4.0 years", 1));
+        assert_eq!(w[0].reason, "200 GB written a day over the last 7 days. 7% of its rated life used, 22 TB written since new.");
+        assert!(w[0].text.contains("under 5 years"), "{}", w[0].text);
+        assert_eq!((w[0].actions[0]["label"].as_str(), w[0].actions[1]["kind"].as_str()), (Some("Open SSD wear"), Some("dismiss")));
+        assert!(w[0].actions[0]["target"]["url"].as_str().unwrap().ends_with("/settings/mac#ssd-wear"));
+        let today = st.rt.lock().unwrap().disk_writes.last_read().unwrap();
+        assert_eq!(w[0].id, format!("ssd_wear:{}", today.date_naive()));
+        st.db.dismiss_needs_you(&w[0].id).unwrap();
+        assert!(warned(&st).is_empty());
+        crate::disk_writes::record(&st, today + chrono::Duration::days(1), crate::disk_writes::tests::reading(1_600_000_000_000, vec![]));
+        assert_eq!(warned(&st).iter().map(|i| i.id.clone()).collect::<Vec<_>>(), [format!("ssd_wear:{}", (today + chrono::Duration::days(1)).date_naive())]);
+
+        // The gauge still at 0 %: at least so many years. And past its rated life, none.
+        let st = wrote(7, 2_000);
+        wear_read(&st, Some(Wear { used: 0, ..WORN }));
+        assert_eq!(warned(&st)[0].title, "At this rate the SSD would last more than 2.9 years");
+        wear_read(&st, Some(Wear { used: 100, ..WORN }));
+        assert_eq!(warned(&st)[0].title, "The SSD is past its rated life");
+    }
+
+    /// #847: near 5 years the projection crosses the line back and forth with each build. Once it warned, the item stays
+    /// for the day, and stays seen; the next day it shows only under 5 years.
+    #[test]
+    fn a_projection_going_back_and_forth_over_5_years_keeps_its_item_and_its_seen_mark_for_the_day() {
+        use crate::disk_counters::Wear;
+        use crate::disk_writes::tests::{WORN, reading, wear_read, wrote};
+        let st = wrote(7, 160);
+        let at = |years: f64| {
+            // What the drive wrote is 7 % of its rated life, so 93/7 of it is left.
+            let day = st.rt.lock().unwrap().disk_writes.projection().unwrap().day;
+            wear_read(&st, Some(Wear { written: (years * 365.0 * day as f64 * 7.0 / 93.0) as u64, ..WORN }));
+            let v = look(&st, &collect(&st).unwrap()).unwrap();
+            v["items"].as_array().unwrap().iter().find(|i| i["type"] == "ssd_wear").map(|i| (i["title"].as_str().unwrap().to_string(), i["seen"] == true))
+        };
+        let title = |years: &str| format!("At this rate the SSD would last {years} years");
+        wear_read(&st, Some(WORN));
+        assert_eq!(at(5.15), None, "it didn't warn yet");
+        assert_eq!(at(4.95), Some((title("4.9"), false)));
+        let today = st.rt.lock().unwrap().disk_writes.last_read().unwrap();
+        st.db.mark_needs_you_seen(&[format!("ssd_wear:{}", today.date_naive())]).unwrap();
+        assert_eq!([5.15, 4.95, 5.15].map(&at), [Some((title("5.1"), true)), Some((title("4.9"), true)), Some((title("5.1"), true))]);
+        // The next day is another item, with no warning of its own yet.
+        crate::disk_writes::record(&st, today + chrono::Duration::days(1), reading(8 * 160_000_000_000, vec![]));
+        assert_eq!(at(5.15), None);
+        assert_eq!(at(4.95), Some((title("4.9"), false)));
     }
 
     /// #726: Loft's total past Settings → Disk's warning (30 GB by default) shows one item, with the total and the
@@ -2990,7 +3148,7 @@ mod tests {
         let a = agent(&st, "Kiln QA");
         let ws = crate::agents::workspace(&st, &a.id);
         std::fs::create_dir_all(ws.join("scratch/12")).unwrap();
-        std::fs::write(ws.join("scratch/12/run.log"), vec![b'x'; 600_000]).unwrap();
+        std::fs::write(ws.join("scratch/12/run.log"), vec![b'x'; 5_000_000]).unwrap();
         let udid = device(&st, "Kiln QA (Loft)", "Shutdown", 31_000_000_000);
         st.db.set_agent_device(&a.id, &udid).unwrap();
         let fill = |bytes: u64| {
@@ -3008,7 +3166,7 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert_eq!((w[0].id.as_str(), w[0].title.as_str(), w[0].urgency), ("loft_big", "Loft takes 31 GB", 1));
         assert_eq!(w[0].reason, "Over the 30 GB warning in Settings → Disk.");
-        assert_eq!(w[0].text, "Biggest: Simulator devices 31 GB · scratch/ 0.6 MB. Clean lists them: tick what to delete. Nothing is deleted for this warning; it goes once Loft is back under.");
+        assert_eq!(w[0].text, "Biggest: Simulator devices 31 GB · scratch/ 5.0 MB. Clean lists them: tick what to delete. Nothing is deleted for this warning; it goes once Loft is back under.");
         assert_eq!(w[0].push, ("Loft takes 31 GB".to_string(), "Over the 30 GB warning".to_string()));
         assert_eq!((w[0].actions[0]["kind"].as_str(), w[0].actions[0]["label"].as_str()), (Some("open"), Some("Open Clean")));
         assert!(w[0].actions[0]["target"]["url"].as_str().unwrap().ends_with("/settings/mac/clean"), "Clean with no filter: {:?}", w[0].actions);

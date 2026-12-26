@@ -266,7 +266,7 @@ pub async fn weeks(state: &AppState, now: DateTime<Local>) -> Result<Weeks> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chrono::{FixedOffset, Timelike, Weekday};
     use serde_json::json;
@@ -440,7 +440,14 @@ mod tests {
         assert!(w.github_errors.is_empty(), "{:?}", w.github_errors);
     }
 
-    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    /// Where a test's log goes, to read it back.
+    #[derive(Clone, Default)]
+    pub(crate) struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Sink {
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
     impl std::io::Write for Sink {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(b);
@@ -463,13 +470,13 @@ mod tests {
         fake.route("GET", "/repos/octo/endless/issues", 200, json!((0..100).map(|n| json!({ "number": n, "closed_at": iso })).collect::<Vec<_>>()));
 
         // The warnings, caught on this test's thread; a missing cap fails on the timeout instead of hanging.
-        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let log = Sink::default();
         let sink = log.clone();
         let _logs = tracing::subscriber::set_default(
-            tracing_subscriber::fmt().with_ansi(false).with_writer(move || Sink(sink.clone())).finish(),
+            tracing_subscriber::fmt().with_ansi(false).with_writer(move || sink.clone()).finish(),
         );
         let w = tokio::time::timeout(Duration::from_secs(30), weeks(&st, now)).await.expect("stopped at the cap").unwrap();
-        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let log = log.text();
         assert!(log.contains("octo/endless: stopped reading merged PRs at 100 pages"), "{log}");
         assert!(log.contains("octo/endless: stopped reading closed issues at 100 pages"), "{log}");
         assert_eq!(fake.seen("/repos/octo/endless/pulls").len(), MAX_PAGES);

@@ -411,6 +411,7 @@ pub struct Private {
 
 impl Private {
     /// `repos` private, none of them with Loft CI.
+    #[cfg(test)]
     pub fn repos(repos: &[&str]) -> Private {
         Private { repos: repos.iter().map(|r| r.to_string()).collect(), ..Private::default() }
     }
@@ -449,7 +450,7 @@ pub(crate) async fn private_projects_within(state: &AppState, a: &Agent, wait: D
         // Out of time, `is_on`'s own fallback: what Loft last could tell.
         let loft_ci = match tokio::time::timeout_at(deadline, crate::loft_ci::is_on(state, &p)).await {
             Ok(on) => on.unwrap_or(false),
-            Err(_) => crate::project_settings::loft_ci_saved(state, &p) != Some(false) && state.ci.known_recipe(&p).unwrap_or(false),
+            Err(_) => crate::loft_ci::known_on(state, &p),
         };
         // Turned on by the user with no recipe (or none Loft can tell): Loft CI waits for its recipe there.
         let waiting = !loft_ci && crate::project_settings::loft_ci_saved(state, &p) == Some(true);
@@ -2440,7 +2441,7 @@ Loft CI runs a project's checks itself, on the machine Loft runs on, from its **
 ## The first CI recipe
 When the user asks for Loft CI on a project (in chat, or with Ask for a recipe on its project page):
 1. Read the repo's `.github/workflows/` and the scripts its jobs call (`package.json` scripts, a `Makefile`, `scripts/`): the commands that check the code on a pull request (lint, types, tests, a build that tests need), and the ones that prepare the machine for them (install dependencies, start a database or another service). Leave out deploys, releases, scheduled jobs, jobs only another operating system runs, and steps that need the repo's secrets.
-2. Write `loft-ci.toml`: `[[prepare]]` commands first, then `[[check]]` commands (at least one). Each has a unique `name`, the `run` script (bash, from the repo's root, stopping at its first line that fails; several lines are fine) and a `timeout` (`90s`, `10m`, `1h30m`) with room above what the job takes on GitHub. No other key is allowed.
+2. Write `loft-ci.toml`: `[[prepare]]` commands first, then `[[check]]` commands (at least one). Each has a unique `name`, the `run` script (bash, from the repo's root, stopping at its first line that fails; several lines are fine) and a `timeout` (`90s`, `10m`, `1h30m`) with room above what the job takes on GitHub. A command can list `outputs` (see CI output below). A `[[check]]` can also have `paths` (see Checks by path below). No other key is allowed. A command that runs tests prints the name of each test with its result, the ones that pass too: the reviewers search the CI run's log for a test (`mcp__loft__ci_run` with `search`) instead of building and running it again. Some runners do by default (`cargo test`); others print only a count, or the names of the files, until you ask (`go test -v`, `pytest -v`, `jest --verbose`, `vitest run --reporter=verbose`). A command that starts a service (a database, a server) stops it in a `trap ... EXIT` it sets just before starting it (`trap 'pg_ctl -D "$db" stop -m fast || true' EXIT`): when Loft cancels the CI run or the command runs past its timeout, it sends SIGTERM, lets that trap run for up to 10 seconds, and then kills the command, and a service in a session of its own (`pg_ctl start`) that no trap stops runs on with no owner. Put the trap in the command's own `run`, not in a script that `make` or `npm` calls: both pass SIGTERM on to the process they started, which then gets it twice, and the second can cut the trap short (a script called directly, `bash scripts/ci.sh`, runs its trap to the end). The trap runs when its command ends too, so start the service in the command that uses it; one that a prepare command starts for the checks after it runs in the background (`server &`), never as a daemon, and Loft stops it as the run ends.
 
    ```toml
    [[prepare]]
@@ -2464,6 +2465,46 @@ When a Delivery starts in a project on GitHub that turned Loft CI on (its `loft_
 2. Instead of a PR of its own, commit only `loft-ci.toml` on the spec branch (a commit ending with `Refs #<spec>`), push it, and call `mcp__loft__propose_ci_recipe` with the spec. Loft asks the user to approve it in Needs you; approved, the Delivery's tickets submitted after that get CI runs, and the recipe reaches the base branch when the spec PR merges.
 3. When you can't make one that passes, commit nothing and call `mcp__loft__propose_ci_recipe` with the spec and `none`, saying why: the Delivery goes on with the CI on GitHub.
 4. Either way, hand out the ready tickets right after: they don't wait for the user's approval.
+
+## Checks by path
+A `[[check]]` can list the `paths` it covers, so a ticket's CI run skips it when no file the whole branch changed, compared with its base, is in them (a deleted file counts, and a renamed one by both its paths):
+
+   ```toml
+   [[check]]
+   name = "backend"
+   run = "cargo test --locked"
+   timeout = "45m"
+   paths = ["backend/**", "Cargo.lock"]
+   ```
+
+1. Propose `paths` for a slow check only one part of the repo can break, and only when every Loft of the team is up to date: an older Loft doesn't know `paths` and refuses the whole recipe, so its Deliveries stop. Ask the user before you add the first one.
+2. List everything that can break the check, not only its folder: lock files, shared code, its config, the scripts it calls. When in doubt, leave `paths` out: a check without them always runs.
+3. A path is read from the repo's root: `*` is any characters in a name, `?` is one, `**` alone between `/` is any folders. `backend/**` is everything in `backend`, `**/*.sql` every `.sql` file, and a plain `Cargo.lock` that one file (or everything in the folder of that name). Brackets, braces, `!`, a `/` at the start or the end, and an empty list are refused, and so is a path a TOML escape changes.
+4. `[[prepare]]` commands always run and can't have `paths`. Every check runs when the branch changes `loft-ci.toml`, when Loft can't compare the branch with its base, and in a Delivery with no final Code Review.
+5. The final review always runs every check, so a path the list misses is found there. A CI run that skipped a check never counts as a green run of the whole recipe.
+
+Like any change to the recipe, `paths` count only once the user approves them.
+
+## CI output
+A command can list the files it delivers in `outputs`, such as the built app. Once it passes, Loft copies them into a folder of that CI run, and reviewers start the app from there instead of building it.
+
+   ```toml
+   [[check]]
+   name = "build"
+   run = "pnpm build"
+   timeout = "10m"
+   outputs = ["dist"]
+   ```
+
+1. Propose `outputs` when a command of the recipe already builds the app the reviewers run, and only when every Loft of the team is up to date: an older Loft doesn't know `outputs` and refuses the whole recipe. List only what running the app needs, never a whole build folder (`target`, `node_modules`).
+2. A path is written like one of `paths`, from the repo's root, and names a file or a whole folder. An empty list, a path outside the checkout and `**` alone are refused.
+3. The command must leave each file as this commit's: one a cached build leaves in place is fine, one from an older build isn't.
+
+## CI locks
+With more than one CI slot, Loft runs CI runs of different projects at once, so a check that uses something the whole machine shares (a fixed port, a database or a server already running, a simulator) can meet another project's CI run using it.
+1. Prefer a service each CI run isolates: a port the command picks free (port `0`) or reads from its environment, a database it creates in a folder or under a name of its own, started and stopped in its own command (with its `trap`). Then the runs share nothing and still run together.
+2. Only when that isn't possible, propose a **CI lock** to the user: a name for what the runs share, like `port:5432` or `db:test`, the same name every project that uses it lists (`mcp__loft__project_settings` shows the project's CI locks and which other projects list each one). CI runs of two projects that list the same name never run together. A name has 1 to 64 characters, letters, numbers and `. _ - : / @ +`, starting with a letter or a number, and a project lists at most 16.
+3. With the user's yes, save the whole list with `set_project_setting` (`ci_locks`, like `["port:5432"]`). CI locks aren't in the recipe: a change needs no approval, applies at once to the CI runs waiting, and keeps the green CI runs.
 
 ## The PR that has the heavy jobs skip the draft
 Where each ticket waits for GitHub's CI (the CI mode GitHub per ticket, or Loft CI and GitHub), Loft's warning that the workflows run heavy jobs on the draft spec PR offers the user to ask you for this PR (Ask <Lead> for the PR), or the user asks in chat:

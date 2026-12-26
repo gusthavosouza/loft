@@ -1,4 +1,5 @@
 //! The one place tests make temp folders: removed when dropped, even when the test panics.
+//! The tests in `tests/` include this file on its own, so it uses nothing else of the crate.
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
@@ -8,6 +9,7 @@ pub struct TempDir(PathBuf);
 impl TempDir {
     /// A new empty `loft-<name>-<uuid>` folder in the system temp folder.
     pub fn new(name: &str) -> Self {
+        enough_open_files();
         let dir = std::env::temp_dir().join(format!("loft-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
@@ -58,6 +60,26 @@ pub fn on_end(end: impl FnOnce() + 'static) {
     KEPT.with(|k| k.borrow_mut().ends.push(Box::new(end)));
 }
 
+/// The open files the whole suite may need at once, with room to spare.
+#[cfg(unix)]
+const ENOUGH: libc::rlim_t = 8192;
+
+/// Raises this process's limit of open files, once: where it starts at macOS's default of 256, the suite's tests at
+/// once, each with its runtimes and pipes, go past it. As far as the hard limit lets it.
+fn enough_open_files() {
+    #[cfg(unix)]
+    {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < ENOUGH {
+                limit.rlim_cur = ENOUGH.min(limit.rlim_max);
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        });
+    }
+}
+
 static PROCESS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static EXIT_HOOK: Once = Once::new();
 
@@ -79,18 +101,47 @@ pub fn for_this_process(name: &str) -> PathBuf {
     path
 }
 
-/// Dates the file or folder `p` to `t`. Windows needs a handle that may write attributes (a folder's too), which a
-/// read-only one isn't.
+/// The `-c` settings for the git a test runs in its own repos: without them `git commit`, `merge` and `fetch` leave
+/// `git maintenance` running in the background, which makes and removes files in the repo while the test reads it.
+pub const NO_MAINTENANCE: [&str; 4] = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+
+/// The template of every repo a test makes: git's folders without its 14 sample hooks, which each of the suite's
+/// hundreds of repos would write to disk.
+pub fn git_template() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = for_this_process("git-template");
+        for d in ["hooks", "info"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        dir
+    })
+}
+
+/// Dates the file or folder `p` to `t`.
 pub fn set_modified(p: &Path, t: std::time::SystemTime) {
+    try_set_modified(p, t).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+}
+
+/// [`set_modified`], for a file or folder listed a moment ago: one that is gone by now is skipped.
+pub fn set_modified_if_there(p: &Path, t: std::time::SystemTime) {
+    match try_set_modified(p, t) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        r => r.unwrap_or_else(|e| panic!("{}: {e}", p.display())),
+    }
+}
+
+/// Windows needs a handle that may write attributes (a folder's too), which a read-only one isn't.
+fn try_set_modified(p: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
     #[cfg(unix)]
-    let f = std::fs::File::open(p);
+    let f = std::fs::File::open(p)?;
     #[cfg(windows)]
     let f = {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
-        std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p)
+        std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p)?
     };
-    f.unwrap_or_else(|e| panic!("{}: {e}", p.display())).set_modified(t).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    f.set_modified(t)
 }
 
 #[cfg(test)]
@@ -129,6 +180,15 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    /// A use behind `#[cfg(windows)]` would only fail to build there.
+    #[test]
+    fn this_file_uses_nothing_else_of_the_crate_on_any_system() {
+        // A Windows checkout may have CRLF.
+        let text = include_str!("testdir.rs").replace("\r\n", "\n");
+        let code = text.split_once("\n#[cfg(test)]\n").unwrap().0;
+        assert!(!code.contains("crate::"), "tests/ can't build it");
+    }
+
     #[test]
     fn a_dropped_guard_removes_its_folder() {
         let dir = TempDir::new("guard");
@@ -136,5 +196,15 @@ mod tests {
         assert!(path.exists());
         drop(dir);
         assert!(!path.exists());
+    }
+
+    /// Only fails where the limit starts low, as at macOS's default (256).
+    #[cfg(unix)]
+    #[test]
+    fn a_test_folder_raises_a_low_limit_of_open_files() {
+        let _dir = TempDir::new("open-files");
+        let mut limit = unsafe { std::mem::zeroed::<libc::rlimit>() };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
+        assert!(limit.rlim_cur >= ENOUGH.min(limit.rlim_max), "{} open files at most", limit.rlim_cur);
     }
 }

@@ -10,6 +10,7 @@ import { pendingClick, redrawBusy, redrawClick, type RedrawClick } from "../../l
 import { cx, fmtBytes } from "../../lib/format";
 import { Sticker } from "../../components/Sticker";
 import { PermissionCard } from "./PermissionCard";
+import { rescanRepos } from "../../hooks/lists";
 import { GroupInput, ProjectsField } from "./ProjectsField";
 import { projectsOf, withTyped } from "../../lib/team";
 import { CAN_FIX_HINT, FRESH_CONTEXT, canFixOptions, isReviewer, ownFix, shownFix } from "../../lib/newAgent";
@@ -245,7 +246,8 @@ function ConfigTab({ agent, groups, projects, lastOfTeam, onCleared }: { agent: 
       </Field>
 
       <Field label="Projects" sub={PROJECTS_SUB} hint="The repos it works in. The starred one is its main project: its issues go there by default.">
-        <ProjectsField value={shown.projects} projects={projects} adding={typed} onAdding={setTyped} onChange={(v) => set("projects", v)} />
+        {/* On focus, not on open: a scan runs git in every repo, and this panel opens with each agent. */}
+        <ProjectsField onFocus={rescanRepos} value={shown.projects} projects={projects} adding={typed} onAdding={setTyped} onChange={(v) => set("projects", v)} />
         {agent.project_problems?.map((f) => <div key={f.project} className={cx("mt-2 text-[12px]", f.hint ? "text-fg-3" : "text-warn")}>{f.problem}</div>)}
       </Field>
 
@@ -501,7 +503,7 @@ function ToolList({ title, hint, items, onChange, saving, error, presets, tone }
   );
 }
 
-function AccessTab({ agent, perms }: { agent: Agent; perms: PermissionRequest[] }) {
+export function AccessTab({ agent, perms }: { agent: Agent; perms: PermissionRequest[] }) {
   const save = (patch: Partial<Agent>) => api.updateAgent(agent.id, patch);
   const allow = useAction();
   const deny = useAction();
@@ -547,7 +549,7 @@ function AccessTab({ agent, perms }: { agent: Agent; perms: PermissionRequest[] 
 
       <ToolList
         title="Allowed tools"
-        hint="Used without asking. Anything else is asked in chat, and “Always allow” adds it here."
+        hint="Used without asking. Anything else is asked in chat, and “Always allow” adds it here. The checkout guard’s requests (Checkout) and a Loft CI recipe are “Allow once” only, and an allowed Probe is kept in the Autonomy tab, so none of them show here."
         items={agent.allowed_tools}
         onChange={(v) => allow.run(() => save({ allowed_tools: v }))}
         saving={allow.busy}

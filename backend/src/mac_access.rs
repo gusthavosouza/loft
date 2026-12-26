@@ -228,8 +228,7 @@ mod tests {
         // works; it records what it was asked to list.
         let probe = home.join("probe.sh");
         let log = home.join("asked.txt");
-        std::fs::write(&probe, format!("#!/bin/sh\necho \"$1\" >> '{}'\ncase \"$1\" in\n  */Desktop) exec sleep 30 ;;\n  */Documents) exit 1 ;;\nesac\nexit 0\n", log.display())).unwrap();
-        std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&probe, format!("#!/bin/sh\necho \"$1\" >> '{}'\ncase \"$1\" in\n  */Desktop) exec sleep 30 ;;\n  */Documents) exit 1 ;;\nesac\nexit 0\n", log.display()));
 
         let started = std::time::Instant::now();
         let v = run(&home, probe.to_str().unwrap()).await;

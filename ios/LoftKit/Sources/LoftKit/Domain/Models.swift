@@ -424,6 +424,15 @@ public struct HBTask: Codable, Identifiable, Hashable {
     /// A Follow-up's record (an issue labelled `follow-up`, spec #733): its severity, who found it and where. Nil on other
     /// issues and from older servers.
     public var followUp: FollowUp? = nil
+    /// Blocked by a question an agent on its Delivery's step asked you: a comment is the answer, and goes to that agent.
+    public var asked: Asked? = nil
+
+    public struct Asked: Codable, Hashable {
+        /// The agent that asked.
+        public var by: String
+        /// Its Needs you item.
+        public var item: String
+    }
 
     /// Where a mirrored Loft issue lives on GitHub (backend db.rs `GithubLink`).
     public struct GitHubLink: Codable, Hashable {

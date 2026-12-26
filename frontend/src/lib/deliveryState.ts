@@ -1,4 +1,5 @@
 import type { IssueDelivery } from "./api";
+import { startsIn } from "./loftCi.ts";
 import { fmtDuration } from "./time.ts";
 
 /** The tone of a Delivery card's state line: running, waiting for CI, stalled, paused, needs you, final review or done. */
@@ -22,6 +23,18 @@ function stallWhy(reason: string | null | undefined): string {
   }
 }
 
+/** The state line's text at `now`: when a CI run in line should start counts down from the server's `starts_at`, as in
+ *  the open run, instead of the minutes it had when the server wrote it; gone once that time passed. */
+function countedDown(line: { text: string; starts_at?: string | null }, now: number): string {
+  if (!line.starts_at) return line.text;
+  const starts = startsIn(line, now);
+  return line.text.replace(/, starts in about \d+ min$/, starts ? `, starts in ${starts}` : "");
+}
+
+/** How often a Delivery's state line is worded again: each second while it counts down to a CI run's start, as the open
+ *  run does, so the two never disagree. */
+export const lineTick = (d: Pick<IssueDelivery, "state_line"> | null | undefined) => (d?.state_line?.starts_at ? 1000 : 30_000);
+
 /** A Delivery card's state line, or null before it started: the server's `state_line` as is (a tone it names
  *  that this build doesn't know shows as running). Waiting for CI adds how long since the server's `ci_since`
  *  (its earliest ticket waiting, at `now`), and links to the Checks tab on GitHub; stalled by a Billing block, it links
@@ -40,7 +53,8 @@ export function deliveryStateLine(
     const since = d.ci_since ? Date.parse(d.ci_since) : NaN;
     // Waiting for Loft CI isn't on GitHub: no link to its checks.
     const checks = d.checks_url && !d.state_line.text.startsWith("Waiting for Loft CI") ? { href: d.checks_url } : {};
-    return { tone, text: Number.isNaN(since) ? d.state_line.text : `${d.state_line.text} · ${fmtDuration(now - since)}`, ...checks };
+    const text = countedDown(d.state_line, now);
+    return { tone, text: Number.isNaN(since) ? text : `${text} · ${fmtDuration(now - since)}`, ...checks };
   }
   switch (d.state) {
     case "stalled":
@@ -116,15 +130,19 @@ const LEADS = ["Done, but ", "Running. ", "Running.", "Stalled: ", "Paused: ", "
 
 /** A started Delivery card's header: the tone, its title ("CI queued, not started" keeps its own) and the reason
  *  under it, which is the state line without its leading label, sentence-cased. Waiting for CI has none: its time
- *  goes beside the title and the rows say which tickets (on the ready spec PR it says so). */
+ *  goes beside the title and the rows say which tickets (on the ready spec PR it says so, and waiting in Loft CI's
+ *  queue it says where). */
 export function deliveryHeader(line: { tone: DeliveryTone; text: string }): { title: string; reason: string } {
   // "CI queued, not started" and "Waiting for Loft CI" keep their own.
   const own = ["CI queued, not started", "Waiting for Loft CI"].find((t) => line.tone === "ci" && line.text.startsWith(t));
   const title = own ?? TONE_TITLE[line.tone];
   if (line.tone === "ci") {
-    // Waiting on the ready spec PR says so; waiting on tickets doesn't (the rows name them).
+    // Waiting on the ready spec PR says so; waiting on tickets doesn't (the rows name them), unless their CI run waits
+    // in Loft CI's queue: then its place and when it should start ("on #501, 2nd in line, starts in about 9 min", or
+    // with more tickets waiting "on #418, #419: #419 2nd in line").
     const ready = line.text.match(/ on the ready [^·]*/);
-    return { title, reason: ready ? `On${ready[0].slice(3).trimEnd()}` : "" };
+    const place = own === "Waiting for Loft CI" ? line.text.match(/^Waiting for Loft CI (on [^·]* (?:next|\d+[a-z]{2}) in line[^·]*)/) : null;
+    return { title, reason: ready ? `On${ready[0].slice(3).trimEnd()}` : place ? place[1].trimEnd() : "" };
   }
   const lead = LEADS.find((l) => line.text.startsWith(l));
   const rest = lead ? line.text.slice(lead.length).trim() : line.text;

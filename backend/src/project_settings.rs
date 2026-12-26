@@ -24,6 +24,8 @@ enum Kind {
     Number { min: i64, max: i64, unit: &'static str },
     /// One of its fixed choices that the repo allows on GitHub: a merge method.
     MergeMethod,
+    /// A list of CI locks ([`locks_in`]).
+    Locks,
 }
 
 /// One setting: what it's called, what it does, the values it takes (each with its label and what it does) and
@@ -48,6 +50,15 @@ pub const GITHUB_CI_WITH_LOFT_CI: &str = "github_ci_with_loft_ci";
 /// Whether the project's Deliveries use Loft CI: `on` or `off`. Never changed, on when the repo has a CI recipe on its
 /// base branch and off without one (#800). Only the user turns it off.
 pub const LOFT_CI: &str = "loft_ci";
+/// The names of things two CI runs can't use at once (`port:5432`): CI runs of two projects that list the same name
+/// never run together ([`crate::ci_queue`]). None by default.
+pub const CI_LOCKS: &str = "ci_locks";
+/// How many CI locks a project lists at most.
+const MAX_LOCKS: usize = 16;
+/// How many characters a CI lock has at most.
+const LOCK_LEN: usize = 64;
+/// What a CI lock may have besides letters and numbers, as the refusals say it.
+const LOCK_CHARS: &str = "letters, numbers and . _ - : / @ +";
 /// The CI mode of a project with Loft CI, as the page shows it: each ticket waits for its CI run only.
 pub const MODE_LOFT_CI: &str = "loft_ci";
 /// The CI mode of a project with Loft CI and `github_ci_with_loft_ci` on: each ticket waits for both.
@@ -140,6 +151,15 @@ const DEFS: &[Def] = &[
         // Read from the recipe: see `view`.
         default: "off",
         kind: Kind::Choice,
+    },
+    Def {
+        key: CI_LOCKS,
+        label: "CI locks",
+        help: "Things two CI runs can't use at once, like a port or a database. Projects that list the same name never run together.",
+        choices: &[],
+        // An empty list.
+        default: "",
+        kind: Kind::Locks,
     },
     Def {
         key: BASE_BRANCH,
@@ -328,6 +348,61 @@ fn reviewers_in(v: &Value) -> Result<Vec<&'static str>, Option<String>> {
         return Err(Some(bad.clone()));
     }
     Ok(REVIEWER_ROLES.iter().map(|(k, _)| *k).filter(|k| given.iter().any(|r| r == k)).collect())
+}
+
+/// A list of CI locks, in its order, each trimmed: a list of names (a string is a list of one, an empty one a list of
+/// none). Each has 1 to 64 characters, letters, numbers and `. _ - : / @ +`, starting with a letter or a number, and a
+/// list has at most 16, each once. Err says why `v` isn't one.
+fn locks_in(v: &Value) -> Result<Vec<String>, String> {
+    let given: Vec<String> = match v {
+        Value::Array(a) => a.iter().map(|l| l.as_str().map(|l| l.trim().to_string())).collect::<Option<_>>(),
+        Value::String(s) if s.trim().is_empty() => Some(vec![]),
+        Value::String(s) => Some(vec![s.trim().to_string()]),
+        _ => None,
+    }
+    .ok_or_else(|| "CI locks takes a list of names, like [\"port:5432\"], or an empty one for none.".to_string())?;
+    for (n, l) in given.iter().enumerate() {
+        let Some(first) = l.chars().next() else { return Err(format!("A CI lock can't be empty: use {LOCK_CHARS}.")) };
+        if let Some(c) = l.chars().find(|c| !c.is_ascii_alphanumeric() && !".-_:/@+".contains(*c)) {
+            return Err(if c.is_whitespace() { format!("A CI lock can't have a space: use {LOCK_CHARS}.") } else { format!("A CI lock can't have `{c}`: use {LOCK_CHARS}.") });
+        }
+        if !first.is_ascii_alphanumeric() {
+            return Err(format!("A CI lock starts with a letter or a number: `{l}` starts with `{first}`."));
+        }
+        if l.len() > LOCK_LEN {
+            return Err(format!("A CI lock has at most {LOCK_LEN} characters: `{l}` has {}.", l.len()));
+        }
+        if given[..n].contains(l) {
+            return Err(format!("`{l}` is in the list twice."));
+        }
+    }
+    if given.len() > MAX_LOCKS {
+        return Err(format!("A project lists at most {MAX_LOCKS} CI locks: this list has {}.", given.len()));
+    }
+    Ok(given)
+}
+
+/// `project`'s CI locks: the ones saved, or none.
+pub fn ci_locks(state: &AppState, project: &str) -> Vec<String> {
+    let saved = state.db.project_settings(project.trim()).ok().and_then(|mut s| s.remove(CI_LOCKS));
+    saved.and_then(|s| locks_in(&s.value).ok()).unwrap_or_default()
+}
+
+/// Each of `project`'s CI locks with the other projects that list it too, by name: projects whose folder is gone
+/// don't count.
+fn locks_shared(state: &AppState, project: &str) -> Vec<(String, Vec<String>)> {
+    let others: Vec<(String, Vec<String>)> = state
+        .db
+        .setting_of_projects(CI_LOCKS)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(p, _)| p.trim() != project.trim() && crate::repos::project_problem(state, p).is_none())
+        .filter_map(|(p, v)| locks_in(&v).ok().map(|l| (p, l)))
+        .collect();
+    ci_locks(state, project).into_iter().map(|l| {
+        let with = others.iter().filter(|(_, ls)| ls.contains(&l)).map(|(p, _)| p.clone()).collect();
+        (l, with)
+    }).collect()
 }
 
 /// The roles that review each ticket of `project`'s Deliveries, in the order they are woken, whether or not the
@@ -559,7 +634,7 @@ pub async fn view(state: &AppState, project: &str) -> Value {
             let choices: Vec<Value> = d.choices.iter().map(|(v, l, h)| json!({ "value": v, "label": l, "help": h })).collect();
             let mut s = json!({
                 "key": d.key,
-                "kind": match d.kind { Kind::Choice => "choice", Kind::Branch => "branch", Kind::Reviewers => "reviewers", Kind::Number { .. } => "number", Kind::MergeMethod => "merge_method" },
+                "kind": match d.kind { Kind::Choice => "choice", Kind::Branch => "branch", Kind::Reviewers => "reviewers", Kind::Number { .. } => "number", Kind::MergeMethod => "merge_method", Kind::Locks => "locks" },
                 "label": d.label,
                 "help": d.help,
                 "choices": choices,
@@ -574,6 +649,11 @@ pub async fn view(state: &AppState, project: &str) -> Value {
             if let Kind::Number { min, max, unit } = d.kind {
                 (s["default"], s["value"]) = (json!(d.default.parse::<i64>().unwrap_or_default()), json!(number_of(state, project, d.key)));
                 (s["min"], s["max"], s["unit"]) = (json!(min), json!(max), json!(unit));
+            }
+            if d.kind == Kind::Locks {
+                let shared: Vec<Value> = locks_shared(state, project).into_iter().map(|(name, projects)| json!({ "name": name, "projects": projects })).collect();
+                (s["default"], s["value"]) = (json!([]), json!(ci_locks(state, project)));
+                (s["shared"], s["max"], s["max_length"]) = (json!(shared), json!(MAX_LOCKS), json!(LOCK_LEN));
             }
             if d.key == LOFT_CI {
                 let off_on = |b: &Value| json!(if b == true { "on" } else { "off" });
@@ -603,6 +683,7 @@ pub fn set(state: &AppState, project: &str, key: &str, value: &Value, by: Option
             format!("{} takes a list of the roles that review each ticket, from {roles}; an empty one for none.{bad}", d.label)
         })?),
         Kind::Number { min, max, unit } => json!(number_in(d, value).ok_or_else(|| format!("{} takes a whole number of {unit} from {min} to {max}.", d.label))?),
+        Kind::Locks => json!(locks_in(value)?),
     };
     let s = ProjectSetting {
         value: v,
@@ -802,6 +883,10 @@ async fn save(state: &AppState, project: &str, key: &str, value: &Value, by: Opt
     if key.trim() == MERGE_METHOD {
         crate::prs::merge_method_changed(state, project).await;
     }
+    // The CI runs waiting take the new list now; the recipe and the green runs aren't touched.
+    if key.trim() == CI_LOCKS {
+        crate::loft_ci::locks_changed(state);
+    }
     Ok(())
 }
 
@@ -869,11 +954,11 @@ pub fn mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "set_project_setting",
-            "description": "As a project's Lead: change one of its Project settings, only once the user said yes to that change. Loft records you as who changed it, and when, on the project's settings page. Settings: `ci_mode` is `per_ticket` (each ticket closes only once its CI is green, the default) or `at_the_end` (tickets close on their reviewers, and the CI is checked once the spec PR is ready); it never changes which workflows GitHub runs. `loft_ci` is `on` or `off`: whether Loft runs the project's CI recipe (loft-ci.toml) for each ticket; never changed, it's on when the repo has a recipe on its base branch and off without one. Turned on without a recipe, the next Delivery starts with you proposing it, and tickets wait for GitHub's CI until it applies. You can only turn it `on`, once the user said yes: only the user turns it off. With Loft CI on, `ci_mode` doesn't count: each ticket closes on its reviewers and its CI run, and `github_ci_with_loft_ci` is `off` (GitHub's CI is checked once the spec PR is ready, the default) or `on` (each ticket also waits for its CI on GitHub). Deliveries already under way keep the CI mode and Loft CI they started with. `base_branch` is one of the repo's branches, the one the next spec PRs and standalone tickets start from and merge into, or empty for the repo's default branch on GitHub (the default); only the user changes it, and Deliveries already under way keep theirs. `ticket_reviewers`, the roles that review each ticket, only the user changes. `max_rounds` is how many rounds of changes a ticket, or the final review, gets before the Delivery waits for the user, from 1 to 5 (default 3), counted from the next round on. `ci_grace_minutes` is how many minutes a commit with no check at all waits for one when the repo has workflows before Loft takes it as \"no CI ran\", from 1 to 120 (default 10). `team_model`, `team_effort` and `team_subagent_model` are what new agents of the project start on: a model (`sonnet`, `opus`, `fable`, `haiku`), an effort (`low`, `medium`, `high`, `xhigh`, `max`) and the model their subagents run on, or empty for each agent's own (the default); the agents the team has keep theirs until the user applies them to the team on the settings page. `sccache` is `off` (the default) or `on`: whether the project's agents build Rust through the shared sccache, one cache all agents share. `auto_publish` is `off` (the default) or `on`: whether each new Loft issue of the project becomes a GitHub issue as it's made. `comment_approval` is which comments on the project's GitHub issues go straight to GitHub: `ask` (every one waits for the user's approval, the default), `own` (the user's go straight, agents' wait) or `all`. You can only narrow these three (`sccache` and `auto_publish` to `off`, `comment_approval` toward `ask`): only the user widens them, on the project's settings page. `merge_method` is how Merge on the project's pull request cards merges: `squash` (the default), `merge` or `rebase`, only one the repo allows on GitHub. `design_md` is `on` (the default) or `off`: whether the Designer keeps the project's DESIGN.md and `attach_design` takes it; off, a DESIGN.md already in the repo is still read by UI tickets. Only the user turns it on. As the project's Designer, this is the one setting you change: turn `design_md` `off` when the user says no to the file.",
+            "description": "As a project's Lead: change one of its Project settings, only once the user said yes to that change. Loft records you as who changed it, and when, on the project's settings page. Settings: `ci_mode` is `per_ticket` (each ticket closes only once its CI is green, the default) or `at_the_end` (tickets close on their reviewers, and the CI is checked once the spec PR is ready); it never changes which workflows GitHub runs. `loft_ci` is `on` or `off`: whether Loft runs the project's CI recipe (loft-ci.toml) for each ticket; never changed, it's on when the repo has a recipe on its base branch and off without one. Turned on without a recipe, the next Delivery starts with you proposing it, and tickets wait for GitHub's CI until it applies. You can only turn it `on`, once the user said yes: only the user turns it off. With Loft CI on, `ci_mode` doesn't count: each ticket closes on its reviewers and its CI run, and `github_ci_with_loft_ci` is `off` (GitHub's CI is checked once the spec PR is ready, the default) or `on` (each ticket also waits for its CI on GitHub). Deliveries already under way keep the CI mode and Loft CI they started with. `ci_locks` is a list of names of things two CI runs can't use at once, like `port:5432` or `db:test` (empty by default): CI runs of two projects that list the same name never run together; each name has 1 to 64 characters, letters, numbers and `. _ - : / @ +`, starting with a letter or a number, and a project lists at most 16. Pass the whole list each time. Prefer a service each CI run isolates (a port or a database of its own); propose a CI lock to the user only when that isn't possible, and save it with their yes. A change applies to the CI runs waiting at once, never needs the recipe approved, and keeps the green CI runs. `base_branch` is one of the repo's branches, the one the next spec PRs and standalone tickets start from and merge into, or empty for the repo's default branch on GitHub (the default); only the user changes it, and Deliveries already under way keep theirs. `ticket_reviewers`, the roles that review each ticket, only the user changes. `max_rounds` is how many rounds of changes a ticket, or the final review, gets before the Delivery waits for the user, from 1 to 5 (default 3), counted from the next round on. `ci_grace_minutes` is how many minutes a commit with no check at all waits for one when the repo has workflows before Loft takes it as \"no CI ran\", from 1 to 120 (default 10). `team_model`, `team_effort` and `team_subagent_model` are what new agents of the project start on: a model (`sonnet`, `opus`, `fable`, `haiku`), an effort (`low`, `medium`, `high`, `xhigh`, `max`) and the model their subagents run on, or empty for each agent's own (the default); the agents the team has keep theirs until the user applies them to the team on the settings page. `sccache` is `off` (the default) or `on`: whether the project's agents build Rust through the shared sccache, one cache all agents share. `auto_publish` is `off` (the default) or `on`: whether each new Loft issue of the project becomes a GitHub issue as it's made. `comment_approval` is which comments on the project's GitHub issues go straight to GitHub: `ask` (every one waits for the user's approval, the default), `own` (the user's go straight, agents' wait) or `all`. You can only narrow these three (`sccache` and `auto_publish` to `off`, `comment_approval` toward `ask`): only the user widens them, on the project's settings page. `merge_method` is how Merge on the project's pull request cards merges: `squash` (the default), `merge` or `rebase`, only one the repo allows on GitHub. `design_md` is `on` (the default) or `off`: whether the Designer keeps the project's DESIGN.md and `attach_design` takes it; off, a DESIGN.md already in the repo is still read by UI tickets. Only the user turns it on. As the project's Designer, this is the one setting you change: turn `design_md` `off` when the user says no to the file.",
             "inputSchema": { "type": "object", "properties": {
                 "project": { "type": "string", "description": "The project; your main project when omitted." },
                 "key": { "type": "string", "description": "The setting, like `ci_mode`." },
-                "value": { "type": ["string", "array", "integer"], "items": { "type": "string" }, "description": "Its new value, like `at_the_end`; for `ticket_reviewers`, a list of roles like [\"qa\", \"designer\"]; for `max_rounds` and `ci_grace_minutes`, a whole number like 4." }
+                "value": { "type": ["string", "array", "integer"], "items": { "type": "string" }, "description": "Its new value, like `at_the_end`; for `ticket_reviewers`, a list of roles like [\"qa\", \"designer\"]; for `ci_locks`, a list of names like [\"port:5432\"]; for `max_rounds` and `ci_grace_minutes`, a whole number like 4." }
             }, "required": ["key", "value"] }
         }),
     ]
@@ -911,6 +996,7 @@ async fn tool_text(state: &AppState, project: &str) -> String {
                     REVIEWER_ROLES.iter().map(|(k, h)| format!("`{k}` ({})", h.trim_end_matches('.'))).collect::<Vec<_>>().join(", ")
                 ),
                 Kind::Number { min, max, unit } => format!("a whole number of {unit} from {min} to {max}"),
+                Kind::Locks => format!("a list of up to {MAX_LOCKS} names of 1 to {LOCK_LEN} characters, {LOCK_CHARS}, each starting with a letter or a number, like [\"port:5432\"], or an empty one for none"),
             };
             let changed = saved.get(d.key).map_or(" Never changed.".to_string(), |s| {
                 let who = if s.changed_by.is_empty() { "the user".to_string() } else { state.db.get_agent(&s.changed_by).ok().flatten().map_or_else(|| s.changed_by_name.clone(), |a| a.name) };
@@ -922,6 +1008,13 @@ async fn tool_text(state: &AppState, project: &str) -> String {
                 (list(&ticket_reviewers(state, project)), list(DEFAULT_REVIEWERS))
             } else if matches!(d.kind, Kind::Number { .. }) {
                 (format!("`{}`", number_of(state, project, d.key)), format!("`{}`", d.default))
+            } else if d.kind == Kind::Locks {
+                let shared = locks_shared(state, project);
+                let each: Vec<String> = shared
+                    .iter()
+                    .map(|(l, with)| if with.is_empty() { format!("`{l}` (no other project lists it)") } else { format!("`{l}` ({} list it too)", crate::delivery::list_of(with)) })
+                    .collect();
+                (if each.is_empty() { "`[]`".to_string() } else { format!("[{}]", each.join(", ")) }, "`[]`".to_string())
             } else if d.key == LOFT_CI {
                 (quoted(if ci["loft_ci"] == true { "on" } else { "off" }), "`on` with a CI recipe on the base branch, `off` without".to_string())
             } else {
@@ -1037,6 +1130,106 @@ mod tests {
         std::fs::remove_dir_all(root.join("here")).unwrap();
         assert!(!sccache_shared(&st, "me").unwrap(), "only a removed project had it on");
         assert_eq!(st.db.projects_with_setting(SCCACHE, &json!("on")).unwrap().len(), 3, "a missing folder keeps its row: it may be unmounted");
+    }
+
+    /// `project`'s `ci_locks` as `GET /api/project-settings` shows it.
+    async fn locks_row(st: &AppState, project: &str) -> Value {
+        let Json(v) = get(State(st.clone()), Query(ProjectQuery { project: project.into() })).await.unwrap();
+        v["settings"].as_array().unwrap().iter().find(|s| s["key"] == CI_LOCKS).unwrap().clone()
+    }
+
+    /// The user sets `project`'s CI locks to `value` through `PUT /api/project-settings`.
+    async fn put_locks(st: &AppState, project: &str, value: Value) -> Result<Value, ApiError> {
+        put(State(st.clone()), Json(Change { project: project.into(), key: CI_LOCKS.into(), value })).await.map(|Json(v)| v)
+    }
+
+    fn lead(st: &AppState, project: &str) -> Agent {
+        let mut a = crate::tasks::tests::agent(st, "Kiln Lead");
+        (a.project, a.role) = (project.into(), "lead".into());
+        st.db.save_agent(&a).unwrap();
+        a
+    }
+
+    #[tokio::test]
+    async fn ci_locks_start_as_an_empty_list_and_say_who_changed_them_and_when() {
+        let st = crate::planning::tests::state();
+        crate::planning::tests::planner_on(&st, "kiln", None);
+        let row = locks_row(&st, "kiln").await;
+        assert_eq!((&row["kind"], &row["label"], &row["value"], &row["default"], &row["changed"], &row["shared"]), (&json!("locks"), &json!("CI locks"), &json!([]), &json!([]), &Value::Null, &json!([])));
+        assert_eq!((&row["max"], &row["max_length"]), (&json!(16), &json!(64)));
+        assert!(ci_locks(&st, "kiln").is_empty());
+
+        // The user adds one: saved now, as changed by them.
+        put_locks(&st, "kiln", json!(["port:5432"])).await.unwrap();
+        let row = locks_row(&st, "kiln").await;
+        assert_eq!((&row["value"], &row["changed"]["agent"]), (&json!(["port:5432"]), &Value::Null));
+        assert!(row["changed"]["at"].as_str().is_some_and(|at| !at.is_empty()), "{row}");
+        // The Lead changes them, once the user said yes: as changed by the Lead.
+        let lead = lead(&st, "kiln");
+        let out = mcp_call(&st, &lead, "set_project_setting", &json!({ "key": "ci_locks", "value": ["port:5432", "db:test"] })).await.unwrap().unwrap();
+        assert!(out.contains("- CI locks (`ci_locks`): [`port:5432` (no other project lists it), `db:test` (no other project lists it)]. Loft's default: `[]`. Choices: a list of up to 16 names of 1 to 64 characters, letters, numbers and . _ - : / @ +, each starting with a letter or a number, like [\"port:5432\"], or an empty one for none. Changed by Kiln Lead at "), "{out}");
+        let row = locks_row(&st, "kiln").await;
+        assert_eq!((&row["value"], &row["changed"]["agent"]["name"]), (&json!(["port:5432", "db:test"]), &json!("Kiln Lead")));
+        assert_eq!(ci_locks(&st, "kiln"), ["port:5432", "db:test"]);
+        // An empty list (or an empty name) is none again.
+        put_locks(&st, "kiln", json!("")).await.unwrap();
+        assert!(ci_locks(&st, "kiln").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_ci_lock_has_1_to_64_letters_numbers_and_signs_and_a_project_lists_at_most_16_or_it_is_refused_saying_why() {
+        let st = crate::planning::tests::state();
+        crate::planning::tests::planner_on(&st, "kiln", None);
+        put_locks(&st, "kiln", json!(["db:test"])).await.unwrap();
+        let chars = "use letters, numbers and . _ - : / @ +";
+        let long = "a".repeat(65);
+        let seventeen: Vec<String> = (1..=17).map(|n| format!("lock-{n}")).collect();
+        for (bad, why) in [
+            (json!(["my port"]), format!("A CI lock can't have a space: {chars}.")),
+            (json!(["port\t1"]), format!("A CI lock can't have a space: {chars}.")),
+            (json!(["port#1"]), format!("A CI lock can't have `#`: {chars}.")),
+            (json!(["pórt"]), format!("A CI lock can't have `ó`: {chars}.")),
+            (json!(["-port"]), "A CI lock starts with a letter or a number: `-port` starts with `-`.".to_string()),
+            (json!([":5432"]), "A CI lock starts with a letter or a number: `:5432` starts with `:`.".to_string()),
+            (json!(["ok", " "]), format!("A CI lock can't be empty: {chars}.")),
+            (json!([long]), format!("A CI lock has at most 64 characters: `{long}` has 65.")),
+            (json!(["pg", "pg"]), "`pg` is in the list twice.".to_string()),
+            (json!(seventeen), "A project lists at most 16 CI locks: this list has 17.".to_string()),
+            (json!(5), "CI locks takes a list of names, like [\"port:5432\"], or an empty one for none.".to_string()),
+            (json!([5]), "CI locks takes a list of names, like [\"port:5432\"], or an empty one for none.".to_string()),
+        ] {
+            let e = put_locks(&st, "kiln", bad.clone()).await.unwrap_err();
+            assert_eq!((e.0, e.1), (axum::http::StatusCode::BAD_REQUEST, why), "{bad}");
+        }
+        assert_eq!(ci_locks(&st, "kiln"), ["db:test"], "nothing refused was saved");
+        // Every sign it takes, 64 characters, 16 names, each trimmed: taken.
+        let max = format!("a{}", "b".repeat(63));
+        let ok: Vec<String> = ["Port.1_a-b:c/d@e+f", " x ", &max].into_iter().map(str::to_string).chain((1..=13).map(|n| n.to_string())).collect();
+        put_locks(&st, "kiln", json!(ok)).await.unwrap();
+        assert_eq!(ci_locks(&st, "kiln").len(), 16);
+        assert_eq!(ci_locks(&st, "kiln")[..3], ["Port.1_a-b:c/d@e+f", "x", max.as_str()]);
+        // The Lead's tool refuses the same, saying why.
+        let lead = lead(&st, "kiln");
+        let e = mcp_call(&st, &lead, "set_project_setting", &json!({ "key": "ci_locks", "value": ["my port"] })).await.unwrap().unwrap_err();
+        assert_eq!(e, format!("A CI lock can't have a space: {chars}."));
+    }
+
+    #[tokio::test]
+    async fn each_ci_lock_says_which_other_projects_list_it_too() {
+        let st = crate::planning::tests::state();
+        for p in ["kiln", "atlas", "forge"] {
+            crate::planning::tests::planner_on(&st, p, None);
+        }
+        put_locks(&st, "kiln", json!(["port:5432", "db:test"])).await.unwrap();
+        put_locks(&st, "atlas", json!(["port:5432"])).await.unwrap();
+        put_locks(&st, "forge", json!(["port:5432", "redis"])).await.unwrap();
+        // A project whose folder is gone doesn't count.
+        let gone = ProjectSetting { value: json!(["db:test"]), changed_by: String::new(), changed_by_name: String::new(), changed_at: String::new() };
+        st.db.set_project_setting("gone", CI_LOCKS, &gone).unwrap();
+        assert_eq!(locks_row(&st, "kiln").await["shared"], json!([{ "name": "port:5432", "projects": ["atlas", "forge"] }, { "name": "db:test", "projects": [] }]));
+        assert_eq!(locks_row(&st, "atlas").await["shared"], json!([{ "name": "port:5432", "projects": ["forge", "kiln"] }]));
+        let out = mcp_call(&st, &lead(&st, "kiln"), "project_settings", &json!({})).await.unwrap().unwrap();
+        assert!(out.contains("- CI locks (`ci_locks`): [`port:5432` (atlas and forge list it too), `db:test` (no other project lists it)]."), "{out}");
     }
 
     #[tokio::test]

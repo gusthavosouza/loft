@@ -4,6 +4,7 @@ import { api, roleLabel, type Agent } from "../../lib/api";
 import { applyPick, createPayload, currentPick, EMPTY_FORM, refillTemplate, rolePicks, withTeam, type AgentTemplate } from "../../lib/newAgent";
 import { RoleField } from "./RolePicker";
 import { INTERVALS, PROJECTS_SUB, roleHint } from "./Inspector";
+import { useFreshRepos } from "../../hooks/lists";
 import { harnessIn, useHarnesses } from "../../hooks/useHarnesses";
 import type { HarnessId } from "../../lib/api";
 import { GroupInput, ProjectsField } from "./ProjectsField";
@@ -14,6 +15,7 @@ import { ErrorLine } from "../../components/Callout";
 import { useAction } from "../../lib/useAction";
 
 export function NewAgentDialog({ groups, projects, onClose, onImport, onCreated }: { groups: string[]; projects: string[]; onClose: () => void; onImport: () => void; onCreated: (a: Agent) => void }) {
+  useFreshRepos();
   const [form, setForm] = useState(EMPTY_FORM);
   const [typed, setTyped] = useState("");
   const creating = useAction();

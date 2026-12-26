@@ -28,7 +28,7 @@ uuid = { version = "1.26.1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 regex = "1"
-windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 # Memory search by meaning (memory.rs): a small embedding model run on this machine, never an API. Only where `ort`
 # has a ready-made ONNX Runtime to download (keep in step with build.rs): elsewhere the `embeddings` feature adds
@@ -57,6 +57,8 @@ embeddings = ["dep:fastembed", "dep:tokenizers"]
 # No debug info: on macOS it lives in every build's object files, which pile up in debug/deps (#1015).
 # Panics still print file:line; only backtraces lose line numbers.
 debug = false
+# With debug off, cargo strips every binary unless told not to, which writes each one to disk a second time (#847).
+strip = "none"
 
 # whisper.cpp unoptimized is far slower than real time.
 [profile.dev.package.whisper-rs-sys]

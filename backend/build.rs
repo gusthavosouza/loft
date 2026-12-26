@@ -1,4 +1,4 @@
-//! Embeds the commit this binary is built from as `LOFT_COMMIT`, so the update status can say what is running.
+//! Embeds the commit as `LOFT_COMMIT` for the updater, except in disposable Loft CI test builds.
 use std::process::Command;
 
 fn main() {
@@ -21,6 +21,20 @@ fn main() {
     };
     if std::env::var_os("CARGO_FEATURE_EMBEDDINGS").is_some() && has_ort {
         println!("cargo:rustc-cfg=embedding_engine");
+    }
+    // Loft CI records the commit on the run. Its disposable test binaries can stay
+    // fresh across unrelated commits, even when the checkout moves to a new HEAD.
+    // Switching back to a regular build must restore the embedded commit.
+    println!("cargo:rustc-check-cfg=cfg(loft_ci_test_build)");
+    if var("PROFILE") == "debug" {
+        println!("cargo:rerun-if-env-changed=LOFT_CI");
+        println!("cargo:rerun-if-env-changed=LOFT_CI_TEST_BUILD");
+        if var("LOFT_CI") == "1" && var("LOFT_CI_TEST_BUILD") == "1" {
+            println!("cargo:rerun-if-changed=build.rs");
+            println!("cargo:rustc-cfg=loft_ci_test_build");
+            println!("cargo:rustc-env=LOFT_COMMIT=");
+            return;
+        }
     }
     let git = |args: &[&str]| Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     println!("cargo:rustc-env=LOFT_COMMIT={}", git(&["rev-parse", "HEAD"]).unwrap_or_default());

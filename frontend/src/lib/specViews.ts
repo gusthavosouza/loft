@@ -16,6 +16,11 @@ export type DeliverySummary = Omit<IssueDelivery, "tickets" | "spec"> & {
   /** The spec's Loft issue (a standalone ticket's own), when Loft has it. An older server sends none. */
   issue_id?: string | null;
   tickets: { number: number; id?: string; title: string; state: string; skipped: string; waiting_on?: string[]; agent_id?: string | null; agent_name?: string | null; waiting?: string | null; waiting_for_ci?: boolean; waiting_for_loft_ci?: boolean; loft_ci_run?: CiRunBrief | null; loft_ci_error?: string | null; ci_since?: string | null; verdicts?: Record<string, string>; step?: string | null; change_rounds?: ChangeRound[] }[];
+  /** The final review's CI run, once it asked for one. An older server sends none. */
+  final_loft_ci_run?: CiRunBrief | null;
+  /** What that run is for, the final review or every check before a PR with no review goes ready, and the step the
+   *  Delivery is at, or stopped at. An older server sends none. */
+  final_row?: { kind: "final_review" | "every_check" | string; step: string } | null;
 };
 
 export type Stage = "planned" | "delivery" | "ready" | "shipped" | "dropped";
@@ -164,6 +169,30 @@ function stateOnly(t: Parameters<typeof ticketState>[0]): ReturnType<typeof tick
     case "elsewhere": return { text: "elsewhere", tone: "muted" };
     default: return { text: "open", tone: "muted" };
   }
+}
+
+/** The Delivery card's last row, under its tickets: shown only once the final review asked for its CI run, or, with no
+ *  review left, once Loft CI runs every check before the PR goes ready ("Every check"). Its state in a word and a tone,
+ *  like a ticket's: done only once the PR is ready, and muted while the Delivery is stalled or paused, at the step it
+ *  stopped at. An older server doesn't say whose run it is, nor that step. */
+export function finalReviewRow(d: (Pick<DeliverySummary, "state" | "final_loft_ci_run" | "final_row"> & { tickets?: { state: string }[] }) | null | undefined): { run: CiRunBrief; name: string; text: string; tone: "good" | "accent" | "warn" | "muted" } | null {
+  const run = d?.final_loft_ci_run;
+  if (!run) return null;
+  const every = d.final_row?.kind === "every_check";
+  const row = { run, name: every ? "Every check" : "Final review" };
+  const still = d.state === "stalled" || d.state === "paused";
+  const tone = still ? "muted" : "accent";
+  switch (still ? d.final_row?.step : d.state) {
+    case "final_fixes": return { ...row, text: "fixing", tone };
+    case "needs_human": return { ...row, text: NEEDS_YOU_LABEL, tone: "warn" };
+    case "ready": return { ...row, text: "done", tone: "good" };
+    // The PR closed before the run passed: nothing it says went well.
+    case "settled":
+    case "merged": return { ...row, text: "done", tone: run.state === "passed" ? "good" : "muted" };
+    // A ticket joined the spec since: it is built first.
+    case "running": if (!every || d.tickets?.some((t) => t.state !== "closed")) return { ...row, text: "waiting", tone: "muted" };
+  }
+  return { ...row, text: every ? "checking" : "reviewing", tone };
 }
 
 /** A review verdict as a chip: a pass, a reviewer who asked for changes (kept while the Dev fixes), or still reviewing. */

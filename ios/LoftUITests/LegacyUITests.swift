@@ -971,20 +971,23 @@ final class LoftLegacyUITests: XCTestCase {
         let app = launch(["-fixture-specs", "-fixture-issue-links"])
         openOrchestratorChat(app)
         let card = { (prefix: String) in app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)) }
-        // Its progress shows once the Specs list's Deliveries load.
-        let spec = card("Spec: Offline mode, Ready, 0 of 2 tickets done").firstMatch
+        // Its progress shows once the Specs list's Deliveries load. A card's label has its GitHub number when it has one.
+        let spec = card("Spec #50: Offline mode, Ready, 0 of 2 tickets done").firstMatch
         XCTAssertTrue(spec.appears(timeout: 5))
-        let ticket = card("Ticket: Implement backend endpoints").firstMatch
+        let ticket = card("Ticket #43: Implement backend endpoints").firstMatch
         XCTAssertTrue(ticket.exists)
         XCTAssertTrue(ticket.label.contains("Part of"), ticket.label)
-        XCTAssertEqual(card("Spec: ").count + card("Ticket: ").count, 2, "no card for the issue that doesn't exist")
+        let cards = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "(Spec|Ticket)( #[0-9]+)?: .*"))
+        XCTAssertEqual(cards.count, 2, "no card for the issue that doesn't exist")
 
+        // Every wait on the app from here is as long as the others: a slow Simulator under the whole suite needs it.
         let start = app.buttons["issueCardStart"]
         XCTAssertTrue(start.appears(timeout: 5))
         start.tap()
-        XCTAssertTrue(any("startWarning", app).appears(timeout: 3), "a ticket waits on octo/api#8")
+        XCTAssertTrue(any("startWarning", app).appears(timeout: 5), "a ticket waits on octo/api#8")
         any("startWarningCancel", app).tap()
-        XCTAssertTrue(start.appears(timeout: 3))
+        XCTAssertTrue(start.appears(timeout: 5))
+        XCTAssertFalse(any("startWarning", app).exists, "Cancel puts Start delivery back in the warning's place")
 
         spec.tap()
         XCTAssertTrue(any("delivery-start", app).appears(timeout: 5), "the spec's issue page, with its Delivery card")

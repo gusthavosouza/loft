@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { api, type Agent, type PermissionRequest, type PullRequest, type Repo, type Task } from "../lib/api";
 import { createLiveList, upsert } from "./liveList";
 
@@ -19,7 +20,8 @@ export const tasksList = createLiveList<Task>(api.tasks, (ts, e) => {
   return ts;
 });
 
-// No events: the projects folder rarely changes; a reconnect or the Projects page's Refresh reads it again.
+// No events: the projects folder rarely changes; a reconnect, the Projects page's Refresh or a place
+// that picks an agent's projects (rescanRepos) reads it again.
 export const reposList = createLiveList<Repo>(() => api.repos(), (rs) => rs);
 
 /** All agents, kept current. */
@@ -32,3 +34,12 @@ export const usePermissions = permissionsList.use;
 export const useTasks = tasksList.use;
 /** The git repos in the projects folder. */
 export const useRepos = reposList.use;
+/** Scans the projects folder again, past the backend's cache, so a project just added can be picked. The list already
+ *  loaded stays up meanwhile, and if the scan fails. */
+export const rescanRepos = () => reposList.reload(() => api.repos(true));
+/** `rescanRepos` when the component opens. */
+export function useFreshRepos() {
+  useEffect(() => {
+    rescanRepos();
+  }, []);
+}

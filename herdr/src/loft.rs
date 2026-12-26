@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 pub struct Loft {
     pub base: String,
     http: ureq::Agent,
+    /// A hosted Loft's session cookie (`__Host-loft_session=…`), sent with every request.
+    cookie: Option<String>,
 }
 
 /// What the event thread hands the app.
@@ -26,11 +28,14 @@ impl Loft {
             .timeout(Duration::from_secs(60))
             .user_agent("loft-herdr")
             .build();
-        Self { base: base.to_string(), http }
+        Self { base: base.to_string(), http, cookie: crate::config::cookie(base) }
     }
 
     pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-        let req = self.http.request(method, &format!("{}/api{path}", self.base));
+        let mut req = self.http.request(method, &format!("{}/api{path}", self.base));
+        if let Some(c) = &self.cookie {
+            req = req.set("cookie", c);
+        }
         let res = match body {
             Some(b) => req.send_json(b),
             None if method == "GET" || method == "DELETE" => req.call(),
@@ -112,11 +117,16 @@ impl Loft {
     /// Reads `/api/events` forever on its own thread, reconnecting after a drop.
     pub fn stream(&self, send: impl Fn(Live) -> bool + Send + 'static) {
         let base = self.base.clone();
+        let cookie = self.cookie.clone();
         std::thread::spawn(move || {
             let http = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).user_agent("loft-herdr").build();
             let mut wait = 1;
             loop {
-                match http.get(&format!("{base}/api/events")).set("accept", "text/event-stream").call() {
+                let mut req = http.get(&format!("{base}/api/events")).set("accept", "text/event-stream");
+                if let Some(c) = &cookie {
+                    req = req.set("cookie", c);
+                }
+                match req.call() {
                     Ok(res) => {
                         wait = 1;
                         if !send(Live::Connected) {

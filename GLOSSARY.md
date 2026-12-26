@@ -85,8 +85,8 @@ A Delivery waiting on a step no agent is working on: the run woken for it ended,
 _Avoid_: Stuck, failed, paused
 
 **Waiting** (ticket):
-A ticket its Dev reported, with `wait_ticket`, as unable to go on until an issue closes or another agent answers. Its Delivery keeps running and shows "waiting on …" with the reason, not a stall. Loft wakes the Dev on it when that issue closes or that agent messages it, and the Dev may take another ready ticket meanwhile.
-_Avoid_: Blocked (a ticket's blockers are set when it's published), parked
+A ticket its Dev reported, with `wait_ticket`, as unable to go on until an issue closes or another agent answers. Its Delivery keeps running and shows "waiting on …" with the reason, not a stall. Loft wakes the Dev on it when that issue closes or that agent messages it, and the Dev may take another ready ticket meanwhile. A ticket can also wait for the user's answer: whoever is on its step (the Dev, or a reviewer in review or in the final round) asked the user a question with `update_issue` (`blocked`, the question in `error`). It's in Needs you, the Delivery shows "waiting for your answer to …", and the answer wakes that agent on the step.
+_Avoid_: Blocked (a ticket's blockers are set when it's published; `blocked` is only the status its Loft issue shows while a question is open), parked
 
 **Waiting for CI** (ticket):
 A ticket in review whose reviewers have all passed, so only its CI is left: its CI on GitHub, its CI run in a project with Loft CI, or both. Loft follows the CI itself and closes the ticket when it is green, or opens a Change round of its own when it fails, after re-running the failed jobs on GitHub once. No agent works on it meanwhile: the Delivery shows it as waiting for CI, not as running or stalled, and as waiting for Loft CI when only its CI run is left.
@@ -105,16 +105,32 @@ Loft running a project's checks itself, on the machine it runs on, for a Deliver
 _Avoid_: Local CI, native CI, runner, checks (alone)
 
 **CI recipe**:
-The commands of a project that the Loft CI runs (`loft-ci.toml`), read from the base branch. A Delivery whose branch changes it keeps running the base branch's until the user approves that change in Needs you, once per version of the recipe; refused, the base branch's stays and the Dev hears it in the next Change round. When the base branch has none and the repo has workflows, a Delivery's start has its Lead propose the first one, committed on the spec branch: approved in Needs you, it stands in for the base branch's in that Delivery until the PR merges it; refused, or with none that passes, the Delivery goes on with the CI on GitHub and Loft doesn't ask again.
+The commands of a project that the Loft CI runs (`loft-ci.toml`), read from the base branch. A check may list the paths it covers: a ticket's CI run skips it when nothing the whole branch changed is under them. A Delivery whose branch changes it keeps running the base branch's until the user approves that change in Needs you, once per version of the recipe; refused, the base branch's stays and the Dev hears it in the next Change round. When the base branch has none and the repo has workflows, a Delivery's start has its Lead propose the first one, committed on the spec branch: approved in Needs you, it stands in for the base branch's in that Delivery until the PR merges it; refused, or with none that passes, the Delivery goes on with the CI on GitHub and Loft doesn't ask again.
 _Avoid_: Workflow (that is a GitHub Actions workflow), pipeline, script
 
 **CI run**:
-One execution of a project's CI recipe by the Loft CI, recorded for one exact content of the code rather than for a commit, so the same content is never run twice. One runs at a time in a Loft, the others queued; one a newer submit of its ticket replaced, or whose Delivery paused or ended, is cancelled with every process it started. A check that fails for the code is run again once from scratch (the build removed), at most once per content; a run that fails for the machine (a prepare command, a command the machine doesn't have, a timeout) isn't, and stalls its Delivery for the user instead of opening a Change round. Its logs go 7 days after it ended, its record stays. The Dev, QA and the Code reviewer read a ticket's CI run (or, in the final review, the PR's last commit's) with `ci_run` instead of running the suite again, and only the Delivery's team reads it.
+One execution of a project's CI recipe by the Loft CI, recorded for one exact content of the code rather than for a commit, so the same content is never run twice; one that skipped a check by its paths doesn't count as a full one, and the final Code Review's always runs the whole recipe. A Loft runs as many at once as it has CI slots, at most one per project and never two whose projects share a CI lock; the others are queued, oldest first. One a newer submit of its ticket replaced, whose Delivery paused or ended, or on which the user chose Cancel and run again (offered while one of its commands is slow; the new run is of the same commit), is cancelled with every process it started; the run that replaces it takes its place in the queue, or is the next to start when it was already running. A check that fails for the code is run again once from scratch (the build removed), at most once per content; a run that fails for the machine (a prepare command, a command the machine doesn't have, a timeout) isn't, and stalls its Delivery for the user instead of opening a Change round, except that a timeout beside another CI run is run again once, alone, first. Its logs go 7 days after it ended, its record stays. The Dev and every reviewer read a ticket's CI run (or, in the final review, the PR's last commit's) with `ci_run` instead of running its tests again: a reviewer waits for it and searches its log for the tests it wants, and compiles only to run code it changed itself. Only the Delivery's team reads it.
 _Avoid_: Run (alone: that is an agent's), check run (that is GitHub's), job
 
+**CI output**:
+The files a CI recipe says one of its commands delivers, such as a built app, that Loft CI copies out of its checkout once that command passes. Reviewers can start the app from the same CI output. A run that skipped the command keeps none. It is Disposable. Loft keeps it for open tickets and the final Code Review, including while that review selects its CI run. It goes when no review needs it, when the Delivery ends and in the Sweep.
+_Avoid_: Artifact (that is GitHub Actions'), build output (that is a workspace's)
+
+**CI slot**:
+Room for one CI run on the machine Loft runs on. How many there are is a setting of the Loft, not of a project: 1 until the user changes it, with effect at once. Loft measures each CI run and suggests one more or one fewer, and never changes the number itself.
+_Avoid_: Worker, runner, concurrency, turn
+
+**CI lock**:
+A name for something two CI runs can't use at once, such as a port or a database (`port:5432`), listed in a project's settings: CI runs of two projects that list the same name never run together. None by default; the project's Lead proposes them, and saves them after the user says yes.
+_Avoid_: Mutex, resource, lock (alone)
+
 **Flaky CI job**:
-A CI job that failed on GitHub Actions and passed when Loft re-ran it, or a CI run's check that failed and passed when Loft ran the CI run again from scratch (recorded as `Loft CI: <name>`, with no link). On a red CI, of a ticket or of the ready PR, Loft re-runs the failed jobs once per commit before any Change round opens; if they pass the Delivery goes on and keeps the job and the link to its failed run, listed in its done summary and its API (`measures.flaky`); if they fail again, the Change round opens with the re-run's log. A failure that isn't an Actions job, a commit already re-run, a Billing block and a failure of GitHub's infrastructure keep their own rules. The re-run's minutes count in the Delivery's Actions minutes.
+A CI job that failed on GitHub Actions and passed when Loft re-ran it, or a CI run's check that failed and passed when Loft ran the CI run again from scratch (recorded as `Loft CI: <name>`, with no link). On a red CI, of a ticket or of the ready PR, Loft re-runs the failed jobs once per commit before any Change round opens; if they pass the Delivery goes on and keeps the job and the link to its failed run, listed in its done summary and its API (`measures.flaky`); if they fail again, the Change round opens with the re-run's log. A failure that isn't an Actions job, a commit already re-run, a Billing block and an Infrastructure failure keep their own rules: an Infrastructure failure is never a Flaky CI job. The re-run's minutes count in the Delivery's Actions minutes.
 _Avoid_: Retry, intermittent test, instability
+
+**Infrastructure failure**:
+A CI job on GitHub Actions that failed before the project's own steps could give a result: the runner's setup failed (its `Set up job` or `Initialize containers` step, such as a service container whose image couldn't be pulled), or the job ended `cancelled`, `startup_failure` or `stale`, or it left no log. It says nothing about the code: Loft re-runs it once with no Change round, and if it fails again the Delivery stalls for the user. One that passed on the re-run is listed apart in the Delivery's done summary, its Needs you item and its API, never as a Flaky CI job.
+_Avoid_: Flaky CI job, runner error, infra flake
 
 **Billing block**:
 GitHub refused to start a Delivery's CI jobs because the account's payments failed or its Actions spending limit was reached. Loft stalls the Delivery with a Needs you item linking the billing page, never opens a Change round for it, and reruns the failed jobs when the user resumes.
@@ -189,7 +205,7 @@ A process started by one of an agent's runs, including servers it left running i
 _Avoid_: Agent job, child process
 
 **Checkout guard**:
-The part of Loft's Bash hook (`loft kill-guard`) that asks the user before an agent's command changes one of the user's own project checkouts: a git write or a build in a folder outside the agent's workspace. It follows a literal `cd`, `pushd` and `popd` and the folder options git and the build tools take, and asks when it can't tell the folder. It catches honest mistakes, not an agent set on evading it.
+The part of Loft's Bash hook (`loft kill-guard`) that asks the user before an agent's command changes one of the user's own project checkouts: a git write or a build in a folder outside the agent's workspace. It follows a literal `cd`, `pushd` and `popd` and the folder options git and the build tools take, and asks when it can't tell the folder. A program kept in a variable (`$T commit`) is read as the command the same line set it to; when Loft can't tell, the hook refuses it in the agent's workspace, telling the agent to write the program literally, and asks the user anywhere else. It catches honest mistakes, not an agent set on evading it.
 _Avoid_: Kill guard (that is the hook's check on kills), repo lock
 
 **Port range**:
@@ -307,7 +323,7 @@ The one branch a spec is built on, `spec/<N>-<slug>`, which Loft creates when it
 _Avoid_: Feature branch, shared branch
 
 **Spec PR**:
-The one pull request from a spec branch to the base branch, opened as a draft with `Closes #<spec>` when the spec is published. The spec ships when it merges.
+The one pull request from a spec branch to the base branch, opened as a draft with `Closes #<spec>` when the spec is published. It stays a draft until its Delivery finishes the tickets and marks it ready, whatever it changes and whatever labels it has. The spec ships when it merges.
 _Avoid_: Feature PR, epic PR
 
 **Owner**:
@@ -347,7 +363,7 @@ The part of build output that only speeds up the next build of the same tree, su
 _Avoid_: Incremental (alone), temp build
 
 **Disposable**:
-Something on disk that holds no work and can be made again: a `scratch/` entry, build output, the data of an agent's Simulator device, Loft CI's checkout. What is Disposable is decided by where it is, never by looking inside it, so Loft deletes it without a Check. Clones and worktrees are an agent's work and never Disposable; `notes/` and chat uploads are kept.
+Something on disk that holds no work and can be made again: a `scratch/` entry, build output, the data of an agent's Simulator device, Loft CI's checkout, a CI run's CI output. What is Disposable is decided by where it is, never by looking inside it, so Loft deletes it without a Check. Clones and worktrees are an agent's work and never Disposable; `notes/` and chat uploads are kept.
 _Avoid_: Throwaway, temp, junk
 
 **Sweep**:
@@ -361,6 +377,14 @@ _Avoid_: Cleanup page, disk manager
 **Check**:
 Loft's read-only git check of a clone or worktree: it is safe to delete only when nothing in it (uncommitted, unpushed or stashed work, tags) exists outside GitHub or another remote. A worktree's Check looks only at what deleting the worktree would lose: its uncommitted, untracked and ignored files (not build output), and a detached HEAD's commits no ref of the clone holds. Branches, tags and the stash live in the clone, whose Check answers for them, the worktree's own branch included. A worktree whose clone isn't at the top of the same workspace, or can't be read, gets the whole Check.
 _Avoid_: Git scan, lock check
+
+**Disk writes**:
+How much the machine's disk had written in the last 24 hours, counted for the whole disk, whatever program wrote it, with the share of Loft, its agents and each project's Loft CI shown apart and the rest as not attributed. Loft never holds work because of it: it only warns in Needs you, by the SSD wear's projection where it can read the drive, and elsewhere when a day's total passes the user's line. A dismissed warning comes back on the next day over the line.
+_Avoid_: Disk usage (that is space taken), I/O, write load
+
+**SSD wear**:
+What the drive itself reports about its life: the percentage of its rated endurance used and the total written since it was new. Loft reads it from the drive (on macOS for now), shows it in Settings → Disk with the years the drive would last at the last 7 days' rate of Disk writes, and warns in Needs you when that falls under 5 years.
+_Avoid_: Disk health, SMART status (alone)
 
 **Test Loft**:
 A second Loft an agent starts from its clone with `scripts/test-loft.sh` to try a change: its own folder, port, fake GitHub, fake Claude and sample projects, isolated from the user's Loft. `down` stops only what `up` started in that folder.

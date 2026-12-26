@@ -3,7 +3,7 @@
 // the browser; and the Issue page's Follow-up panel: severity, Dismiss (with its reason) and Reopen. Start delivery (#740):
 // the Lead checking it and writing the ticket, its question, its "no longer happens", and the ticket it becomes. Fix in this
 // Delivery (#741): offered while a spec of the project has its PR open, its dialog, and the Lead adding it to the spec.
-import { after, afterEach, before, test } from "node:test";
+import { after, afterEach, before, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { createServer, type ViteDevServer } from "vite";
@@ -14,7 +14,9 @@ Object.assign(globalThis, { window: dom.window, document: dom.window.document, I
 for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "KeyboardEvent", "CustomEvent", "localStorage", "matchMedia", "getComputedStyle"]) Object.assign(globalThis, { [k]: (dom.window as any)[k] });
 Object.assign(globalThis, { EventSource: class { addEventListener() {} removeEventListener() {} close() {} }, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
 
-const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+/** The time of the whole file: `before` stops the clock at it, so the ages read the same however long Vite takes to start. */
+const NOW = Date.now();
+const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 const task = (id: string, o: object) => ({
   id, title: id, description: "", labels: [], owner: "", state: "open", github: null, kind: "todo", status: "inbox", priority: "normal",
   project: "kiln", agent_id: null, parent_id: null, depends_on: [], due_at: null, created_by: "user", note: "", summary: "", error: "",
@@ -31,7 +33,7 @@ const PLAIN = task("plain", { title: "Crash when the export folder is missing" }
 const agent = (id: string, name: string, role: string) => ({ id, name, project: "kiln", group: "kiln", role, avatar: { svg: "<svg/>" }, status: "idle", status_text: "", running: false, interval_minutes: 0 });
 const AGENTS = [agent("sec", "Kiln Security", "security"), agent("qa", "Kiln QA", "qa"), agent("des", "Kiln Designer", "designer"), agent("lead", "Kiln Lead", "lead"), agent("dev", "Kiln Dev", "dev")];
 /** HIGH after Start delivery: the Lead has it since 72s ago. */
-const REWRITE = { lead: "lead", lead_name: "Kiln Lead", at: new Date(Date.now() - 72_000).toISOString() };
+const REWRITE = { lead: "lead", lead_name: "Kiln Lead", at: new Date(NOW - 72_000).toISOString() };
 const WORKING = { ...HIGH, status: "in_progress", agent_id: "lead", follow_up: { ...HIGH.follow_up, rewrite: REWRITE } };
 /** The specs Fix in this Delivery offers (#741): the one that found HIGH, running, and a done one whose PR isn't merged. */
 const CHOICES = [
@@ -85,6 +87,7 @@ before(async () => {
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
   ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
   ({ FollowUpPanel } = await vite.ssrLoadModule("/src/pages/FollowUpPanel.tsx"));
+  mock.timers.enable({ apis: ["Date"], now: NOW });
 });
 after(() => { vite.close(); dom.window.close(); });
 afterEach(() => { calls = []; refuse = null; hold = null; extra = []; delivery = null; repos = []; fixChoices = []; choiceReads = 0; document.body.innerHTML = ""; localStorage.clear(); });

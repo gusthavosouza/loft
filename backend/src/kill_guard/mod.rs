@@ -28,9 +28,14 @@
 //! `--work-tree`, `--git-dir`, `GIT_DIR`, `GIT_WORK_TREE`, `--manifest-path`, `pnpm --dir`, `npm --prefix`).
 //! Left out on purpose: `make`, `pnpm run <script>` and other scripts, which may do anything.
 //!
+//! A program from a variable (`$T commit`, `run() { $M "$@"; }`) is read as the program the command itself set it to
+//! (`M="uv run x.py"; $M a`), where the guard is sure of it. Any other one can't be checked: in the agent's own workspace
+//! the hook refuses it at once, telling the agent to write the program literally, and anywhere else, or where the guard
+//! can't tell the folder, Loft asks the user.
+//!
 //! Its limits, which the prompt rule covers: it guards against honest mistakes, not an agent set on evading it. It
-//! reads shell text, so it doesn't see a script file the agent writes and runs, a command name built at run time
-//! (`k=/bin/kill; $k 123`), Loft's functions unset or redefined (`unset -f kill`, `alias kill=...`), or other
+//! reads shell text, so it doesn't see a script file the agent writes and runs, a command name a substitution makes
+//! (`$(which kill) 123`), Loft's functions unset or redefined (`unset -f kill`, `alias kill=...`), or other
 //! languages sending a signal (osascript, python, node). Shell text nested too deep for it to read asks the user, and
 //! so does a command Loft should ask about when Loft doesn't answer.
 
@@ -76,6 +81,10 @@ pub fn hook() -> ! {
     // Loft gives every run a GIT_CEILING_DIRECTORIES (agents.rs), which claude passes on to this hook and the command.
     let ceiling: Vec<PathBuf> = std::env::var_os("GIT_CEILING_DIRECTORIES").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
     let changes = outside_changes(&input, &ceiling);
+    if let Some(c) = changes.iter().find(|c| c.refused()) {
+        eprintln!("{}", refusal(c));
+        std::process::exit(2);
+    }
     let unwatched = unwatched_in(&input);
     if let (false, Ok(url)) = (changes.is_empty() && unwatched.is_none(), std::env::var(URL_VAR)) {
         let body = json!({ "changes": changes, "unwatched": unwatched });
@@ -84,7 +93,11 @@ pub fn hook() -> ! {
                 eprintln!("{}", v["message"].as_str().unwrap_or_default());
                 std::process::exit(2);
             }
-            Ok(_) => {}
+            Ok(v) => {
+                if let Some(hint) = v["hint"].as_str() {
+                    println!("{}", tell(hint));
+                }
+            }
             Err(_) => println!("{}", ask(LOFT_DOWN)),
         }
     }
@@ -92,6 +105,21 @@ pub fn hook() -> ! {
 }
 
 const LOFT_DOWN: &str = "Loft didn't answer, so it can't tell whether this command stops other processes or changes the user's own checkouts.";
+
+/// How an agent runs a program Loft can check, for one that kept it in a variable.
+const WRITE_LITERALLY: &str = "write the program literally (a path or a command name, like `uv run python /path/to/script.py`), \
+with no variable, and no function that expands one.";
+
+/// What the agent reads when the hook refuses a program from a variable in its workspace, without asking the user.
+fn refusal(c: &Change) -> String {
+    let command = c.command.strip_prefix(VARIABLE_HERE).unwrap_or_default().trim_start_matches(": ");
+    format!("Loft refused this command: `{command}` runs a program from a variable, which Loft can't check. Run it again, and {WRITE_LITERALLY}")
+}
+
+/// The hook's answer that lets the command go on as it would and gives the agent `hint` next to its result.
+fn tell(hint: &str) -> Value {
+    json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "additionalContext": hint } })
+}
 
 /// The hook's answer that has Claude Code ask before the command runs.
 fn ask(reason: &str) -> Value {
@@ -181,8 +209,8 @@ pub struct GuardRequest {
 
 /// Asks the user about a command that runs a program from `UNWATCHED`, then about each change to a checkout under the
 /// projects folder (that isn't an agent's workspace), one after the other within one `ASK_TIMEOUT` (the hook's own
-/// timeout covers one), and answers the hook with whether the command may run. It is Allow once or Deny only: there
-/// is no rule to save.
+/// timeout covers one), and answers the hook with whether the command may run, and with a `hint` for the agent when the
+/// user allowed a program from a variable. It is Allow once or Deny only: there is no rule to save.
 pub async fn handle(
     axum::extract::State(state): axum::extract::State<crate::state::AppState>,
     axum::extract::Path(agent_id): axum::extract::Path<String>,
@@ -209,8 +237,8 @@ pub async fn handle(
             return axum::Json(json!({ "allow": false, "message": message }));
         }
     }
+    let mut hint = None;
     for change in req.changes {
-        // Read again each time: an "Always allow" for one folder may cover the next.
         let Ok(Some(a)) = state.db.get_agent(&agent_id) else { break };
         let at = change.folder.clone();
         let unchecked = change.unchecked();
@@ -222,10 +250,12 @@ pub async fn handle(
         }
         let folder = at.display().to_string();
         // The command shows in its own box (the input), so the sentence leaves it out.
-        let reason = if change.command.strip_prefix(TOO_COMPLEX).is_some_and(|c| c.starts_with(": ")) {
-            format!("{} runs a command from {folder} that goes to a folder Loft can't follow: it may change any of your checkouts", a.name)
+        let reason = if change.variable() {
+            format!("{} runs a program kept in a variable, which Loft can't check, from {folder}: it may change any of your checkouts.", a.name)
+        } else if change.command.strip_prefix(TOO_COMPLEX).is_some_and(|c| c.starts_with(": ")) {
+            format!("{} runs a command from {folder} that goes to a folder Loft can't follow: it may change any of your checkouts.", a.name)
         } else if unchecked {
-            format!("{} runs a command too complex for Loft to check, from {folder}: it may stop other processes or change your checkouts", a.name)
+            format!("{} runs a command too complex for Loft to check, from {folder}: it may stop other processes or change your checkouts.", a.name)
         } else if above {
             format!("{} wants to run a command somewhere in {folder}, which holds your projects, and Loft can't tell which checkout it changes.", a.name)
         } else {
@@ -235,18 +265,22 @@ pub async fn handle(
         let wait = deadline.saturating_duration_since(tokio::time::Instant::now());
         let d = crate::agents::ask_permission_for(&state, &a.id, "prompt", "Checkout", input, &reason, "", String::new(), wait).await;
         if d.allow {
+            if change.variable() {
+                hint = Some(format!("Loft asked the user before this command ran, because it runs a program from a variable, which Loft can't check. Next time, {WRITE_LITERALLY}"));
+            }
             continue;
         }
         let why = d.message.unwrap_or_else(|| "The user denied it.".into());
         let ws = crate::agents::workspace(&state, &a.id);
-        let what = if unchecked { "is too complex for Loft to check and could stop processes that aren't yours or change the user's own checkouts".to_string() } else { format!("changes {folder}, the user's own checkout") };
+        let literally = if change.variable() { format!(" To run a program, {WRITE_LITERALLY}") } else { String::new() };
+        let what = if change.variable() { "runs a program from a variable, which Loft can't check".to_string() } else if unchecked { "is too complex for Loft to check and could stop processes that aren't yours or change the user's own checkouts".to_string() } else { format!("changes {folder}, the user's own checkout") };
         let message = format!(
-            "Loft didn't run this: it {what}, so it asked the user. {why} Work in your own clone in your workspace ({}): clone the project there if it isn't yet.",
+            "Loft didn't run this: it {what}, so it asked the user. {why} Work in your own clone in your workspace ({}): clone the project there if it isn't yet.{literally}",
             ws.display()
         );
         return axum::Json(json!({ "allow": false, "message": message }));
     }
-    axum::Json(json!({ "allow": true }))
+    axum::Json(json!({ "allow": true, "hint": hint }))
 }
 
 /// How long a change to a user's checkout waits for the user.

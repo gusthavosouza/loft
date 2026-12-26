@@ -15,15 +15,22 @@ timeout = "10m"
 name = "backend tests"
 run = """
 cd backend
-cargo test --locked
+# Cargo builds the app for the integration tests. Keep exactly that executable for reviewers.
+LOFT_CI_TEST_BUILD=1 cargo test --locked --target-dir target --message-format=json-render-diagnostics | node ../scripts/ci-review-app.mjs
 """
 timeout = "45m"
+outputs = ["backend/target/loft-ci-review/loft*"]
 
 [[check]]
 name = "voice tests"
 run = """
+# A Mac's build never has whisper.cpp (backend/build.rs): there this would compile the backend tests' code a second time.
+if [ "$(uname -s)" = Darwin ]; then
+  echo "Skipped on macOS: whisper.cpp is only in Linux and Windows builds, so this would compile and test the same code as the backend tests check."
+  exit 0
+fi
 cd backend
-cargo test --locked --features whisper whisper
+LOFT_CI_TEST_BUILD=1 cargo test --locked --target-dir target --features whisper whisper
 """
 timeout = "30m"
 

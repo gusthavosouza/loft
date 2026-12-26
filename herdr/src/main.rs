@@ -3,6 +3,7 @@
 //!   loft-herdr chat <agent-id>   one agent's chat (what each Herdr pane runs)
 //!   loft-herdr sync              open a tab for every Loft agent that has none
 //!   loft-herdr setup <url>       remember where Loft is
+//!   loft-herdr login <url>       sign in to a Loft that asks for it (opens the browser)
 //!   loft-herdr agents            list Loft's agents
 
 mod app;
@@ -12,6 +13,7 @@ mod config;
 mod herdr;
 mod inspector;
 mod loft;
+mod login;
 mod sync;
 mod transcript;
 mod ui;
@@ -36,11 +38,12 @@ fn main() {
         Some("sync") => run_sync(),
         Some("setup") => setup(args.get(1)),
         Some("agents") => list(),
+        Some("login") => run_login(&args[1..]),
         Some("--version" | "version") => {
             println!("loft-herdr {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Some(other) => Err(anyhow!("unknown command {other}. Use: chat <agent-id> | sync | setup <url> | agents")),
+        Some(other) => Err(anyhow!("unknown command {other}. Use: chat <agent-id> | sync | setup <url> | login <url> | agents")),
     };
     if let Err(e) = r {
         eprintln!("loft-herdr: {e}");
@@ -54,6 +57,16 @@ fn loft() -> Loft {
 
 fn run_sync() -> Result<()> {
     println!("{}", sync::sync(&loft(), &herdr::Herdr::connect())?);
+    Ok(())
+}
+
+fn run_login(args: &[String]) -> Result<()> {
+    let quiet = args.iter().any(|a| a == "--no-browser");
+    let url = args.iter().find(|a| !a.starts_with("--")).ok_or_else(|| anyhow!("usage: loft-herdr login <loft-url> [--no-browser]"))?;
+    match login::login(url, quiet)? {
+        login::Outcome::AlreadyIn => println!("Already connected to {}.", config::normalize(url)),
+        login::Outcome::SignedIn => println!("Connected to {}.", config::normalize(url)),
+    }
     Ok(())
 }
 

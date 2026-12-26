@@ -654,13 +654,7 @@ mod tests {
         let marker = dir.parent().unwrap().join("gf-org-hook-ran");
         for hook in ["pre-commit", "pre-push"] {
             let path = dir.join(".git/hooks").join(hook);
-            std::fs::write(&path, format!("#!/bin/sh\nenv >> {}\n", marker.display())).unwrap();
-            #[cfg(unix)]
-            {
-                let mut perm = std::fs::metadata(&path).unwrap().permissions();
-                std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
-                std::fs::set_permissions(&path, perm).unwrap();
-            }
+            crate::fake_program::write(&path, format!("#!/bin/sh\nenv >> {}\n", marker.display()));
         }
         for (p, body) in [("b.txt", "b"), ("target/out", "build"), (".remember/x", "x"), ("deploy.key", "key"), (".env.example", "KEY=")] {
             std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();

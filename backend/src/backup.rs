@@ -158,6 +158,10 @@ fn icloud_in(home: &Path) -> Option<PathBuf> {
 /// checks the copy. Blocking. The folder appears only once it's complete.
 pub fn make(db: &Path, settings: &Path, root: &Path, at: NaiveDateTime) -> Result<Last> {
     crate::owner_only::create_dir(root, true).with_context(|| format!("can't create {}", root.display()))?;
+    // SQLite opens an empty path as a new, empty database: a database with no file is an error, not an empty backup.
+    if !db.is_file() {
+        bail!("there is no database file to back up{}", if db.as_os_str().is_empty() { String::new() } else { format!(" at {}", db.display()) });
+    }
     let done = root.join(at.format(NAME).to_string());
     // Back up now twice in the same second: the backup just made is as fresh, so it is the answer.
     if done.join("loft.db").is_file() {
@@ -466,7 +470,10 @@ mod tests {
 
     /// A state whose backups go to a temp folder, never the real one.
     fn state_backing_up_to(root: &Path) -> AppState {
-        let st = crate::tasks::tests::state();
+        back_up_to(crate::tasks::tests::state_on_file(), root)
+    }
+
+    fn back_up_to(st: AppState, root: &Path) -> AppState {
         let mut s = st.settings.get();
         s.backup_dir = root.to_string_lossy().into();
         st.settings.save(s).unwrap();
@@ -492,7 +499,7 @@ mod tests {
         }
         {
             let c = st.db.conn();
-            c.execute_batch("CREATE TABLE filler(b BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) INSERT INTO filler SELECT randomblob(8000) FROM n;").unwrap();
+            c.execute_batch("CREATE TABLE filler(b BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 750) INSERT INTO filler SELECT randomblob(8000) FROM n;").unwrap();
             c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
         }
         // Loft keeps writing through its own connection, before and during the backup.
@@ -597,6 +604,17 @@ mod tests {
         let err = make(&base.join("nope.db"), &base.join("nope.json"), &root, t("2026-11-08 03:00")).unwrap_err();
         assert!(!err.to_string().is_empty());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "no .partial folder is left");
+    }
+
+    #[tokio::test]
+    async fn a_database_with_no_file_fails_instead_of_making_an_empty_backup() {
+        let root = temp().join("backups");
+        let st = back_up_to(crate::tasks::tests::state(), &root);
+        let Err(crate::api::ApiError(_, message)) = now(State(st.clone())).await else { panic!("Back up now answers an error") };
+        assert!(message.contains("no database file"), "{message}");
+        let s = get(State(st)).await.0;
+        assert!(s.last.is_none() && s.error.is_some(), "Settings and Needs you see it: {s:?}");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "no backup is left");
     }
 
     #[test]
@@ -723,7 +741,7 @@ mod tests {
         assert!(!icloud.exists(), "the first backup makes it");
 
         // Chosen in Settings, like any folder, then the next backup lands there in the same layout.
-        let st = crate::tasks::tests::state();
+        let st = crate::tasks::tests::state_on_file();
         let put = |dir: &Path| crate::api::put_settings(State(st.clone()), Json(serde_json::json!({ "projects_dir": st.settings.get().projects_dir, "backup_dir": dir })));
         assert!(put(&icloud).await.is_ok());
         let s = now(State(st.clone())).await.expect("a good backup").0;

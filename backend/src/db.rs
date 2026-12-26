@@ -68,6 +68,10 @@ pub struct Delivery {
     /// The question the stalling run ended with, when its reply asked the user to decide something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_ask: Option<StallAsk>,
+    /// What the agents on its steps asked the user (`update_issue`, `blocked`), at most one per step: that step waits for
+    /// the answer instead of stalling. An answered one stays until its step ends, for a Resume to hand the answer over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
     /// The Lead's resumes of the last day (ADR 0006), for the brakes: how many in the hour and the day, and
     /// whether the same stall came right back. Kept across stalls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -150,6 +154,10 @@ pub struct Delivery {
     /// otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub final_ci_fix: String,
+    /// The ready commit Loft pushed while the PR was still a draft (crate::skip_checks), and the workflows that marking
+    /// the PR ready starts on it: its CI is theirs, not what the push left on the draft. None in the other order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_runs: Option<ReadyRuns>,
     /// The short SHA of the ready PR's commit that passed with no CI run although the repo has workflows: a line on
     /// the card. Empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -176,7 +184,7 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<BillingBlock>,
     /// The last CI failure that wasn't the code's but GitHub's infrastructure (a job cancelled with no newer run,
-    /// failed to start, stale, or failed with no log), and Loft's re-run of it. A second one on the same commit stalls.
+    /// failed to start, stale, failed setting up its runner, or failed with no log), and Loft's re-run of it. A second one on the same commit stalls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub infra: Option<InfraFailure>,
     /// The last red CI Loft re-ran once before a Change round: its failed jobs, on one commit. Kept once done, so a
@@ -187,6 +195,10 @@ pub struct Delivery {
     /// API list them, so an intermittent bug isn't hidden. Kept across reopens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<Flaky>,
+    /// The CI jobs that failed for GitHub's infrastructure (see [`Delivery::infra`]) and then passed on Loft's re-run,
+    /// oldest first: the done summary, Needs you and the API list them apart, never as flaky. Kept across reopens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub infra_failures: Vec<Flaky>,
     /// The changes its branch made to the CI recipe (spec #703), one per version of the branch's recipe, oldest first:
     /// its CI runs keep the base branch's recipe until the user approves one in Needs you (`crate::loft_ci`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -208,6 +220,14 @@ pub struct Delivery {
     /// pause and end cancel it with the tickets' runs, and a newer round's run cancels the one before. Empty until then.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub final_loft_ci: String,
+    /// That CI run comes from the ready step, with no final Code Review left to read it: every check, before the PR goes
+    /// ready. False for a final review's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_every_check: bool,
+    /// Why Loft couldn't run that CI run with no final Code Review left to read it, so the Delivery stalled for the user
+    /// (`loft_ci`): Resume asks for it again. Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub final_loft_ci_error: String,
     /// While a job of the CI Loft follows sits queued with none running: since when (RFC 3339), the later of when it
     /// queued and when the CI last moved, or when Resume gave it another `CI_QUEUE_MINUTES`. Empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -379,6 +399,22 @@ pub struct InfraFailure {
     /// When Loft (or Resume) asked GitHub to re-run them (RFC 3339); empty while the Delivery is stalled for it.
     #[serde(default)]
     pub rerun_at: String,
+    /// The failed jobs, each with the link to its failed run: what a pass lists in `Delivery::infra_failures`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<FlakyJob>,
+    /// The re-run passed: its jobs are in `Delivery::infra_failures`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passed: bool,
+}
+
+/// See [`Delivery::ready_runs`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadyRuns {
+    /// The ready commit: a newer commit on the ready PR has runs of its own.
+    pub head: String,
+    /// Each workflow's path, and how many `pull_request` runs of it the commit has once the PR is ready
+    /// (`crate::workflows::ready_runs`).
+    pub workflows: std::collections::BTreeMap<String, usize>,
 }
 
 /// See [`Delivery::ci_rerun`].
@@ -404,10 +440,14 @@ pub struct CiRerun {
 pub struct FlakyJob {
     pub name: String,
     pub url: String,
+    /// The runner's step it failed in (`Set up job`, `Initialize containers`) when it failed setting up its runner, an
+    /// Infrastructure failure: a pass lists it in `Delivery::infra_failures`, never as flaky. Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runner_step: String,
 }
 
-/// See [`Delivery::flaky`]: a CI job that failed on commit `head` and passed on Loft's re-run, at `at` (RFC 3339), with
-/// the link to its failed run. `tickets` are those waiting for that CI; empty for the ready PR's.
+/// See [`Delivery::flaky`] and [`Delivery::infra_failures`]: a CI job that failed on commit `head` and passed on Loft's
+/// re-run, at `at` (RFC 3339), with the link to its failed run. `tickets` are those waiting for that CI; empty for the ready PR's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Flaky {
     pub at: String,
@@ -494,6 +534,44 @@ pub struct StallAsk {
     pub text: String,
 }
 
+/// The `wait_for` of a ticket whose Dev asked the user something: no agent has this id (they are UUIDs).
+pub const WAIT_USER: &str = "user";
+
+/// A question the agent on a Delivery's step asked the user, and the answer once it came.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// The ticket whose step it's on; none for the final review and its fixes.
+    #[serde(default)]
+    pub ticket: Option<i64>,
+    /// "dev" (building it, or the final fixes) or the reviewing role.
+    pub role: String,
+    pub agent: String,
+    /// The step's Change round (the final review's with no ticket): the question goes when it moves on.
+    pub round: u32,
+    pub text: String,
+    /// When it was asked (RFC 3339): a new question is a new Needs you item.
+    pub at: String,
+    /// The user's answer; empty while the step waits for it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+}
+
+impl Question {
+    pub fn open(&self) -> bool {
+        self.answer.is_empty()
+    }
+}
+
+/// While a Delivery's question blocks a Loft issue ([`Question`]): who asked, its Needs you item, and the status the issue
+/// goes back to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    pub by: String,
+    pub item: String,
+    pub status: String,
+}
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -576,6 +654,10 @@ pub struct DeliveryTicket {
     /// or while Loft couldn't ask for it (`loft_ci_error` says why).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub loft_ci: String,
+    /// The commit Loft asked that CI run for: the last one listed, or the branch's newest when that one is behind the
+    /// base (#884). The run's own commit is another when it was reused. Empty without a CI run, or recorded before this.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub loft_ci_commit: String,
     /// Why Loft CI couldn't run its CI run: the Delivery stalled on it until the user's Resume asks for it again.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub loft_ci_error: String,
@@ -607,7 +689,7 @@ pub struct DeliveryTicket {
     pub notes: String,
     /// What a "started" ticket waits on, after its Dev called `wait_ticket`: an issue as `owner/repo#N`, or an
     /// agent's id. Empty while it's being built. Loft wakes the Dev when that issue closes or that agent
-    /// messages it.
+    /// messages it. Or [`WAIT_USER`], after its Dev asked the user something ([`Question`]), until the answer.
     #[serde(default)]
     pub wait_for: String,
     /// Why it waits, in the Dev's words.
@@ -685,7 +767,7 @@ impl DeliveryTicket {
         DeliveryTicket { number, title: title.into(), blocked_by, state: state.into(), ..Default::default() }
     }
 
-    /// Being built: started, and its Dev isn't waiting on an issue or an agent.
+    /// Being built: started, and its Dev isn't waiting on an issue, an agent or the user's answer.
     pub fn building(&self) -> bool {
         self.state == "started" && self.wait_for.is_empty()
     }
@@ -1180,6 +1262,8 @@ pub struct Task {
     pub was_on_github: bool,
     /// A Follow-up's record (an issue labelled `follow-up`, spec #733): its severity and where it was found.
     pub follow_up: Option<FollowUp>,
+    /// Blocked by a question an agent on its Delivery's step asked the user: who the user's answer goes to.
+    pub asked: Option<Asked>,
 }
 
 /// What a Follow-up keeps besides its issue: how much it hurts, and who found it on which ticket of which Delivery.
@@ -1356,7 +1440,7 @@ impl Task {
 impl Serialize for Task {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut m = s.serialize_struct("Task", 28)?;
+        let mut m = s.serialize_struct("Task", 29)?;
         m.serialize_field("id", &self.id)?;
         m.serialize_field("title", &self.title)?;
         m.serialize_field("description", &self.description)?;
@@ -1383,6 +1467,9 @@ impl Serialize for Task {
         m.serialize_field("was_on_github", &self.was_on_github)?;
         if self.follow_up.is_some() {
             m.serialize_field("follow_up", &self.follow_up)?;
+        }
+        if self.asked.is_some() {
+            m.serialize_field("asked", &self.asked)?;
         }
         m.end()
     }
@@ -1443,8 +1530,10 @@ CREATE TABLE IF NOT EXISTS permissions (
     created_at TEXT NOT NULL
 );
 -- The newest-first lists read these indexes instead of sorting (#1269). DESC keeps rows with equal keys in the
--- order they were added, as the sort did.
-CREATE INDEX IF NOT EXISTS permissions_created ON permissions(created_at DESC);
+-- order they were added, as the sort did. Permissions read theirs backwards instead: of two asked at the same time,
+-- the one added last comes first. It took the place of `permissions_created`, which was DESC.
+DROP INDEX IF EXISTS permissions_created;
+CREATE INDEX IF NOT EXISTS permissions_newest ON permissions(created_at);
 CREATE TABLE IF NOT EXISTS pull_requests (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
@@ -1490,6 +1579,17 @@ CREATE TABLE IF NOT EXISTS task_comments (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_comments_task ON task_comments(task_id, id);
+CREATE TABLE IF NOT EXISTS disk_writes (
+    slot INTEGER PRIMARY KEY,
+    total INTEGER NOT NULL,
+    loft INTEGER NOT NULL,
+    agents TEXT NOT NULL,
+    loft_ci TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS disk_writes_last (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS needs_you_dismissed (
     item_id TEXT PRIMARY KEY,
     dismissed_at TEXT NOT NULL
@@ -1660,6 +1760,9 @@ CREATE TABLE IF NOT EXISTS ci_runs (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ci_runs_content ON ci_runs (project, content, state);
+-- By date, for a project's usual times and history and for the queue's last days: records are never deleted.
+CREATE INDEX IF NOT EXISTS ci_runs_project_created ON ci_runs (project, created_at);
+CREATE INDEX IF NOT EXISTS ci_runs_created ON ci_runs (created_at);
 -- The "Loft CI" commit status Loft CI shows on GitHub for each commit it was asked about (loft_ci.rs): the CI run it
 -- shows, what GitHub was last told (`posted`, "<state> <description>"), and the last try's `error`, so a status GitHub
 -- refused is tried again from `next_at`. `settled` once the run's end was posted. Loft never reads the status back.
@@ -1992,6 +2095,11 @@ impl Db {
         let has_erased: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('agent_devices') WHERE name = 'erased_at'", [], |r| r.get(0))?;
         if !has_erased {
             conn.execute("ALTER TABLE agent_devices ADD COLUMN erased_at TEXT", [])?;
+        }
+        // Disk writes saved before Loft CI's part was counted have none.
+        let has_loft_ci: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('disk_writes') WHERE name = 'loft_ci'", [], |r| r.get(0))?;
+        if !has_loft_ci {
+            conn.execute("ALTER TABLE disk_writes ADD COLUMN loft_ci TEXT NOT NULL DEFAULT '{}'", [])?;
         }
         // FYIs used to wait in the agent's `data`; move any still there to their table, once.
         conn.execute_batch(
@@ -2670,6 +2778,33 @@ impl Db {
     }
 
 
+    /// The disk writes history (disk_writes.rs): the disk's counter as last read, as JSON, and each stretch's totals.
+    pub fn disk_writes(&self) -> Result<(Option<String>, Vec<(i64, crate::disk_writes::Writes)>)> {
+        let c = self.0.lock().unwrap();
+        let last = c.query_row("SELECT data FROM disk_writes_last WHERE id = 1", [], |r| r.get(0)).optional()?;
+        let mut st = c.prepare("SELECT slot, total, loft, agents, loft_ci FROM disk_writes")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?;
+        let mut out = vec![];
+        for r in rows {
+            let (slot, total, loft, agents, loft_ci) = r?;
+            out.push((slot, crate::disk_writes::Writes { total: total as u64, loft: loft as u64, agents: serde_json::from_str(&agents)?, loft_ci: serde_json::from_str(&loft_ci)? }));
+        }
+        Ok((last, out))
+    }
+
+    /// Saves the counter as last read with the stretches that changed, together, and forgets the ones before `first`.
+    pub fn save_disk_writes(&self, last: &str, rows: &[(i64, crate::disk_writes::Writes)], first: i64) -> Result<()> {
+        let mut c = self.0.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO disk_writes_last (id, data) VALUES (1, ?1)", [last])?;
+        for (slot, w) in rows {
+            tx.execute("INSERT OR REPLACE INTO disk_writes (slot, total, loft, agents, loft_ci) VALUES (?1, ?2, ?3, ?4, ?5)", params![slot, w.total as i64, w.loft as i64, serde_json::to_string(&w.agents)?, serde_json::to_string(&w.loft_ci)?])?;
+        }
+        tx.execute("DELETE FROM disk_writes WHERE slot < ?1", [first])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// "Needs you" items the user dismissed in the last 30 days (older ones are forgotten). A flagged push
     /// (workflow_pushes.rs) is kept until then, so it goes with the dismissal that hid it, of its own
     /// `push_workflows:{repo}:{key}` item or of the `pr_workflows:{id}:{key}` one of a PR in its repo; else it would show
@@ -2887,6 +3022,7 @@ impl Db {
                 stalled_at: String::new(),
                 stalled_on: vec![],
                 stall_ask: None,
+                questions: vec![],
                 lead_resumes: vec![],
                 brake: String::new(),
                 auto_resumes: vec![],
@@ -2909,6 +3045,7 @@ impl Db {
                 final_ci: String::new(),
                 final_ci_since: String::new(),
                 final_ci_fix: String::new(),
+                ready_runs: None,
                 final_no_ci: String::new(),
                 actions_runs: Default::default(),
                 reviewed_to: String::new(),
@@ -2917,11 +3054,14 @@ impl Db {
                 infra: None,
                 ci_rerun: None,
                 flaky: vec![],
+                infra_failures: vec![],
                 recipe_changes: vec![],
                 recipe_step: String::new(),
                 recipe_step_why: String::new(),
                 ci_mode: None,
                 final_loft_ci: String::new(),
+                final_every_check: false,
+                final_loft_ci_error: String::new(),
                 ci_queued_since: String::new(),
                 ci_head: String::new(),
                 ci_head_seen: String::new(),
@@ -3070,6 +3210,14 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
+    /// Every project's saved `key`, by project.
+    pub fn setting_of_projects(&self, key: &str) -> Result<Vec<(String, Value)>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT project, value FROM project_settings WHERE key = ?1 ORDER BY project")?;
+        let rows = st.query_map([key], |r| Ok((r.get::<_, String>(0)?, serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null))))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn set_project_setting(&self, project: &str, key: &str, s: &ProjectSetting) -> Result<()> {
         let c = self.0.lock().unwrap();
         c.execute(
@@ -3107,19 +3255,27 @@ impl Db {
         Ok(c.query_row("SELECT data FROM ci_runs WHERE id = ?1", [id], |r| r.get(0)).optional()?)
     }
 
-    /// The newest CI run of `project` for `content` in one of `states`, as JSON.
-    pub fn ci_run_for(&self, project: &str, content: &str, states: &[&str]) -> Result<Option<String>> {
-        let c = self.0.lock().unwrap();
-        let states = serde_json::to_string(states)?;
-        let sql = "SELECT data FROM ci_runs WHERE project = ?1 AND content = ?2 AND state IN (SELECT value FROM json_each(?3)) ORDER BY created_at DESC, rowid DESC LIMIT 1";
-        Ok(c.query_row(sql, params![project, content, states], |r| r.get(0)).optional()?)
-    }
-
-    /// Every CI run of `project` for `content`, as JSON.
+    /// Every CI run of `project` for `content`, as JSON, oldest first.
     pub fn ci_runs_for(&self, project: &str, content: &str) -> Result<Vec<String>> {
         let c = self.0.lock().unwrap();
         let mut st = c.prepare("SELECT data FROM ci_runs WHERE project = ?1 AND content = ?2 ORDER BY created_at, rowid")?;
         let rows = st.query_map(params![project, content], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
+    /// Every CI run of `project` asked for at `since` (RFC 3339) or later, in state `state` or, with None, in any, as JSON.
+    pub fn ci_runs_since(&self, project: &str, state: Option<&str>, since: &str) -> Result<Vec<String>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT data FROM ci_runs WHERE project = ?1 AND (?2 IS NULL OR state = ?2) AND created_at >= ?3 ORDER BY created_at, rowid")?;
+        let rows = st.query_map(params![project, state, since], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
+    /// Every CI run of any project asked for at `since` (RFC 3339) or later, as JSON.
+    pub fn ci_runs_asked_since(&self, since: &str) -> Result<Vec<String>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT data FROM ci_runs WHERE created_at >= ?1 ORDER BY created_at, rowid")?;
+        let rows = st.query_map([since], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
         Ok(rows)
     }
 
@@ -3243,6 +3399,14 @@ impl Db {
         let c = self.0.lock().unwrap();
         let mut q = c.prepare("SELECT data FROM deliveries WHERE repo = ?1 AND (?2 = 0 OR state NOT IN ('ready', 'settled', 'merged')) ORDER BY spec")?;
         let rows = q.query_map(params![repo, unsettled], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.iter().map(|d| serde_json::from_str(d)).collect::<serde_json::Result<_>>()?)
+    }
+
+    /// The Deliveries whose PR is #pr of `repo` (its name in any case), a spec's or a standalone ticket's.
+    pub fn deliveries_of_pr(&self, repo: &str, pr: i64) -> Result<Vec<Delivery>> {
+        let c = self.0.lock().unwrap();
+        let mut q = c.prepare("SELECT data FROM deliveries WHERE repo = ?1 COLLATE NOCASE AND json_extract(data, '$.pr') = ?2 ORDER BY spec")?;
+        let rows = q.query_map(params![repo, pr], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.iter().map(|d| serde_json::from_str(d)).collect::<serde_json::Result<_>>()?)
     }
 
@@ -3812,10 +3976,11 @@ impl Db {
         })
     }
 
+    /// Newest first; of those asked at the same time, the last one added first.
     pub fn list_permissions(&self, agent_id: Option<&str>) -> Result<Vec<PermissionRequest>> {
         let c = self.0.lock().unwrap();
         let mut st = c.prepare(
-            "SELECT data FROM permissions WHERE (?1 IS NULL OR agent_id = ?1) ORDER BY created_at DESC LIMIT 200",
+            "SELECT data FROM permissions WHERE (?1 IS NULL OR agent_id = ?1) ORDER BY created_at DESC, rowid DESC LIMIT 200",
         )?;
         let rows = st.query_map([agent_id], |r| r.get::<_, String>(0))?;
         let mut out = vec![];
@@ -4258,6 +4423,25 @@ mod tests {
     }
 
     #[test]
+    fn disk_writes_from_before_loft_cis_part_have_none() {
+        use crate::disk_writes::Writes;
+        let path = crate::testdir::for_this_test("disk-writes-loft-ci").join("writes.db");
+        let old = Writes { total: 900, loft: 10, agents: [("a".to_string(), 500)].into(), ..Default::default() };
+        {
+            let db = Db::open(&path).unwrap();
+            db.save_disk_writes("{}", &[(7, old.clone())], 0).unwrap();
+            // As the table was before Loft CI's part was counted.
+            db.0.lock().unwrap().execute("ALTER TABLE disk_writes DROP COLUMN loft_ci", []).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.disk_writes().unwrap().1, [(7, old.clone())]);
+        let new = Writes { loft_ci: [("loft".to_string(), 300)].into(), ..old.clone() };
+        db.save_disk_writes("{}", &[(8, new.clone())], 0).unwrap();
+        assert_eq!(db.disk_writes().unwrap().1, [(7, old), (8, new)]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn pause_windows_become_working_windows_once() {
         let path = crate::testdir::for_this_test("working-hours").join("working-hours.db");
         let paused = vec![QuietWindow { days: vec![0, 1, 2, 3, 4], start: "09:00".into(), end: "17:00".into() }];
@@ -4279,6 +4463,22 @@ mod tests {
     }
 
     #[test]
+    fn ci_runs_by_date_are_found_by_index_on_an_older_database() {
+        let path = crate::testdir::for_this_test("ci-runs-by-date").join("d.db");
+        Db::open(&path).unwrap().0.lock().unwrap().execute_batch("DROP INDEX ci_runs_project_created; DROP INDEX ci_runs_created").unwrap();
+        let db = Db::open(&path).unwrap();
+        let c = db.0.lock().unwrap();
+        for (sql, index) in [
+            ("SELECT data FROM ci_runs WHERE project = 'a' AND ('passed' IS NULL OR state = 'passed') AND created_at >= '2026' ORDER BY created_at, rowid", "ci_runs_project_created (project=? AND created_at>?)"),
+            ("SELECT data FROM ci_runs WHERE created_at >= '2026' ORDER BY created_at, rowid", "ci_runs_created (created_at>?)"),
+        ] {
+            let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan = st.query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ");
+            assert!(plan.contains(&format!("USING INDEX {index}")) && !plan.contains("TEMP B-TREE"), "{sql}: {plan}");
+        }
+    }
+
+    #[test]
     fn big_lists_sort_by_index_and_temp_stays_in_memory_on_an_older_database() {
         let path = crate::testdir::for_this_test("sort-indexes").join("sort-indexes.db");
         {
@@ -4286,7 +4486,7 @@ mod tests {
             let db = Db::open(&path).unwrap();
             db.0.lock()
                 .unwrap()
-                .execute_batch("DROP INDEX IF EXISTS pull_requests_created; DROP INDEX IF EXISTS pull_requests_number; DROP INDEX IF EXISTS tasks_created; DROP INDEX IF EXISTS deliveries_spec; DROP INDEX IF EXISTS permissions_created;")
+                .execute_batch("DROP INDEX IF EXISTS pull_requests_created; DROP INDEX IF EXISTS pull_requests_number; DROP INDEX IF EXISTS tasks_created; DROP INDEX IF EXISTS deliveries_spec; DROP INDEX IF EXISTS permissions_newest; CREATE INDEX permissions_created ON permissions(created_at DESC);")
                 .unwrap();
         }
         let db = Db::open(&path).unwrap();
@@ -4301,16 +4501,49 @@ mod tests {
             "SELECT data FROM pull_requests WHERE slug = 'o/r' AND number = 1 ORDER BY created_at DESC LIMIT 1",
             "SELECT data FROM tasks ORDER BY created_at DESC",
             "SELECT data FROM deliveries ORDER BY spec DESC",
-            "SELECT data FROM permissions WHERE (NULL IS NULL OR agent_id = NULL) ORDER BY created_at DESC LIMIT 200",
+            "SELECT data FROM permissions WHERE (NULL IS NULL OR agent_id = NULL) ORDER BY created_at DESC, rowid DESC LIMIT 200",
         ] {
             let p = plan(sql);
             assert!(p.contains("USING INDEX") && !p.contains("TEMP B-TREE"), "{sql}: {p}");
         }
+        let old: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'permissions_created'", [], |r| r.get(0)).unwrap();
+        assert_eq!(old, 0, "the index permissions_newest replaced is gone");
         // 2 = MEMORY: a sort or index too big for the page cache never goes to an etilqs_* file.
         assert_eq!(c.pragma_query_value(None, "temp_store", |r| r.get::<_, i64>(0)).unwrap(), 2);
         drop(c);
         drop(db);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn permissions_come_newest_first_even_when_asked_at_the_same_time() {
+        let db = Db::open(&crate::testdir::for_this_test("permissions-order").join("loft.db")).unwrap();
+        let ask = |id: &str, agent: &str, at: &str| PermissionRequest {
+            id: id.into(),
+            agent_id: agent.into(),
+            source: "prompt".into(),
+            tool_name: "Bash".into(),
+            input: serde_json::json!({}),
+            reason: String::new(),
+            said: String::new(),
+            rule: String::new(),
+            status: "pending".into(),
+            created_at: at.into(),
+        };
+        // Ids out of order, so only the order they were added can tell the tied ones apart.
+        for p in [
+            ask("newest", "a", "2026-12-02T00:00:00Z"),
+            ask("m-first", "a", "2026-12-01T00:00:00Z"),
+            ask("z-second", "b", "2026-12-01T00:00:00Z"),
+            ask("a-third", "a", "2026-12-01T00:00:00Z"),
+        ] {
+            db.save_permission(&p).unwrap();
+        }
+        // An answer keeps its place.
+        db.save_permission(&PermissionRequest { status: "denied".into(), ..ask("m-first", "a", "2026-12-01T00:00:00Z") }).unwrap();
+        let ids = |agent| db.list_permissions(agent).unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(None), ["newest", "a-third", "z-second", "m-first"]);
+        assert_eq!(ids(Some("a")), ["newest", "a-third", "m-first"]);
     }
 
     #[test]

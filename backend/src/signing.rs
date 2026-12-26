@@ -107,7 +107,9 @@ pub fn cli() -> ! {
 /// "loft" identity (Loft stays ad-hoc signed), when this is an up-to-date signed copy, or when signing fails.
 /// A signed copy older than the build runs the build instead, which signs a fresh copy.
 pub fn ensure() {
-    if !cfg!(target_os = "macos") {
+    // Reviewers share a read-only CI output. Keep Cargo's ad-hoc signature on that
+    // disposable build so none of them writes a signed sibling beside it.
+    if !cfg!(target_os = "macos") || cfg!(loft_ci_test_build) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };

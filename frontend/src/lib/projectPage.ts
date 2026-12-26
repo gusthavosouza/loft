@@ -9,7 +9,7 @@ export const projectHref = (name: string) => `/projects/${encodeURIComponent(nam
 
 /** The pages of Project settings, in the order of their left list, and the settings each holds (by key). */
 export const PROJECT_SETTINGS_PAGES = [
-  { id: "delivery", label: "Delivery", about: "How this project's Deliveries branch, wait for CI and merge.", keys: ["base_branch", "ci_mode", "loft_ci", "github_ci_with_loft_ci", "ci_grace_minutes", "max_rounds", "merge_method"] },
+  { id: "delivery", label: "Delivery", about: "How this project's Deliveries branch, wait for CI and merge.", keys: ["base_branch", "ci_mode", "loft_ci", "github_ci_with_loft_ci", "ci_locks", "ci_grace_minutes", "max_rounds", "merge_method"] },
   { id: "team", label: "Reviewers & team", about: "Who checks each ticket, and what new agents start on.", keys: ["ticket_reviewers", "team_model", "team_effort", "team_subagent_model"] },
   { id: "github", label: "GitHub", about: "What Loft sends to GitHub for this project, and what Actions cost.", keys: ["auto_publish", "comment_approval"] },
   { id: "build", label: "Build & design", about: "Shared build cache and the project's DESIGN.md.", keys: ["sccache", "design_md"] },

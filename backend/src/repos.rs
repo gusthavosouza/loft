@@ -172,7 +172,8 @@ pub struct GithubItem {
 
 /// Git processes running at once. The Projects scan asks 9 things of every repo in parallel; with a few
 /// dozen repos that's hundreds of processes and pipes, past launchd's 256 open files, so spawns failed
-/// ("spawning git") and repos showed no GitHub remote.
+/// ("spawning git") and repos showed no GitHub remote. Loft raises that limit (`sys::raise_open_files`), but not
+/// where the hard one is as low.
 const GIT_AT_ONCE: usize = 16;
 static GIT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(GIT_AT_ONCE);
 

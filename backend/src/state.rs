@@ -33,6 +33,8 @@ pub enum Event {
     Issues { project: String },
     /// A Delivery changed: its state, its tickets or who has them.
     Delivery { repo: String, spec: i64 },
+    /// Loft CI's queue moved, or its estimates did: `GET /api/loft-ci/queue` has it as it is now (loft_ci.rs).
+    LoftCi,
     /// The "needs you" list changed: its size, how many are urgent, how many of each the user hasn't seen
     /// (`new`, `new_urgent`: the counter), and the item ids.
     NeedsYou { count: u64, urgent: u64, new: u64, new_urgent: u64, ids: Vec<serde_json::Value> },
@@ -208,8 +210,8 @@ pub struct Runtime {
     /// What Loft keeps on disk by category, as sweep::measure_total last measured: Needs you shows `loft_big` once its
     /// total passes Settings → Disk's `loft_warn_gb`
     pub loft_disk: Option<crate::sweep::LoftDisk>,
-    /// What Loft and its agents wrote to disk, by minute for the last 24 h (disk_writes.rs): Needs you shows
-    /// `disk_writes` while it spikes
+    /// What was written to the disk in the last 8 days, with Loft's and its agents' parts (disk_writes.rs): Needs you
+    /// shows `disk_writes` on a day whose total passes Settings → Disk's `disk_writes_day_gb`
     pub disk_writes: crate::disk_writes::Monitor,
     /// How many cleans and sweeps have ended; `total_after`, how many had when the kept `loft_disk`'s measure began.
     /// Behind, `GET /api/workspaces` waits for a new total rather than show one from before a removal (sweep::total)
@@ -217,9 +219,9 @@ pub struct Runtime {
     pub total_after: u64,
     /// `GET /api/workspaces` is measuring Loft's total again in the background: one at a time, however often it's asked
     pub totaling: bool,
-    /// agent id -> the tickets ("#7") whose end queued a Sweep of its workspace, run once it is out of a run
+    /// agent id -> the tickets whose end queued a Sweep of its workspace, run once it is out of a run
     /// (sweep::ticket_ended): one per agent, however many tickets ended meanwhile
-    pub sweep_queue: Vec<(String, Vec<String>)>,
+    pub sweep_queue: Vec<(String, Vec<crate::sweep::Ended>)>,
     /// Agents of an ended Delivery's team whose Simulator device is shut down and erased when their current run ends
     /// (simulator::delivery_ended)
     pub device_erases: std::collections::HashSet<String>,

@@ -494,7 +494,7 @@ fn first_line(s: &str) -> &str {
 }
 
 /// `s` without terminal colour codes or other control characters, keeping its lines; a tab becomes a space.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -620,8 +620,7 @@ esac
         let mut st = crate::tasks::tests::state();
         let dir = st.cfg.root.as_path().to_path_buf();
         let bin = dir.join("fake-claude-brief");
-        std::fs::write(&bin, FAKE).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, FAKE);
         st.settings = std::sync::Arc::new(crate::settings::Store::load(&dir).unwrap());
         let mut s = st.settings.get();
         s.claude_bin = bin.to_string_lossy().into();
@@ -638,6 +637,13 @@ esac
         format!("{tag} so the cart total is wrong after a split payment and {}", "we really need to look at it again ".repeat(12))
     }
 
+    /// Looks in this test's `loft-voice` folder, which must be there: no call's prompt file outlives it.
+    #[cfg(unix)]
+    fn no_prompt_left(st: &AppState, after: &str) {
+        let left: Vec<_> = std::fs::read_dir(temp_dir(st).join("loft-voice")).unwrap().map(|f| f.unwrap().path()).collect();
+        assert!(left.is_empty(), "after {after}: {left:?} left behind");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn briefs_long_dictations_and_keeps_the_original_otherwise() {
@@ -646,26 +652,28 @@ esac
         assert_eq!(call(&st, short).await, json!({ "text": short, "briefed": false, "reason": "already short" }));
         let r = call(&st, &long("ok")).await;
         assert_eq!((r["briefed"].clone(), r["text"].clone()), (json!(true), json!("Goal: fix the cart total after a split payment.")));
+        no_prompt_left(&st, "a brief");
         for (tag, reason) in [("INVENT", "brief added something"), ("LONGER", "the brief wasn't shorter"), ("FAIL", "claude exited")] {
             let input = long(tag);
             let r = call(&st, &input).await;
             assert_eq!((r["briefed"].clone(), r["text"].clone()), (json!(false), json!(input.trim())), "{tag}");
             assert!(r["reason"].as_str().unwrap().starts_with(reason), "{tag}: {r}");
+            no_prompt_left(&st, tag);
         }
-        // The timeout case gets its own short limit against a fake that never answers, so neither side races the clock.
-        let r = brief_within(&st, &long("SLOW"), Duration::from_millis(100)).await.ok().unwrap().0;
-        assert_eq!((r["briefed"].clone(), r["reason"].clone()), (json!(false), json!("cleanup timed out")));
-        assert!(brief(State(st.clone()), Json(CleanBody { text: "  ".into() })).await.is_err());
-
-        // Each call's prompt file is gone once it returns: after a brief, a failure and a timeout alike.
+        // The folder looked in is the one those four calls' prompts were in, as the fake saw them.
         let log = st.settings.get().projects_dir.join("prompt-files.log");
         let files: Vec<String> = std::fs::read_to_string(log).unwrap().lines().map(String::from).collect();
-        assert_eq!(files.len(), 5, "{files:?}");
+        assert_eq!(files.len(), 4, "{files:?}");
         let own = temp_dir(&st).canonicalize().unwrap().join("loft-voice");
         for f in files {
-            assert!(std::path::Path::new(&f).starts_with(&own), "{f} is outside this test's {own:?}");
-            assert!(!std::path::Path::new(&f).exists(), "{f} is left behind");
+            assert_eq!(std::path::Path::new(&f).parent(), Some(own.as_path()), "{f} is outside this test's {own:?}");
         }
+        // The timeout case gets its own short limit against a fake that never answers, so neither side races the clock.
+        // Under load the fake is killed before its first line runs: only the folder says whether its prompt is gone.
+        let r = brief_within(&st, &long("SLOW"), Duration::from_millis(100)).await.ok().unwrap().0;
+        assert_eq!((r["briefed"].clone(), r["reason"].clone()), (json!(false), json!("cleanup timed out")));
+        no_prompt_left(&st, "a timeout");
+        assert!(brief(State(st.clone()), Json(CleanBody { text: "  ".into() })).await.is_err());
     }
 
     #[test]
@@ -687,8 +695,7 @@ esac
     #[cfg(unix)]
     fn fake_fm(st: &AppState, body: &str) {
         let bin = st.cfg.root.as_path().join("fake-fm");
-        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{body}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{body}\n"));
         FAKE_FM.with(|f| *f.borrow_mut() = Some(bin));
     }
 
@@ -817,8 +824,7 @@ esac
     fn fake_helper(st: &AppState, body: &str) {
         let bin = helper(st);
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, format!("#!/bin/sh\n{body}\n"));
     }
 
     async fn talk(st: &AppState, session: &str, audio: &[u8], last: bool) -> Result<Value, (StatusCode, String)> {

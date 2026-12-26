@@ -94,7 +94,7 @@ impl Owners {
 
 /// The working folder of `pid`, if Loft may read it (a process of the user's).
 #[cfg(target_os = "macos")]
-fn cwd_of(pid: i32) -> Option<PathBuf> {
+pub fn cwd_of(pid: i32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
@@ -107,7 +107,7 @@ fn cwd_of(pid: i32) -> Option<PathBuf> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn cwd_of(pid: i32) -> Option<PathBuf> {
+pub fn cwd_of(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 

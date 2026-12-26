@@ -419,12 +419,15 @@ pub(crate) fn verdicts_hold(pr: &PullRequest) -> bool {
 
 /// Marks an open draft ready for review once the verdicts its kind of change needs are on its current head,
 /// and none is a failure. One files read per draft head (cached on the PR), one GraphQL call when it flips; done
-/// once per head. Loft never merges.
+/// once per head. The PR of a Delivery that hasn't finished is left alone: the Delivery marks it ready. Loft never merges.
 async fn mark_ready_if_due(state: &AppState, pr: &mut PullRequest) {
     if pr.state != "open" || !pr.draft || pr.gone || pr.node_id.is_empty() || pr.head_sha.is_empty() || pr.ready_sha == pr.head_sha {
         return;
     }
     if pr.labels.iter().any(|l| VERDICTS.iter().any(|(_, _, bad)| bad == l)) {
+        return;
+    }
+    if crate::delivery::holds_draft(state, &pr.slug, pr.number) {
         return;
     }
     if !kind_known(state, pr).await {
@@ -1189,6 +1192,32 @@ mod tests {
         let docs_failing = draft_pr(&st, &fake, "rdy-docs2", 7, &["tests:failing"], &["docs/a.md"]).await;
         assert!(docs_failing.draft);
         assert_eq!(ready_calls(&fake), 1);
+    }
+
+    /// #887: a Delivery holds only its own PR, and only until it finishes.
+    #[tokio::test]
+    async fn a_pr_in_the_repo_of_an_unfinished_delivery_but_not_its_own_still_becomes_ready() {
+        let st = state_with_token();
+        let fake = own_fake(&st);
+        let delivery = |project: &str, pr: i64, state: &str| {
+            // The same repo, named in another case than the PR's link.
+            let repo = format!("Octo/{project}");
+            crate::delivery::record_spec(&st, &repo, 40, project, "", "spec/40-x");
+            crate::delivery::update(&st, &repo, 40, |d| (d.pr, d.state) = (Some(pr), state.into())).unwrap();
+        };
+        for (project, pr, state) in [("own-other", 9, "running"), ("own-code", 9, "running"), ("own-done", 1, "ready"), ("own-held", 1, "running")] {
+            delivery(project, pr, state);
+        }
+        let docs = draft_pr(&st, &fake, "own-other", 1, &[], &["docs/a.md"]).await;
+        assert!(!docs.draft, "a grill's Docs PR, say");
+        let code = draft_pr(&st, &fake, "own-code", 1, &["tests:green", "security:passed"], &["backend/src/a.rs"]).await;
+        assert!(!code.draft, "code, with its verdicts");
+        let done = draft_pr(&st, &fake, "own-done", 1, &[], &["docs/a.md"]).await;
+        assert!(!done.draft, "its Delivery is done");
+        assert_eq!(ready_calls(&fake), 3);
+        let held = draft_pr(&st, &fake, "own-held", 1, &[], &["docs/a.md"]).await;
+        assert!(held.draft, "its Delivery is building");
+        assert_eq!(ready_calls(&fake), 3);
     }
 
     /// #1153: with a Designer in the team, a web or app PR waits for design:passed; backend, docs and a team

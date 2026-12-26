@@ -110,6 +110,12 @@ pub async fn get(State(state): State<AppState>) -> Json<Value> {
     Json(json!(state.system.get()))
 }
 
+/// This Mac's (used, total) memory in bytes, as the header shows it.
+#[cfg(target_os = "macos")]
+pub fn memory_used_total() -> Option<(u64, u64)> {
+    memory::used_total()
+}
+
 #[cfg(target_os = "macos")]
 mod sensors {
     use std::ffi::{c_char, c_void};

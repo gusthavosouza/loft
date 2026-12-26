@@ -21,7 +21,7 @@ test("every project setting the server has sits on exactly one Project settings 
   // Each Def's key, by the const it names.
   const consts = new Map([...rust.matchAll(/const (\w+): &str = "(\w+)";/g)].map((m) => [m[1], m[2]]));
   const keys = [...rust.matchAll(/Def \{\s*key: (\w+),/g)].map((m) => consts.get(m[1]));
-  assert.equal(keys.length, 15, "the 15 settings of today");
+  assert.equal(keys.length, 16, "the 16 settings of today");
   const placed = PROJECT_SETTINGS_PAGES.flatMap((p) => p.keys as readonly string[]);
   assert.deepEqual([...placed].sort(), [...keys].sort(), "each on one page, none twice, none missing");
   assert.deepEqual(PROJECT_SETTINGS_PAGES.map((p) => p.label), ["Delivery", "Reviewers & team", "GitHub", "Build & design"]);

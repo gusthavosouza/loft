@@ -14,6 +14,26 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
     var sweeping: CleanLog?
     /// The log stops answering, as when Loft goes away (tests).
     var cleanLogFails = false
+    /// A flaky link (#1310, tests): the event stream won't open, and the next `infoFailures` `info()` calls fail.
+    var streamFails = false
+    var infoFailures = 0
+    /// How many times the event stream opened (tests).
+    private(set) var streamsOpened = 0
+    private(set) var streamAttempts = 0
+    /// The event stream never answers, as on a blackholed link (tests).
+    var streamHangs = false
+    /// info, agents, permissions and tasks each take this long, and the most of them seen at once is kept (tests).
+    var requestDelay: Duration?
+    private(set) var maxInFlight = 0
+    private(set) var infoCalls = 0
+    private var inFlight = 0
+
+    private func slow() async {
+        guard let requestDelay else { return }
+        locked { inFlight += 1; maxInFlight = max(maxInFlight, inFlight) }
+        try? await Task.sleep(for: requestDelay)
+        locked { inFlight -= 1 }
+    }
     private var taskList: [HBTask]
     private var deliveryList: [DeliverySummary] = []
     private var msgs: [String: [ChatMessage]]
@@ -761,11 +781,18 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
 
     public func info() async throws -> ServerInfo {
         try check()
+        locked { infoCalls += 1 }
+        await slow()
+        try locked {
+            guard infoFailures > 0 else { return }
+            infoFailures -= 1
+            throw APIError.unreachable("fixture info failed")
+        }
         return ServerInfo(version: "0.1.0", host: "fixture-mac.tailnet.ts.net",
                           features: ["tasks", "activity", "idempotent_messages", "voice_clean", "system", "run_watchdog", "needs_you", "push", "voice_brief", "plans", "backups", "workspaces", "clean_picker", "agent_devices", "left_processes", "reply", "saved"] + (grill ? ["grill"] : []))
     }
 
-    public func agents() async throws -> [Agent] { try check(); return locked { agentList } }
+    public func agents() async throws -> [Agent] { try check(); await slow(); return locked { agentList } }
 
     public func messages(agentId: String, limit: Int, before: Int64?) async throws -> [ChatMessage] {
         try check()
@@ -1508,7 +1535,7 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
         agentList[i].waitingSince = nil
         agentList[i].lastOutputAt = Date()
     }
-    public func permissions() async throws -> [PermissionRequest] { try check(); return locked { perms } }
+    public func permissions() async throws -> [PermissionRequest] { try check(); await slow(); return locked { perms } }
 
     public func decidePermission(id: String, decision: String, answers: [String: String]?) async throws {
         try check()
@@ -1530,7 +1557,7 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
                             title: "Settings endpoints", state: "open", draft: false, createdAt: Date().addingTimeInterval(-1500),
                             changesWorkflows: workflows ? true : nil)]
     }
-    public func tasks() async throws -> [HBTask] { try check(); return locked { taskList } }
+    public func tasks() async throws -> [HBTask] { try check(); await slow(); return locked { taskList } }
     public func deliverySummaries() async throws -> [DeliverySummary] { try check(); return locked { deliveryList } }
     /// A GitHub spec's Delivery card, from its Delivery in the list; nil for a spec without one.
     public func issueDelivery(taskId: String) async throws -> IssueDelivery? {
@@ -1878,7 +1905,7 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
         }
     }
 
-    public func addTaskComment(id: String, text: String, clientId: String, github: Bool?) async throws {
+    public func addTaskComment(id: String, text: String, clientId: String, github: Bool?, question: String?) async throws {
         try check()
         locked {
             let mirrored = taskList.first { $0.id == id }?.github != nil && github != false
@@ -2088,11 +2115,30 @@ public final class FixtureAPI: LoftAPI, @unchecked Sendable {
 
     public func eventLines() async throws -> AsyncThrowingStream<String, Error> {
         try check()
+        try locked {
+            streamAttempts += 1
+            if streamFails { throw APIError.unreachable("fixture stream failed") }
+        }
+        // A link that swallows packets: the request never answers.
+        if streamHangs { try await Task.sleep(for: .seconds(3600)) }
+        locked { streamsOpened += 1 }
         // A stream that stays open, like a quiet server.
         return AsyncThrowingStream { c in
             locked { live = c }
             let t = Task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }; c.finish() }
             c.onTermination = { _ in t.cancel() }
+        }
+    }
+
+    /// The open stream drops, as on a lossy link (tests).
+    func dropStream() { locked { live?.finish(throwing: APIError.unreachable("fixture stream dropped")); live = nil } }
+
+    /// The agent says something with no live event, as while the app was away (tests).
+    func sayQuietly(_ text: String, in agentId: String) {
+        locked {
+            nextId += 1
+            msgs[agentId, default: []].append(ChatMessage(id: nextId, agentId: agentId, runId: nil, role: "assistant", kind: "text",
+                                                          content: text, meta: nil, createdAt: .now))
         }
     }
 

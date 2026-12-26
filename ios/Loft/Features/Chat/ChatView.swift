@@ -509,9 +509,12 @@ struct ChatView: View {
             do { try await store.loadConversation(agentId); loadError = nil } catch { loadError = APIError.from(error) }
             loading = false
         }
-        .onChange(of: store.isLive) { _, live in
-            // History may have moved on while disconnected.
-            if live { Task { try? await store.loadConversation(agentId) } }
+        // While on screen, each refresh (a reconnect, the app coming back, a polling round) reloads it (#1310).
+        .onAppear { store.showChat(agentId) }
+        .onDisappear { store.hideChat(agentId) }
+        .onChange(of: agentId) { old, new in
+            store.hideChat(old)
+            store.showChat(new)
         }
     }
 }

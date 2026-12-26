@@ -18,6 +18,7 @@ export type ServerEvent =
   | { type: "task_comment"; comment: TaskComment }
   | { type: "issues"; project: string }
   | { type: "delivery"; repo: string; spec: number }
+  | { type: "loft_ci" }
   | { type: "needs_you"; count: number; urgent: number; new: number; new_urgent: number; ids: string[] }
   | { type: "handoffs" };
 

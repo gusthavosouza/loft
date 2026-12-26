@@ -728,8 +728,7 @@ esac
         let dir = st.cfg.root.as_path().join("xcrun");
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("xcrun");
-        std::fs::write(&bin, FAKE_XCRUN).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, FAKE_XCRUN);
         st.cfg = Arc::new(crate::state::Config { port: st.cfg.port, storage_dir: st.cfg.storage_dir.clone(), xcrun: bin, xcode: st.cfg.xcode.clone(), root: st.cfg.root.clone(), derived_data: st.cfg.derived_data.clone(), simulator: true, transcripts: st.cfg.transcripts.clone(), lofts: st.cfg.lofts.clone() });
     }
 
@@ -741,8 +740,7 @@ esac
         let root = dir.join("root");
         std::fs::create_dir_all(&root).unwrap();
         let bin = dir.join("xcode-select");
-        std::fs::write(&bin, format!("#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/xcode-select.log\"\necho '{selected}'\n")).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, format!("#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/xcode-select.log\"\necho '{selected}'\n"));
         let xcode = XcodeLookup { developer_dir, xcode_select: bin, root: root.clone() };
         st.cfg = Arc::new(crate::state::Config { port: st.cfg.port, storage_dir: st.cfg.storage_dir.clone(), xcrun: st.cfg.xcrun.clone(), xcode, root: st.cfg.root.clone(), derived_data: st.cfg.derived_data.clone(), simulator: st.cfg.simulator, transcripts: st.cfg.transcripts.clone(), lofts: st.cfg.lofts.clone() });
         st.xcode = Default::default();

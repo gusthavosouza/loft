@@ -21,8 +21,9 @@ use crate::sys::Canonical;
 
 pub const PERMISSION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// How long a tool call that waits for the user may run: the permission timeout plus a minute. It sets claude's
-/// MCP and Bash timeouts and the `timeout` the prompt tells agents to give a kill, so the three can't drift apart.
+/// How long a tool call that waits (for the user, or for a CI run) may run: the permission timeout plus a minute. It
+/// sets claude's MCP and Bash timeouts, how long the `loft` server may be silent in a call ([`loft_server`]; on Codex,
+/// how long a call to it may run) and the `timeout` the prompt tells agents to give a kill, so they can't drift apart.
 pub const TOOL_WAIT: Duration = Duration::from_secs(PERMISSION_TIMEOUT.as_secs() + 60);
 
 /// How long claude gets to exit after its final result before it is stopped, and after SIGTERM before SIGKILL.
@@ -677,12 +678,12 @@ You are **{name}** ({role}), an autonomous agent living inside Loft — the user
 - Keep that one clone per project and reuse it for every ticket and review: make a branch per ticket in it, and to check a PR run `git fetch origin pull/<N>/head` and `git checkout --detach <sha>` (the SHA your verdict names). Never clone a project again for a ticket or a review while that clone exists; if it's gone (Loft deletes a clone or worktree once no file in it has changed for {clone_days} and nothing in it is uncommitted, unpushed or stashed), clone the project again first and carry on. Never name a folder after a PR. If you need two branches at once, `git worktree add` from your own clone.
 - Run git only inside your clone (`git -C {ws}/<repo>`), never from the workspace root; if the clone is missing, clone it first, in a command of its own: run git on the new clone in the next command, not in the same one (`git clone x t && git -C t …` asks the user, because the guard can't know yet what the clone brought).
 - Write git commands, and every `cd` before a change (a git command, a build, an install), with the literal absolute path: no shell variables, `cd` chains or `$(…)` in them.
-- Name the program you run literally (a path or a command name), never a variable like `$BIN` or `$A` as the command: the checkout guard asks for those.
+- Name the program you run literally (a path or a command name), never a variable like `$BIN` or `$A` as the command: the checkout guard refuses those in your workspace, and asks the user anywhere else.
 - Before each new branch, `git fetch origin` and create it from the remote: `git switch -c <branch> origin/<base>`, where `<base>` is the branch named in the ticket's `## Branch` section, or otherwise the default branch (`origin/HEAD`, whether it's `main` or `master`). Before each build or review round, `git fetch origin` and `git pull --ff-only` on your branch. Never build a ticket on a local default branch you haven't fetched.
-- Before you submit a ticket, mark a PR ready or start a review round, `git fetch origin` and `git merge origin/<base>` into your branch (merge, not rebase, so nobody force-pushes), resolve any conflicts, re-run the tests, then push. Loft refuses a submission whose branch is behind its base.
+- Before you submit a ticket, mark a PR ready or start a review round, `git fetch origin` and `git merge origin/<base>` into your branch (merge, not rebase, so nobody force-pushes), resolve any conflicts, {merge_tests}, then push. Loft refuses a submission whose branch is behind its base.
 - If your clone's `origin` isn't the project's GitHub remote (`git remote get-url origin`), `git remote set-url origin <the project's GitHub URL>` before fetching.
 - Leave the project's `pr-assets` branch (images for PRs) out of every clone: clone with `git clone --single-branch <url> <clone>` (a plain clone would download it all), then, in the next command, `git -C <clone> config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'`, `git -C <clone> config --add remote.origin.fetch '^refs/heads/pr-assets'` and `git -C <clone> fetch origin`. In a clone you already have whose `git -C <clone> config --get-all remote.origin.fetch` lacks `^refs/heads/pr-assets`, add it the same way, then `git -C <clone> update-ref -d refs/remotes/origin/pr-assets`. Never fetch, check out or push `pr-assets` from a clone.
-- Images for a PR (screenshots, recordings) go on the project's `pr-assets` branch through GitHub's contents API, never through a clone: one new file each, in a folder per PR (`pr<N>/`), with `base64 < <image> | tr -d '\n' > <image>.b64` and `gh api -X PUT repos/<owner>/<repo>/contents/pr<N>/<name> -f branch=pr-assets -f message='<what>' -F content=@<image>.b64`, then link `https://github.com/<owner>/<repo>/blob/pr-assets/pr<N>/<name>?raw=true`. If the branch doesn't exist yet, create it first: `gh api repos/<owner>/<repo>/git/refs -f ref=refs/heads/pr-assets -f sha=<the default branch's tip>`.
+- Images for a PR (screenshots, recordings) go on the project's `pr-assets` branch through GitHub's contents API, never through a clone: one new file each, in a folder per PR (`pr<N>/`), with `base64 < <image> | tr -d '\n' > <image>.b64` and `gh api -X PUT repos/<owner>/<repo>/contents/pr<N>/<name> -f branch=pr-assets -f message='<what>' -F content=@<image>.b64`, then link `https://github.com/<owner>/<repo>/blob/pr-assets/pr<N>/<name>?raw=true`. Loft creates that branch when a Delivery starts; never create it, or any other ref through GitHub's API, yourself. If it isn't there, post no image and don't ask for one: describe in your verdict or your submit (or in your reply, outside a Delivery) what the user should check by hand, and carry on: a missing image never holds a ticket.
 - When your PR is merged: `git fetch --prune origin`, `git switch --detach origin/<base>`, then `git branch -d <branch>` (never `-D`: git refuses if it isn't merged, and then you leave it and say so). If you used a worktree for it, `git worktree remove <path>` without `--force`.
 {team}- Keep a tidy workspace. Knowledge (decisions, how things work, gotchas worth keeping) goes in your memory, or in the repo's docs or ADRs when the team needs it, not in files. Reports (QA or security write-ups, plans, audits) go in `notes/`, kept small: text with a few images. Debug and test output (logs, `.xcresult` bundles, recordings, screenshots for a PR, fixtures) goes in `scratch/<ticket number>/` (for example `scratch/412/`, or `scratch/` when there is no ticket; Loft clears that after a week); Loft deletes a ticket's folder once the ticket is done, and test output left in `notes/` after a week, so never keep anything you need later in either.
 - When a repo you work on has `GLOSSARY.md` or `docs/adr/`, read them before you start and use the glossary's terms in code, docs and chat; respect the decisions the ADRs record.
@@ -726,6 +727,7 @@ You have persistent memory that survives across conversations and session resets
 Be concise in chat. Lead with the answer or the result. When you finish a task, say what you did and where the output lives."#,
         name = a.name,
         team = team_lines(a),
+        merge_tests = merge_tests(state, a),
         subagents = subagents,
         grill = crate::grill::prompt_section(),
         messaging = if state.settings.get().messaging_rules { MESSAGING_RULES } else { "" },
@@ -749,6 +751,19 @@ Be concise in chat. Lead with the answer or the result. When you finish a task, 
 /// A path as the prompt shows it: with forward slashes on Windows (see [`crate::sys::forward_slashes`]).
 fn shown(p: &Path) -> String {
     crate::sys::forward_slashes(p)
+}
+
+/// What the Workspace's rule on merging the base says to run after it: the tests, or only those the change touches in
+/// its projects with Loft CI, which runs the whole suite (#852).
+fn merge_tests(state: &AppState, a: &Agent) -> String {
+    let on: Vec<String> = a.projects.iter().filter(|p| crate::loft_ci::known_on(state, p)).map(|p| format!("`{p}`")).collect();
+    if on.is_empty() {
+        "re-run the tests".into()
+    } else if on.len() == a.projects.len() {
+        "run the tests your change touches (Loft CI runs the whole suite)".into()
+    } else {
+        format!("re-run the tests (in {}, only the tests your change touches: Loft CI runs the whole suite there)", crate::delivery::list_of(&on))
+    }
 }
 
 /// The Workspace lines naming its group and projects, main first; none when it has neither.
@@ -2056,6 +2071,21 @@ pub(crate) fn write_cargo_config(ws: &Path, role: &str) -> Result<()> {
     Ok(())
 }
 
+/// Loft's own server in the agent's MCP config. Claude Code aborts an MCP call that is silent for 5 minutes, whatever
+/// `MCP_TOOL_TIMEOUT` says; `timeout` (in ms) raises that for this server only, so the user's servers keep the 5.
+fn loft_server(state: &AppState, agent_id: &str, instance_token: Option<&str>) -> Value {
+    let mut loft = json!({
+        "type": "http",
+        "url": format!("http://127.0.0.1:{}/mcp/{agent_id}", state.cfg.port),
+        "timeout": TOOL_WAIT.as_millis() as u64,
+    });
+    // In an org, this Loft answers only requests that carry its instance token (org.rs).
+    if let Some(t) = instance_token {
+        loft["headers"] = json!({ crate::org::INSTANCE_HEADER: t });
+    }
+    loft
+}
+
 /// The claude command for a run. Writing its files fails the run rather than putting them on argv.
 fn build_command(state: &AppState, a: &Agent, resume: bool) -> Result<Command> {
     write_cargo_config(&workspace(state, &a.id), &a.role)?;
@@ -2065,12 +2095,7 @@ fn build_command(state: &AppState, a: &Agent, resume: bool) -> Result<Command> {
             servers.insert(k.clone(), v.clone());
         }
     }
-    let mut loft = json!({ "type": "http", "url": format!("http://127.0.0.1:{}/mcp/{}", state.cfg.port, a.id) });
-    // In an org, this Loft answers only requests that carry its instance token (org.rs).
-    if let Some(t) = crate::org::instance_token() {
-        loft["headers"] = json!({ crate::org::INSTANCE_HEADER: t });
-    }
-    servers.insert("loft".into(), loft);
+    servers.insert("loft".into(), loft_server(state, &a.id, crate::org::instance_token()));
     crate::org::link_files(state, a);
     let mcp_config = json!({ "mcpServers": servers }).to_string();
 
@@ -3276,9 +3301,13 @@ pub(crate) mod tests {
             "- Images for a PR (screenshots, recordings) go on the project's `pr-assets` branch through GitHub's contents API, never through a clone",
             "`gh api -X PUT repos/<owner>/<repo>/contents/pr<N>/<name> -f branch=pr-assets -f message='<what>' -F content=@<image>.b64`",
             "`https://github.com/<owner>/<repo>/blob/pr-assets/pr<N>/<name>?raw=true`",
+            "Loft creates that branch when a Delivery starts; never create it, or any other ref through GitHub's API, yourself.",
+            "If it isn't there, post no image and don't ask for one: describe in your verdict or your submit (or in your reply, outside a Delivery) what the user should check by hand, and carry on: a missing image never holds a ticket.",
         ] {
             assert!(p.contains(key), "{key}");
         }
+        // Claude Code's auto mode refuses an agent a new ref: Loft makes the branch (`delivery::start`).
+        assert!(!p.contains("git/refs") && !p.contains("create it first"));
         // Both sit in the Workspace section.
         let ws = &p[p.find("# Workspace").unwrap()..p.find("# Runs").unwrap()];
         assert!(ws.contains("out of every clone") && ws.contains("through GitHub's contents API"));
@@ -3324,8 +3353,39 @@ pub(crate) mod tests {
         assert!(!p.contains("git branch -D") && !p.contains("git worktree remove --force"));
     }
 
+    #[tokio::test]
+    async fn the_prompts_merge_rule_runs_only_the_tests_a_change_touches_in_projects_with_loft_ci() {
+        let st = crate::tasks::tests::state();
+        let mut a = crate::tasks::tests::agent(&st, "Worker");
+        let rule = |a: &Agent| system_prompt(&st, a).lines().find(|l| l.starts_with("- Before you submit a ticket,")).unwrap().to_string();
+        let today = "resolve any conflicts, re-run the tests, then push. Loft refuses";
+        let touched = "resolve any conflicts, run the tests your change touches (Loft CI runs the whole suite), then push. Loft refuses";
+        // No project, one Loft hasn't read yet, and one without a recipe: as before Loft CI.
+        assert!(rule(&a).contains(today), "{}", rule(&a));
+        let recipe = crate::loft_ci::tests::recipe(&[], &[("test", "true", "1m")]);
+        crate::loft_ci::tests::Repo::new(&st, "with-ci").commit(&[(crate::loft_ci::RECIPE_FILE, &recipe)], "Recipe");
+        crate::loft_ci::tests::Repo::new(&st, "without-ci");
+        a.projects = vec!["with-ci".into()];
+        assert!(rule(&a).contains(today), "{}", rule(&a));
+        a.projects = vec!["without-ci".into()];
+        assert_eq!(crate::loft_ci::has_recipe(&st, "without-ci").await, Ok(false));
+        assert!(rule(&a).contains(today) && !rule(&a).contains("Loft CI"), "{}", rule(&a));
+
+        // With Loft CI, only the tests the change touches.
+        a.projects = vec!["with-ci".into()];
+        assert_eq!(crate::loft_ci::has_recipe(&st, "with-ci").await, Ok(true));
+        assert!(rule(&a).contains(touched) && !rule(&a).contains("re-run the tests"), "{}", rule(&a));
+        // With both, the rule says where.
+        a.projects = vec!["without-ci".into(), "with-ci".into()];
+        assert!(rule(&a).contains("resolve any conflicts, re-run the tests (in `with-ci`, only the tests your change touches: Loft CI runs the whole suite there), then push."), "{}", rule(&a));
+        // Turned off in its Project settings: as before.
+        a.projects = vec!["with-ci".into()];
+        crate::project_settings::set(&st, "with-ci", "loft_ci", &json!("off"), None).unwrap();
+        assert!(rule(&a).contains(today), "{}", rule(&a));
+    }
+
     #[test]
-    fn the_kill_timeout_the_prompt_names_is_the_one_claude_allows() {
+    fn the_time_limits_of_a_run_all_come_from_tool_wait() {
         let st = crate::tasks::tests::state();
         let a = crate::tasks::tests::agent(&st, "Worker");
         let p = system_prompt(&st, &a);
@@ -3334,7 +3394,35 @@ pub(crate) mod tests {
         let env = |k: &str| cmd.as_std().get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned());
         assert_eq!(env("BASH_MAX_TIMEOUT_MS").as_deref(), Some(named));
         assert_eq!(env("MCP_TOOL_TIMEOUT").as_deref(), Some(named));
-        assert!(TOOL_WAIT > PERMISSION_TIMEOUT);
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(agent_file(&st, &a.id, "mcp.json")).unwrap()).unwrap();
+        assert_eq!(config["mcpServers"]["loft"]["timeout"].to_string(), named);
+        // Past every wait of Loft's tools: for the user, and for a CI run.
+        for wait in [PERMISSION_TIMEOUT, crate::delivery::CI_RUN_WAIT, crate::loft_ci::TRY_WAIT] {
+            assert!(TOOL_WAIT > wait, "{wait:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_loft_server_gets_a_time_limit_of_its_own() {
+        let st = crate::tasks::tests::state();
+        let mut a = crate::tasks::tests::agent(&st, "Worker");
+        let users = json!({ "gh": { "type": "http", "url": "http://gh" }, "slow": { "command": "npx", "args": ["slow"], "timeout": 5000 } });
+        a.mcp_servers = users.clone();
+        let cmd = build_command(&st, &a, false).unwrap();
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(agent_file(&st, &a.id, "mcp.json")).unwrap()).unwrap();
+        let mut servers = config["mcpServers"].as_object().unwrap().clone();
+        assert_eq!(servers.remove("loft"), Some(loft_server(&st, &a.id, crate::org::instance_token())));
+        assert_eq!(Value::Object(servers), users, "the user's servers stay as they set them");
+        // In the environment it would hold for every server.
+        assert!(!cmd.as_std().get_envs().any(|(k, _)| k == "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"));
+
+        // The same limit outside an org and in one, where the server also carries the instance token.
+        let (alone, in_org) = (loft_server(&st, &a.id, None), loft_server(&st, &a.id, Some("an-instance-token")));
+        for server in [&alone, &in_org] {
+            assert_eq!(server["timeout"], TOOL_WAIT.as_millis() as u64);
+        }
+        assert!(alone.get("headers").is_none());
+        assert_eq!(in_org["headers"], json!({ crate::org::INSTANCE_HEADER: "an-instance-token" }));
     }
 
     #[test]
@@ -3921,12 +4009,9 @@ esac
         let mut st = crate::tasks::tests::state();
         let dir = st.cfg.root.as_path().to_path_buf();
         let script = dir.join("fake-claude");
-        std::fs::write(&script, FAKE_CLAUDE).unwrap();
+        crate::fake_program::write(&script, FAKE_CLAUDE);
         #[cfg(unix)]
-        let bin = {
-            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            script
-        };
+        let bin = script;
         // Windows runs no `#!` script: a batch file next to it hands it to Git Bash, the way `claude.cmd` hands
         // the real one to node.
         #[cfg(windows)]
@@ -6547,11 +6632,15 @@ esac
         assert!(prompts(&st, &a.id).contains("hello"));
     }
 
-    /// The agent's `n`th run has started and its first event (the session) has come in, so the quiet
-    /// clock it sets can be moved back.
+    /// The agent's `n`th run has started and all it says before it hangs has come in (the session, and "On it." for a
+    /// "chatty" one), so the quiet clock each event sets can be moved back and stays there. A run after the first must
+    /// be chatty: the session is the same in every run, so it can't tell whether a later run's has come in.
     async fn started(st: &AppState, id: &str, n: usize) {
         until("the run to start", 60, || prompts(st, id).matches("\n---\n").count() == n && st.rt.lock().unwrap().runs.contains_key(id)).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let chatty = prompts(st, id).matches("chatty").count();
+        assert!(chatty + 1 >= n, "run {n} says nothing to wait for");
+        let said = || st.db.list_messages(id, 400, None).unwrap().iter().filter(|m| m.role == "assistant" && m.content == "On it.").count();
+        until("the run's output", 60, || st.db.get_agent(id).unwrap().unwrap().session_id.is_some() && said() == chatty).await;
     }
 
     #[cfg(unix)]
@@ -6722,7 +6811,8 @@ esac
         // request_permission only trims the name: the agent can make it any length.
         let long = "x".repeat(5000);
         let asks = [ask(&st, &a.id, &long).await, ask(&st, &a.id, "Bash").await];
-        decide(&st, &pending(&st, &a.id)[0], "allow", None, None, None).unwrap();
+        let bash = st.db.list_permissions(Some(&a.id)).unwrap().into_iter().find(|p| p.tool_name == "Bash").unwrap().id;
+        decide(&st, &bash, "allow", None, None, None).unwrap();
         until("the Bash ask to end", 60, || st.rt.lock().unwrap().asks.get(&a.id).map(|a| a.0) == Some(1)).await;
         let text = saved(&st, &a.id).1;
         assert!(text.starts_with("Waiting for permission: xxx") && text.chars().count() == 160, "{}", text.len());
@@ -6784,11 +6874,14 @@ esac
         // A third quiet spell: not restarted; Needs you says why.
         go_quiet(&st, &a.id, 21);
         restart_quiet(&st).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // A restart is counted and marked before `restart_quiet` returns, so a third one shows here at once.
+        assert_eq!(st.rt.lock().unwrap().auto_restarts.get(&a.id), Some(&2), "no third restart");
+        assert!(!st.rt.lock().unwrap().restarting.contains_key(&a.id), "no third restart");
+        let stuck = || crate::needs_you::snapshot(&st).unwrap()["items"].as_array().unwrap().iter().find(|i| i["type"] == "stuck").cloned();
+        until("the stuck item in Needs you", 60, || stuck().is_some()).await;
         assert_eq!(runs(&st), 3);
         assert!(is_running(&st, &a.id));
-        let snap = crate::needs_you::snapshot(&st).unwrap();
-        let stuck = snap["items"].as_array().unwrap().iter().find(|i| i["type"] == "stuck").unwrap();
+        let stuck = stuck().unwrap();
         assert!(stuck["reason"].as_str().unwrap().contains("after 2 automatic restarts"), "{stuck}");
         let _ = crate::api::stop_agent(axum::extract::State(st.clone()), axum::extract::Path(a.id.clone())).await;
     }
@@ -7013,8 +7106,7 @@ esac
         s.codex_bin = script.to_string_lossy().into();
         st.settings.save(s).unwrap();
         let body = format!("#!/bin/sh\ncat >> '{}'\necho '---' >> '{}'\necho '{{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}}'\necho '{{\"type\":\"turn.completed\",\"usage\":{{}}}}'\n", log.display(), log.display());
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&script, body);
         set(&st, &a.id, |a| (a.role, a.group, a.harness, a.model) = ("lead".into(), "team".into(), "codex".into(), String::new()));
         set(&st, &dev.id, |d| (d.role, d.group) = ("dev".into(), "team".into()));
 

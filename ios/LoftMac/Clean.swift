@@ -218,7 +218,7 @@ struct CleanSheet: View {
         List {
             ForEach(groupedByAgent(log.lines, \.agent), id: \.agent) { group in
                 Section(name(group.agent)) {
-                    ForEach(group.items) { l in
+                    ForEach(Array(group.items.enumerated()), id: \.offset) { _, l in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(l.text).font(.callout.monospaced()).foregroundStyle(l.error == nil ? Color.primary : Theme.failureInk)
                             if !l.command.isEmpty { Text(l.command).font(.caption.monospaced()).foregroundStyle(.secondary) }

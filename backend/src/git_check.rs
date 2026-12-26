@@ -2050,9 +2050,7 @@ node_modules
         let dir = crate::testdir::for_this_process("fakegh");
         let gh = dir.join("gh");
         if !gh.exists() {
-            fs::write(&gh, "#!/bin/sh\ncase \"$*\" in\n  *octo/loggedout*) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4;;\n  *) exit 1;;\nesac\n").unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::fake_program::write(&gh, "#!/bin/sh\ncase \"$*\" in\n  *octo/loggedout*) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4;;\n  *) exit 1;;\nesac\n");
         }
         TEST_GH.get_or_init(|| gh.clone());
     }

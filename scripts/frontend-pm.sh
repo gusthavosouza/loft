@@ -22,5 +22,7 @@ fe() {
 fe_install() {
   # node_modules made by npm is thrown away: pnpm refuses to reuse it without a terminal.
   [ ! -d node_modules ] || [ -f node_modules/.modules.yaml ] || rm -rf node_modules
-  fe install --frozen-lockfile --ignore-workspace
+  # With no terminal (the service, CI), pnpm aborts instead of asking to recreate a node_modules made for another
+  # store (a moved home or disk): say yes up front.
+  fe install --frozen-lockfile --ignore-workspace --config.confirmModulesPurge=false
 }

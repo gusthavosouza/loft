@@ -3,7 +3,7 @@ export const SETTINGS_PAGES = [
   { id: "general", label: "General", about: "Where Loft finds your work and how its agents behave.", cards: ["general", "agents", "chat", "handoffs", "top-bar"] },
   { id: "updates", label: "Updates & backups", about: "How Loft updates itself, and where its backups go.", cards: ["updates", "backups"] },
   { id: "accounts", label: "Accounts", about: "The logins Loft runs on: Claude and GitHub, and what they cost.", cards: ["claude-login", "github", "spend"] },
-  { id: "mac", label: "This Mac", about: "Disk, voice and macOS permissions on the Mac that runs Loft.", cards: ["workspaces", "voice", "mac-access"] },
+  { id: "mac", label: "This Mac", about: "Disk, Loft CI, voice and macOS permissions on the Mac that runs Loft.", cards: ["workspaces", "loft-ci", "voice", "mac-access"] },
   { id: "devices", label: "Other devices", about: "Reaching Loft from your iPhone, another browser or a terminal.", cards: ["https", "push", "herdr"] },
   { id: "shortcuts", label: "Shortcuts", about: "Keyboard shortcuts in this browser.", cards: ["shortcuts"] },
   { id: "components", label: "Components", about: "What agents can show in their replies. An agent places one with the show tool.", cards: [] },

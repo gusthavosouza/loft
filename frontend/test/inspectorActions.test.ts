@@ -14,13 +14,14 @@ Object.assign(globalThis, { EventSource: class { addEventListener() {} removeEve
 let vite: ViteDevServer;
 let api: Record<string, (...a: unknown[]) => Promise<unknown>>;
 let DangerZone: (p: object) => ReactNode;
+let AccessTab: (p: object) => ReactNode;
 let MemoryTab: (p: object) => ReactNode;
 let createRoot: typeof import("react-dom/client").createRoot;
 before(async () => {
   ({ createRoot } = await import("react-dom/client"));
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
   ({ api } = await vite.ssrLoadModule("/src/lib/api.ts"));
-  ({ DangerZone } = await vite.ssrLoadModule("/src/pages/agents/Inspector.tsx"));
+  ({ DangerZone, AccessTab } = await vite.ssrLoadModule("/src/pages/agents/Inspector.tsx"));
   ({ MemoryTab } = await vite.ssrLoadModule("/src/pages/agents/MemoryTab.tsx"));
 });
 after(() => vite.close());
@@ -69,6 +70,12 @@ test("deleting a team's last agent says its memories go with it; another agent's
     await act(async () => {});
     assert.equal(div.textContent!.includes(line), last, div.textContent!);
   }
+});
+
+test("Allowed tools says the checkout guard's requests are Allow once only and never in the list (#846)", async () => {
+  const div = render(h(AccessTab, { agent: { ...agent, allowed_tools: ["Read"], disallowed_tools: [] }, perms: [] }));
+  await act(async () => {});
+  assert.ok(div.textContent!.includes("The checkout guard’s requests (Checkout) and a Loft CI recipe are “Allow once” only, and an allowed Probe is kept in the Autonomy tab, so none of them show here."), div.textContent!);
 });
 
 test("adding and forgetting a memory show they're working, then their error", async () => {

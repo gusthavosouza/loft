@@ -150,7 +150,7 @@ fn is_github_login(s: &str) -> bool {
     !s.is_empty() && s.len() <= 39 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !s.starts_with('-') && !s.ends_with('-') && !s.contains("--")
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
 }
 
@@ -400,6 +400,9 @@ pub fn execute(state: &AppState, id: &str, agent_id: Option<&str>, note: &str, b
     }
     if is_closed(&t) {
         return Err(ApiError(StatusCode::CONFLICT, format!("This task is {}. Reopen it before running it again.", t.status)));
+    }
+    if t.asked.is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "Its Delivery waits for your answer to a question on this issue: reply to it instead.".into()));
     }
     refuse_spec(&t)?;
     let agent_id = agent_id.map(str::to_string).or(t.agent_id.clone()).ok_or_else(|| bad("Pick an agent to run this task."))?;
@@ -825,6 +828,9 @@ pub struct CommentBody {
     reopen: bool,
     /// On an issue with nobody on it: hand it to this agent and deliver the comment to it.
     agent_id: Option<String>,
+    /// The question an agent on a Delivery's step asked that this answers, by its Needs you item's id. Refused (409) once
+    /// that question isn't open.
+    question: Option<String>,
 }
 
 fn yes() -> bool {
@@ -846,8 +852,15 @@ pub async fn add_comment(State(state): State<AppState>, Path(id): Path<String>, 
         return Ok((StatusCode::OK, Json(json!({ "comment": found.first(), "duplicate": true }))));
     }
     let mut agent = t.agent_id.as_deref().and_then(|a| state.db.get_agent(a).ok().flatten());
+    // An agent on a Delivery's step asked the user something here: a reply is the answer, and goes to that agent. One to a
+    // question that isn't open any more stops here: it's no answer to another one, nor a hand-off.
+    let stale = |e: &str| ApiError(StatusCode::CONFLICT, e.into());
+    let question = if b.send { crate::delivery::question_on(&state, &t, b.question.as_deref(), b.agent_id.as_deref()).map_err(stale)? } else { None };
+    if let Some((_, q)) = &question {
+        agent = state.db.get_agent(&q.agent)?;
+    }
     // Nobody on the issue: a picked agent takes it, as a hand-off does.
-    if let (None, true, Some(id)) = (&agent, b.send, &b.agent_id) {
+    if let (None, None, true, Some(id)) = (&question, &agent, b.send, &b.agent_id) {
         agent = Some(state.db.get_agent(id)?.ok_or_else(|| bad("unknown agent_id"))?);
     }
     // Answering a failed issue runs it again, so it has one clear action.
@@ -884,7 +897,29 @@ pub async fn add_comment(State(state): State<AppState>, Path(id): Path<String>, 
     if let (true, Some(a)) = (deliver, &agent) {
         meta["to_agent"] = json!(a.id);
     }
-    let c = log(&state, &t, "user", "comment", text, meta).ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "couldn't save the comment".into()))?;
+    let unsaved = || ApiError(StatusCode::INTERNAL_SERVER_ERROR, "couldn't save the comment".into());
+    // The chat keeps what you wrote, as a task row (title, then your comment); the agent's prompt adds
+    // how to answer. Queued behind a running run like any message.
+    let row = |a: &Agent, c: &TaskComment| agents::add_msg(&state, &a.id, None, "user", "text", &format!("[Task {}] {}\n{}", t.id, t.title, text), json!({ "task_id": t.id, "task_role": "comment", "task_comment_id": c.id }));
+    if let Some((d, q)) = &question {
+        let queued = agent.as_ref().is_some_and(|a| is_running(&state, &a.id));
+        // In the thread only once it's taken: another device may have answered since.
+        let mut saved = None;
+        let before_wake = || {
+            saved = log(&state, &t, "user", "comment", text, meta);
+            if let (Some(a), Some(c)) = (&agent, &saved) {
+                row(a, c);
+            }
+        };
+        if !Box::pin(crate::delivery::answered(&state, d, q, text, before_wake)).await {
+            return Err(stale(crate::delivery::QUESTION_CLOSED));
+        }
+        let c = saved.ok_or_else(unsaved)?;
+        let to = agent.map(|a| a.id);
+        deliver_mentions(&state, &t, &c, &who, to.as_deref());
+        return Ok((StatusCode::CREATED, Json(json!({ "comment": c, "queued": queued, "delivered_to": to }))));
+    }
+    let c = log(&state, &t, "user", "comment", text, meta).ok_or_else(unsaved)?;
     let prompt = comment_prompt(&t, text);
     let mut t = t;
     let mut queued = false;
@@ -913,8 +948,6 @@ pub async fn add_comment(State(state): State<AppState>, Path(id): Path<String>, 
     deliver_mentions(&state, &t, &c, &who, deliver.then_some(t.agent_id.as_deref()).flatten());
     if let (true, Some(a)) = (deliver, &agent) {
         queued = is_running(&state, &a.id);
-        // The chat keeps what you wrote, as a task row (title, then your comment); the agent's prompt adds
-        // how to answer. Queued behind a running run like any message.
         agents::add_msg(&state, &a.id, None, "user", "text", &format!("[Task {}] {}\n{}", t.id, t.title, text), json!({ "task_id": t.id, "task_role": "comment", "task_comment_id": c.id }));
         agents::wake_for_user(&state, &a.id, prompt);
     }
@@ -1092,7 +1125,7 @@ pub fn link(id: &str) -> String {
 /// The Loft issue id in `id`: the id itself, or its link, a path that is exactly `/issues/<id>` (relative or on any
 /// host). A GitHub issue's (`owner/repo/issues/5`) is no Loft issue's: it stays as it is and finds none. Lowercase,
 /// as Loft stores its ids (UUIDs) and as the web and iOS match them.
-fn id_of(id: &str) -> String {
+pub(crate) fn id_of(id: &str) -> String {
     let id = id.trim();
     let path = match id.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => rest.find('/').map_or("", |i| &rest[i..]),
@@ -1136,9 +1169,9 @@ pub fn mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "update_issue",
-            "description": "Report progress on a Loft issue assigned to you (or that you created). `status`: in_progress | blocked | waiting_approval | done | failed. Add a short `note` for progress, a `summary` when done, an `error` when failed or blocked.",
+            "description": "Report progress on a Loft issue assigned to you (or that you created). `status`: in_progress | blocked | waiting_approval | done | failed. Add a short `note` for progress, a `summary` when done, an `error` when failed or blocked. On the step you're on in a Delivery it asks the user a question: `status` `blocked` with the question in `error`, and nothing else. Loft puts it in Needs you and wakes you on the step with the answer, so end your run after calling it.",
             "inputSchema": { "type": "object", "properties": {
-                "id": { "type": "string" },
+                "id": { "type": ["string", "integer"], "description": "The Loft issue's id. On a Delivery, what your brief gives: the ticket's GitHub issue number, or the PR's in the final round." },
                 "status": { "type": "string", "enum": AGENT_STATUSES },
                 "note": { "type": "string" },
                 "summary": { "type": "string" },
@@ -1381,7 +1414,17 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    /// The state tests share. Its database is in memory: one file per test wrote 5 GB per run of the suite (#847).
     pub(crate) fn state() -> AppState {
+        state_with(|_| ":memory:".into())
+    }
+
+    /// [`state`] with its database in a file (`loft.db` in its root), for a test that backs it up or opens it again.
+    pub(crate) fn state_on_file() -> AppState {
+        state_with(|root| root.join("loft.db"))
+    }
+
+    fn state_with(db: impl FnOnce(&std::path::Path) -> std::path::PathBuf) -> AppState {
         // Tests don't read the real disk: plenty is free unless a test sets `FAKE_FREE` itself.
         crate::sweep::FAKE_FREE.with(|f| f.set(Some(u64::MAX)));
         // Removed when the test's thread ends.
@@ -1391,7 +1434,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&projects).unwrap();
         std::fs::write(dir.join("settings.json"), json!({ "projects_dir": projects }).to_string()).unwrap();
         let st = AppState {
-            db: crate::db::Db::open(&dir.join("loft.db")).unwrap(),
+            db: crate::db::Db::open(&db(&dir)).unwrap(),
             cfg: Arc::new(crate::state::Config {
                 port: 0,
                 root: dir.clone(),
@@ -1448,6 +1491,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_shared_state_keeps_its_database_in_memory_unless_a_test_asks_for_the_file() {
+        let st = state();
+        agent(&st, "Worker");
+        assert_eq!(st.db.path(), None, "a file per test wrote 5 GB per run of the suite");
+        assert!(!st.cfg.root.join("loft.db").exists());
+        let on_file = state_on_file();
+        assert!(on_file.db.path().is_some_and(|p| p.is_file()));
+    }
+
+    #[test]
     fn the_journal_reads_a_brief_as_the_users_only_when_the_user_wrote_it() {
         let st = state();
         let a = agent(&st, "Worker");
@@ -1496,12 +1549,12 @@ pub(crate) mod tests {
             mcp_call(&st, &a, "update_task", &json!({ "id": t.id, "note": note }), find).unwrap().unwrap();
         }
         mcp_call(&st, &a, "update_task", &json!({ "id": t.id, "status": "done", "summary": "Fixed." }), find).unwrap().unwrap();
-        let (_, Json(c)) = add_comment(State(st.clone()), Path(t.id.clone()), Json(CommentBody { text: "Thanks!".into(), client_id: Some("c1".into()), send: false, github: None, reopen: false, agent_id: None })).await.unwrap();
+        let (_, Json(c)) = add_comment(State(st.clone()), Path(t.id.clone()), Json(CommentBody { text: "Thanks!".into(), client_id: Some("c1".into()), send: false, github: None, reopen: false, agent_id: None, question: None })).await.unwrap();
         let c = c["comment"].clone();
         // A retried post isn't added twice.
-        let (code, Json(again)) = add_comment(State(st.clone()), Path(t.id.clone()), Json(CommentBody { text: "Thanks!".into(), client_id: Some("c1".into()), send: false, github: None, reopen: false, agent_id: None })).await.unwrap();
+        let (code, Json(again)) = add_comment(State(st.clone()), Path(t.id.clone()), Json(CommentBody { text: "Thanks!".into(), client_id: Some("c1".into()), send: false, github: None, reopen: false, agent_id: None, question: None })).await.unwrap();
         assert_eq!((code, again["comment"]["id"].clone()), (StatusCode::OK, c["id"].clone()));
-        assert!(add_comment(State(st.clone()), Path(t.id.clone()), Json(CommentBody { text: "  ".into(), client_id: None, send: true, github: None, reopen: false, agent_id: None })).await.is_err());
+        assert!(add_comment(State(st.clone()), Path(t.id.clone()), Json(CommentBody { text: "  ".into(), client_id: None, send: true, github: None, reopen: false, agent_id: None, question: None })).await.is_err());
 
         let Json(thread) = list_comments(State(st.clone()), Path(t.id.clone()), Query(CommentsQuery { limit: None, before: None })).await.unwrap();
         let rows: Vec<(String, String)> = thread.as_array().unwrap().iter().map(|c| (c["kind"].as_str().unwrap().into(), c["text"].as_str().unwrap().into())).collect();
@@ -1526,7 +1579,7 @@ pub(crate) mod tests {
     }
 
     fn comment(text: &str, send: bool, reopen: bool) -> Json<CommentBody> {
-        Json(CommentBody { text: text.into(), client_id: None, send, github: None, reopen, agent_id: None })
+        Json(CommentBody { text: text.into(), client_id: None, send, github: None, reopen, agent_id: None, question: None })
     }
 
     fn status_of(st: &AppState, id: &str) -> String {

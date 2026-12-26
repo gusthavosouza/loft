@@ -30,6 +30,33 @@ pub fn url() -> String {
     normalize(&from_env.or_else(from_file).unwrap_or_else(|| DEFAULT_URL.to_string()))
 }
 
+/// A hosted Loft's session cookie, as a `Cookie` header value: `LOFT_COOKIE`, else the `cookie` of the entry
+/// for this address in `lofts.json` (`{ "lofts": [{ "name", "url", "cookie"? }] }`, which Herdr's Loft sidebar
+/// edits). A bare value is taken as the `__Host-loft_session` cookie (loft-gate's name for it).
+pub fn cookie(url: &str) -> Option<String> {
+    let from_env = std::env::var("LOFT_COOKIE").ok();
+    let from_file = || {
+        let raw = std::fs::read_to_string(dir().join("lofts.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        v.get("lofts")?
+            .as_array()?
+            .iter()
+            .find(|l| l.get("url").and_then(|u| u.as_str()).is_some_and(|u| normalize(u) == normalize(url)))?
+            .get("cookie")?
+            .as_str()
+            .map(str::to_string)
+    };
+    let c = from_env.filter(|c| !c.trim().is_empty()).or_else(from_file)?;
+    let c = c.trim();
+    if c.is_empty() {
+        None
+    } else if c.contains('=') {
+        Some(c.to_string())
+    } else {
+        Some(format!("__Host-loft_session={c}"))
+    }
+}
+
 /// Writes `config.json` with the Loft address.
 pub fn save(url: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir())?;

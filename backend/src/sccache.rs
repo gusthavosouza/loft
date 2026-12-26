@@ -150,8 +150,7 @@ mod tests {
         // A fake sccache that writes down how it was called.
         let bin = d.join("bin/sccache");
         std::fs::create_dir_all(d.join("bin")).unwrap();
-        std::fs::write(&bin, format!("#!/bin/sh\necho \"$@ $SCCACHE_DIR $SCCACHE_SERVER_PORT uds=$SCCACHE_SERVER_UDS\" > {}/called\n", d.display())).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, format!("#!/bin/sh\necho \"$@ $SCCACHE_DIR $SCCACHE_SERVER_PORT uds=$SCCACHE_SERVER_UDS\" > {}/called\n", d.display()));
         // SAFETY: only this test sets it.
         unsafe { std::env::set_var("SCCACHE_SERVER_UDS", "/tmp/other.sock") };
         reset_with(Some(bin), &d).await;

@@ -21,7 +21,7 @@ before(async () => {
   ({ createRoot } = await import("react-dom/client"));
   vite = await createServer({ logLevel: "silent", appType: "custom", server: { middlewareMode: true, hmr: false } });
   ({ api } = await vite.ssrLoadModule("/src/lib/api.ts"));
-  // As on Linux: no disk writes (diskWrites.test.ts has them).
+  // No disk writes (diskWrites.test.ts has them).
   api.diskWrites = async () => null;
   ({ MemoryRouter } = await vite.ssrLoadModule("/test/withRouter.ts"));
 });
@@ -60,7 +60,7 @@ test("Disk shows its rows with skeleton bars at once, fills each as its own answ
   const { div, unmount } = await render(h(DiskSettings, { idleHours: 4, onIdleHours() {}, buildDays: 7, savedBuildDays: 7, onBuildDays() {}, cloneDays: 14, savedCloneDays: 14, onCloneDays() {}, transcriptDays: 14, savedTranscriptDays: 14, onTranscriptDays() {}, notesMb: 500, onNotesMb() {}, loftGb: 30, onLoftGb() {} }));
   await flush();
   for (const label of ["Free space", "Loft uses", "Last clean"]) assert.ok(row(div, label).querySelector(".skeleton"), `${label} waits with a skeleton bar`);
-  assert.equal(div.querySelector("[data-disk-bar]"), null, "no bar while it loads");
+  assert.equal(div.querySelector("[data-split-bar]"), null, "no bar while it loads");
   assert.match(div.textContent!, /Measuring workspaces…/);
   // #723: the agents' Simulator devices are in Clean now, not a row of their own.
   assert.equal(div.querySelector('[data-disk-row="Simulators"]'), null);
@@ -131,13 +131,13 @@ test("Disk shows what Loft uses after Free space: the total, a bar segment per c
   assert.deepEqual(rows.slice(0, 2), ["Free space", "Loft uses"]);
   const uses = row(div, "Loft uses");
   assert.match(uses.querySelector(".font-mono")!.textContent!, /^40 GB$/);
-  const bar = uses.querySelector("[data-disk-bar]")!;
+  const bar = uses.querySelector("[data-split-bar]")!;
   const segments = [...bar.children] as HTMLElement[];
   assert.deepEqual(segments.map((s) => s.className), ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg-chart-5", "bg-chart-other", "bg-chart-other", "bg-chart-other"], "an empty category has no segment");
   assert.deepEqual(segments.map((s) => s.style.flex.split(" ")[0]), ["16000000000", "8000000000", "5000000000", "4000000000", "3000000000", "2000000000", "1000000000", "1000000000"]);
-  const lines = [...uses.querySelectorAll("[data-disk-category]")];
+  const lines = [...uses.querySelectorAll("[data-split-part]")];
   assert.deepEqual(lines.map((l) => l.textContent), ["Simulator devices16 GB", "Clones8.0 GB", "scratch/5.0 GB", "Transcripts4.0 GB", "Models · not deletable3.0 GB", "Other Lofts' data2.0 GB", "DerivedData1.0 GB", "Build output1.0 GB", "notes/ and uploads0 bytes"]);
-  const href = (key: string) => uses.querySelector(`[data-disk-category="${key}"] a`)?.getAttribute("href") ?? null;
+  const href = (key: string) => uses.querySelector(`[data-split-part="${key}"] a`)?.getAttribute("href") ?? null;
   assert.equal(href("clones"), "/settings/mac/clean?category=clones");
   assert.equal(href("devices"), "/settings/mac/clean?category=devices");
   assert.equal(href("notes"), "/settings/mac/clean?category=notes");
@@ -150,7 +150,7 @@ test("Disk shows what Loft uses after Free space: the total, a bar segment per c
   api.workspaces = async () => ({ ...sizes(), loft: { total_bytes: 3e9, categories: [{ key: "clones", bytes: 2e9 }, { key: "models", bytes: 1e9 }] } });
   const off = await render(h(DiskSettings, props));
   await flush();
-  assert.deepEqual([...off.div.querySelectorAll("[data-disk-category]")].map((l) => l.getAttribute("data-disk-category")), ["clones", "models"]);
+  assert.deepEqual([...off.div.querySelectorAll("[data-split-part]")].map((l) => l.getAttribute("data-split-part")), ["clones", "models"]);
   off.unmount();
 
   // The sizes fail: the row says so, like the others, with no bar.
@@ -158,7 +158,7 @@ test("Disk shows what Loft uses after Free space: the total, a bar segment per c
   const bad = await render(h(DiskSettings, props));
   await flush();
   assert.match(row(bad.div, "Loft uses").querySelector("[role=alert]")!.textContent!, /storage unreadable/);
-  assert.equal(bad.div.querySelector("[data-disk-bar]"), null);
+  assert.equal(bad.div.querySelector("[data-split-bar]"), null);
   bad.unmount();
 });
 
@@ -464,6 +464,23 @@ test("while a restart sweeps, the status menu's Update row says so with the run 
   unmount();
 });
 
+test("while a restart waits only for CI runs, the status menu's Update row says how many, with Restart, also while still updating (#842)", async () => {
+  const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  for (const phase of ["restart", "updating"]) {
+    const s = { phase, current: "abc", latest: null, running_agents: 0, ci_runs: 2, error: null, why: null, before_restart: { what: "ci_runs", since: new Date().toISOString() } };
+    const { div, unmount } = await render(h(UpdateRow, { s, live: true }));
+    await flush();
+    assert.equal(div.querySelector("[role=status]")!.textContent, "Waiting for 2 CI runs to finish before restarting", phase);
+    const buttons = [...div.querySelectorAll("button")].filter((b) => b.textContent === "Restart");
+    assert.equal(buttons.length, 1, phase);
+    assert.equal(buttons[0].disabled, false, phase);
+    // Restart is under the text, not in its row, where it would squeeze the sentence into a narrow column.
+    const row = div.querySelector("[role=status]")!.closest("[data-update] > *")!;
+    assert.ok(!row.contains(buttons[0]) && buttons[0].closest("[data-update] > *")!.classList.contains("col-start-2"), phase);
+    unmount();
+  }
+});
+
 test("while an update builds, the status menu's Update row names its step with the run indicator and its time, not just 'Updating…' (#1043)", async () => {
   const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
   const since = new Date(Date.now() - 185_000).toISOString();
@@ -515,6 +532,7 @@ test("in the status menu the Update row's state shows in full, wrapping, with th
     [{ phase: "restart" }, "Restart to update"],
     [{ phase: "error", error: "cargo build failed" }, "Failed"],
     [{ phase: "restart", before_restart: { what: "runs", since }, running_agents: 3 }, "Waiting for 3 runs to finish before restarting"],
+    [{ phase: "restart", before_restart: { what: "ci_runs", since }, ci_runs: 1 }, "Waiting for 1 CI run to finish before restarting"],
     [{ phase: "restart", before_restart: { what: "sweeping", since } }, "Sweeping workspaces before the restart"],
   ] as const;
   for (const [over, text] of cases) {
@@ -578,7 +596,7 @@ test("an update from another branch waits for 'Update to <sha>' in the status me
   const sent: string[] = [];
   let answer = later<{ ok: boolean }>();
   api.installUpdate = (sha: string) => (sent.push(sha), answer.promise);
-  const { UpdateRow } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
+  const { UpdateRow, settleUpdate } = await vite.ssrLoadModule("/src/components/UpdateStatus.tsx");
   const { Toaster } = await vite.ssrLoadModule("/src/components/FloatingBar.tsx");
   const { div, unmount } = await render(h("div", {}, h(UpdateRow, { s, live: true }), h(Toaster)));
   await flush();
@@ -600,4 +618,6 @@ test("an update from another branch waits for 'Update to <sha>' in the status me
   assert.equal(button().getAttribute("aria-busy"), "true", "busy until the status moves on");
   assert.equal(button().textContent, "Updating…");
   unmount();
+  // The update started: its timer for one that never does would hold the test's process for 90 seconds.
+  settleUpdate({ ...s, phase: "updating" });
 });

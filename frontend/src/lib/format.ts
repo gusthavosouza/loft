@@ -113,13 +113,14 @@ export function loftWarnGbError(gb: number): string | null {
   return Number.isInteger(gb) && gb >= min && gb <= max ? null : `Loft's total warning must be a whole number of GB from ${min} to ${max}`;
 }
 
-/** The gigabytes Settings → Disk takes for when Loft's and its agents' writes in 24 h get a warning in Needs you: 0 is off. */
-export const DISK_WRITES_WARN_GB = { min: 0, max: 100_000, default: 50 };
+/** The gigabytes Settings → Disk takes for when a day's disk writes get a warning in Needs you: 0 is off. */
+export const DISK_WRITES_DAY_GB = { min: 0, max: 100_000 };
 
-/** Why a value typed for the disk writes warning can't be saved, or null when it can: a whole number of GB in range. */
-export function diskWritesWarnGbError(gb: number): string | null {
-  const { min, max } = DISK_WRITES_WARN_GB;
-  return Number.isInteger(gb) && gb >= min && gb <= max ? null : `The disk writes warning must be a whole number of GB from ${min} (off) to ${max}`;
+/** Why a value typed for the disk writes warning can't be saved, or null when it can: a whole number of GB in range, or
+ * null (half the disk's size). */
+export function diskWritesDayGbError(gb: number | null): string | null {
+  const { min, max } = DISK_WRITES_DAY_GB;
+  return gb === null || (Number.isInteger(gb) && gb >= min && gb <= max) ? null : `The disk writes warning must be a whole number of GB from ${min} (off) to ${max}`;
 }
 
 function daysError(what: string, days: number, { min, max }: { min: number; max: number }): string | null {

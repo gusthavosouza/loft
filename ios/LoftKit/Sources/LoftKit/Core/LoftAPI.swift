@@ -109,7 +109,8 @@ public protocol LoftAPI: Sendable {
     func taskComments(id: String) async throws -> [TaskComment]
     /// Comment on a Loft issue; it goes to the issue's agent. `github`: on a mirrored issue, whether it may go to
     /// GitHub (after approval, as the setting says); nil leaves it to the server.
-    func addTaskComment(id: String, text: String, clientId: String, github: Bool?) async throws
+    /// `question`: the question it answers (`HBTask.asked`), refused once that one isn't open.
+    func addTaskComment(id: String, text: String, clientId: String, github: Bool?, question: String?) async throws
     /// The server's settings object (`GET /api/settings`'s `settings`), and replacing it.
     func serverSettings() async throws -> JSONValue
     func putServerSettings(_ settings: JSONValue) async throws -> JSONValue
@@ -199,17 +200,23 @@ public struct LiveLoftAPI: LoftAPI {
     private static let madeLock = NSLock()
     public static var instancesMade: Int { madeLock.withLock { made } }
 
+    /// Seconds a request may go without data before it fails.
+    static let requestTimeout: TimeInterval = 30
+    /// Seconds of silence on the event stream before it counts as dead.
+    static let streamIdleTimeout: TimeInterval = 30
+
     public init(baseURL: URL) {
         Self.madeLock.withLock { Self.made += 1 }
         self.baseURL = baseURL
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
+        // A lossy phone link can stall a request well past 15 s that would still succeed (#1310).
+        cfg.timeoutIntervalForRequest = Self.requestTimeout
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: cfg)
         let sse = URLSessionConfiguration.default
-        // Keep-alives arrive every ~15s; a minute of silence means the stream is dead.
-        sse.timeoutIntervalForRequest = 60
+        // Keep-alives arrive every ~15s: 30 s of silence (one missed) means the stream is dead (#1310).
+        sse.timeoutIntervalForRequest = Self.streamIdleTimeout
         sse.timeoutIntervalForResource = .infinity
         streamSession = URLSession(configuration: sse)
     }
@@ -499,9 +506,10 @@ public struct LiveLoftAPI: LoftAPI {
 
     public func taskComments(id: String) async throws -> [TaskComment] { try await get("/tasks/\(id)/comments") }
 
-    public func addTaskComment(id: String, text: String, clientId: String, github: Bool?) async throws {
+    public func addTaskComment(id: String, text: String, clientId: String, github: Bool?, question: String?) async throws {
         var body: [String: JSONValue] = ["text": .string(text), "client_id": .string(clientId)]
         if let github { body["github"] = .bool(github) }
+        if let question { body["question"] = .string(question) }
         _ = try await send("POST", "/tasks/\(id)/comments", body: .object(body))
     }
 
@@ -706,7 +714,7 @@ extension LoftAPI {
     public func workspaceSize(agentId: String) async throws -> Int64 { throw APIError.unsupported("Workspace size") }
     public func deleteAgent(id: String, purgeFiles: Bool) async throws { throw APIError.unsupported("Deleting agents") }
     public func taskComments(id: String) async throws -> [TaskComment] { [] }
-    public func addTaskComment(id: String, text: String, clientId: String, github: Bool?) async throws { throw APIError.unsupported("Comments") }
+    public func addTaskComment(id: String, text: String, clientId: String, github: Bool?, question: String?) async throws { throw APIError.unsupported("Comments") }
     public func serverSettings() async throws -> JSONValue { throw APIError.unsupported("Server settings") }
     public func putServerSettings(_ settings: JSONValue) async throws -> JSONValue { throw APIError.unsupported("Server settings") }
     public func backups() async throws -> BackupStatus { throw APIError.unsupported("Backups") }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { endsSent, heldRestart, heldRuns, restartDisabled, restartHeld } from "../src/lib/restartButton.ts";
+import { endsSent, heldRestart, heldRuns, restartDisabled, restartHeld, restartOffered } from "../src/lib/restartButton.ts";
 
 const s = (running_agents: number, why: string | null = null) => ({ running_agents, why });
 
@@ -33,6 +33,16 @@ test("a restart held by runs says how many, with no log", () => {
   assert.deepEqual(heldRestart("runs", 1), { text: "Waiting for 1 run to finish before restarting", log: null });
   const since = "2026-12-04T10:00:00Z";
   assert.deepEqual(restartHeld({ before_restart: { what: "runs", since }, running_agents: 3 }), { text: "Waiting for 3 runs to finish before restarting", log: null, since });
+});
+
+test("a restart held by CI runs says how many, and keeps Restart on offer: it waits for none of them (#842)", () => {
+  const since = "2026-12-23T10:00:00Z";
+  const held = (over: object) => ({ before_restart: { what: "ci_runs" as const, since }, running_agents: 0, ...over });
+  assert.deepEqual(restartHeld(held({ ci_runs: 1 })), { text: "Waiting for 1 CI run to finish before restarting", log: null, since });
+  assert.equal(restartHeld(held({ ci_runs: 2, held_runs: 1 }))?.text, "Waiting for 2 CI runs to finish before restarting; 1 new run waits for it");
+  assert.equal(restartOffered(held({})), true);
+  for (const what of ["runs", "sweeping", "sweep", "clean"] as const) assert.equal(restartOffered({ before_restart: { what, since } }), false, what);
+  assert.equal(restartOffered({}), false);
 });
 
 test("it says how many new runs wait for the restart (#1131)", () => {

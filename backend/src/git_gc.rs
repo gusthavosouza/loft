@@ -14,9 +14,10 @@
 //! is gone.
 //!
 //! It is stopped past [`TIMEOUT`], with every git it started: on Unix its process group, SIGTERM first, so git
-//! removes its own lock files; on Windows its own job (job.rs). A lock or temporary file it left is removed then,
-//! never one that was there before it started. Git writes each new pack and ref file whole before it takes the old
-//! one away, so a stopped cleanup leaves the repo as it was or cleaned, never broken.
+//! removes its own lock files; on Windows its own job (job.rs). Once all of it is gone, a lock or temporary file it left
+//! (a `tmp_pack_*`, which nothing refers to) is removed, never one that was there before it started. Git writes each
+//! new pack and ref file whole before it takes the old one away, so a stopped cleanup leaves the repo as it was or
+//! cleaned, never broken.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,6 +27,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// After SIGTERM, how long git has to remove its lock files before it is killed.
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(5);
+/// After SIGKILL, how long Loft waits for the last process of the group to be gone.
+#[cfg(unix)]
+const GONE: Duration = Duration::from_secs(5);
 
 /// What one clone's cleanup did.
 #[derive(Debug, PartialEq)]
@@ -191,7 +195,8 @@ pub(crate) async fn within(mut cmd: tokio::process::Command, limit: Duration) ->
     Ok(Some((status, err)))
 }
 
-/// Ends `child`'s process group: SIGTERM, then SIGKILL to whatever is left after [`GRACE`].
+/// Ends `child`'s process group: SIGTERM, then SIGKILL to whatever is left after [`GRACE`]; returns once all of it is
+/// gone, or [`GONE`] has passed.
 #[cfg(unix)]
 async fn stop_group(child: &mut tokio::process::Child) {
     // Not reaped yet (the wait didn't finish), so its PID, and the group's, are still its own.
@@ -206,6 +211,13 @@ async fn stop_group(child: &mut tokio::process::Child) {
     // Its children may outlive it by a moment; the group is gone once they end.
     // SAFETY: as above. The leader is reaped now, but the group keeps its ID while any member lives.
     unsafe { libc::kill(-pid, libc::SIGKILL) };
+    // SIGKILL returns before they are gone: until then a `git pack-objects` may still make its `tmp_pack_*`, after
+    // [`clear`] looked for it.
+    let until = std::time::Instant::now() + GONE;
+    // SAFETY: no pointers; signal 0 only checks the group still has a process.
+    while unsafe { libc::kill(-pid, 0) } == 0 && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// `limit` as the log says it: "5 min", "2 s".
@@ -247,8 +259,15 @@ pub(crate) mod tests {
     use std::fs;
     use std::time::SystemTime;
 
+    /// git in `dir`, with neither the user's config nor any maintenance left running in the background.
+    fn git(dir: &Path) -> std::process::Command {
+        let mut cmd = crate::sys::command("git");
+        cmd.arg("-C").arg(dir).args(crate::testdir::NO_MAINTENANCE).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        cmd
+    }
+
     fn git_out(dir: &Path, args: &[&str]) -> String {
-        let out = crate::sys::command("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let out = git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -261,11 +280,8 @@ pub(crate) mod tests {
     fn old_commit(dir: &Path, f: &str, text: &str) -> String {
         fs::write(dir.join(f), text).unwrap();
         sh(dir, &["add", f]);
-        let out = crate::sys::command("git")
-            .arg("-C")
-            .arg(dir)
+        let out = git(dir)
             .args(["commit", "-q", "-m", f])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
             .env("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
             .output()
@@ -321,11 +337,8 @@ pub(crate) mod tests {
         let reflog_only = old_commit(&loft, "d.txt", &noise(200_000, 1));
         sh(&loft, &["reset", "-q", "--hard", "HEAD~1"]);
         fs::write(loft.join("a.txt"), "stashed").unwrap();
-        let out = crate::sys::command("git")
-            .arg("-C")
-            .arg(&loft)
+        let out = git(&loft)
             .args(["stash", "-q"])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
             .output()
             .unwrap();
@@ -349,7 +362,7 @@ pub(crate) mod tests {
             sh(&loft, &["cat-file", "-e", c]);
         }
         assert_eq!(git_out(&loft, &["stash", "list"]).lines().count(), 1);
-        let gone = crate::sys::command("git").arg("-C").arg(&loft).args(["cat-file", "-e", &junk]).output().unwrap();
+        let gone = git(&loft).args(["cat-file", "-e", &junk]).output().unwrap();
         assert!(!gone.status.success(), "the unreachable blob is still there");
         assert!(size(&loft.join(".git")) + 500_000 < before, "{} → {}", before, size(&loft.join(".git")));
         sh(&loft, &["fsck", "--no-progress"]);
@@ -381,7 +394,7 @@ pub(crate) mod tests {
         sh(&loft, &["switch", "-q", "main"]);
         old_commit(&loft, "a.txt", "ours");
         fs::write(loft.join("c.txt"), "work in progress").unwrap();
-        let out = crate::sys::command("git").arg("-C").arg(&loft).args(["rebase", "--autostash", "theirs"]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let out = git(&loft).args(["rebase", "--autostash", "theirs"]).output().unwrap();
         assert!(!out.status.success(), "the rebase should stop on its conflict");
         let autostash = fs::read_to_string(loft.join(".git/rebase-merge/autostash")).unwrap().trim().to_string();
         // Old enough for any prune to take.
@@ -397,7 +410,7 @@ pub(crate) mod tests {
         sh(&loft, &["worktree", "add", "-q", "--detach", "../wt", "main"]);
         let wt = storage.join("a/wt");
         fs::write(wt.join("c.txt"), "worktree work").unwrap();
-        let out = crate::sys::command("git").arg("-C").arg(&wt).args(["rebase", "--autostash", "theirs"]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let out = git(&wt).args(["rebase", "--autostash", "theirs"]).output().unwrap();
         assert!(!out.status.success());
         assert_eq!(gc(&storage, "a", "loft", TIMEOUT).await, Gc::Kept(STOPPED.into()));
         sh(&wt, &["rebase", "--abort"]);
@@ -405,7 +418,7 @@ pub(crate) mod tests {
 
         // A stopped merge.
         fs::write(loft.join("c.txt"), "merge work").unwrap();
-        let out = crate::sys::command("git").arg("-C").arg(&loft).args(["merge", "--autostash", "theirs"]).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let out = git(&loft).args(["merge", "--autostash", "theirs"]).output().unwrap();
         assert!(!out.status.success());
         assert!(loft.join(".git/MERGE_AUTOSTASH").exists());
         assert_eq!(gc(&storage, "a", "loft", TIMEOUT).await, Gc::Kept(STOPPED.into()));
@@ -468,13 +481,7 @@ pub(crate) mod tests {
         for dir in [loft.join(".git/hooks"), hooks.clone()] {
             fs::create_dir_all(&dir).unwrap();
             for h in ["pre-auto-gc", "reference-transaction", "post-checkout", "post-rewrite", "post-index-change", "pre-commit"] {
-                let f = dir.join(h);
-                fs::write(&f, &script).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
-                }
+                crate::fake_program::write(&dir.join(h), &script);
             }
         }
         // A hook run would show here.
@@ -542,6 +549,33 @@ pub(crate) mod tests {
         assert!(then > 0, "the loop never ran");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(fs::metadata(&ticks).unwrap().len(), then, "a process it started still runs");
+    }
+
+    /// A `git pack-objects` still ending as [`clear`] looks could make its `tmp_pack_*` just after, and leave it behind:
+    /// once the stop returns, no process of the group is left to write. (On Windows [`crate::job::Own::end`] waits.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_returns_once_the_groups_last_process_is_gone() {
+        let dir = crate::testdir::for_this_test("gitgc-tmp-pack").canonical().unwrap();
+        let pack = dir.join("objects/pack");
+        fs::create_dir_all(&pack).unwrap();
+        // 8 processes, each making its file again whenever it is gone, for a minute at most. They ignore SIGTERM, as one
+        // too busy to have got it yet: they still write when SIGKILL is sent.
+        let write = format!("for i in 1 2 3 4 5 6 7 8; do (trap '' TERM; while [ $SECONDS -lt 60 ]; do : > '{}'/tmp_pack_$i; done) & done; wait", pack.display());
+        for _ in 0..10 {
+            let mut child = crate::sys::async_command("/bin/bash").args(["-c", &write]).process_group(0).kill_on_drop(true).spawn().unwrap();
+            let group = i32::try_from(child.id().unwrap()).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while leftovers(&dir).len() < 8 {
+                assert!(std::time::Instant::now() < deadline, "the 8 files were never written");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            stop_group(&mut child).await;
+            // SAFETY: no pointers; signal 0 only checks the group has a process.
+            assert_ne!(unsafe { libc::kill(-group, 0) }, 0, "a process of the group still runs");
+            clear(&dir, &[]).await;
+            assert_eq!(leftovers(&dir), Vec::<PathBuf>::new());
+        }
     }
 
     #[test]

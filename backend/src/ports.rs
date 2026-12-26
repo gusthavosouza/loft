@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn each_agent_keeps_its_own_range_and_a_deleted_agent_s_goes_to_the_next() {
-        let st = crate::tasks::tests::state();
+        let st = crate::tasks::tests::state_on_file();
         let a = range(&st, "a").unwrap();
         let b = range(&st, "b").unwrap();
         assert_eq!(a, 20000..=20009);

@@ -100,7 +100,7 @@ def pull_of(slug, p, user, repo):
     return {"number": n, "title": p.get("title", "PR %d" % n), "body": p.get("body", ""),
             "state": p.get("state", "open"), "draft": p.get("draft", False), "merged": p.get("merged", False),
             "head": head, "base": p.get("base", repo["default_branch"]), "user": p.get("author", user),
-            "labels": p.get("labels", []), "comments": [],
+            "labels": p.get("labels", []), "assignees": p.get("assignees", []), "comments": [],
             "created_at": p.get("created_at", NOW), "updated_at": p.get("updated_at", NOW),
             "closed_at": p.get("closed_at"), "merged_at": p.get("merged_at")}
 
@@ -118,9 +118,12 @@ class Api:
                 "url": "%s/repos/%s" % (self.base, slug), "owner": {"login": owner, "type": "User"},
                 "permissions": {"admin": True, "push": True, "pull": True}}
 
+    def page(self, slug, i):
+        return "https://github.com/%s/%s/%d" % (slug, "pull" if "pull_request" in i else "issues", i["number"])
+
     def issue(self, slug, i):
         r = {k: v for k, v in i.items() if k not in ("sub_issues", "blocked_by", "comments")}
-        r.update({"html_url": "https://github.com/%s/issues/%d" % (slug, i["number"]),
+        r.update({"html_url": self.page(slug, i),
                   "url": "%s/repos/%s/issues/%d" % (self.base, slug, i["number"]),
                   "repository_url": "%s/repos/%s" % (self.base, slug), "comments": len(i["comments"]),
                   "sub_issues_summary": {"total": len(i["sub_issues"]), "completed": 0, "percent_completed": 0}})
@@ -132,6 +135,7 @@ class Api:
                 "title": p["title"], "body": p["body"], "state": p["state"], "draft": p["draft"], "merged": p["merged"],
                 "html_url": "https://github.com/%s/pull/%d" % (slug, p["number"]),
                 "user": {"login": p["user"]}, "labels": [{"name": l} for l in p["labels"]],
+                "assignees": [{"login": a} for a in p.get("assignees", [])], "comments": len(p["comments"]),
                 "head": {"ref": p["head"], "sha": head_sha, "repo": {"full_name": slug}},
                 "base": {"ref": p["base"], "sha": r["refs"].get(p["base"], ""), "repo": {"full_name": slug}},
                 "mergeable": p["state"] == "open", "mergeable_state": "clean" if p["state"] == "open" else "unknown",
@@ -231,6 +235,8 @@ class Handler(BaseHTTPRequestHandler):
         one = lambda k: (q.get(k) or [""])[0]
         issue_m = re.match(r"^/issues/(\d+)(/.*)?$", rest)
         pull_m = re.match(r"^/pulls/(\d+)(/.*)?$", rest)
+        if issue_m and issue_m.group(1) not in r["issues"] and issue_m.group(1) in r["pulls"]:
+            return self.pull_as_issue(method, slug, rest, q, b, r, r["pulls"][issue_m.group(1)], user)
         if method == "GET":
             if rest == "":
                 return False, (200, api.repo(slug, r))
@@ -365,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 return True, (201 if method == "POST" else 200, api.issue(slug, i))
             if sub == "/comments" and method == "POST":
                 c = {"id": int(time.time() * 1000) % 10**9, "body": b.get("body", ""), "user": {"login": user},
-                     "html_url": "https://github.com/%s/issues/%d#issuecomment-%d" % (slug, i["number"], len(i["comments"]) + 1),
+                     "html_url": "%s#issuecomment-%d" % (api.page(slug, i), len(i["comments"]) + 1),
                      "created_at": now(), "updated_at": now()}
                 i["comments"].append(c)
                 return True, (201, c)
@@ -433,6 +439,18 @@ class Handler(BaseHTTPRequestHandler):
             return False, (201, {"state": b.get("state"), "context": b.get("context", "default"), "description": b.get("description"),
                                  "target_url": b.get("target_url"), "created_at": now(), "updated_at": now()})
         return False, (404, {"message": "Not Found"})
+
+    def pull_as_issue(self, method, slug, rest, q, b, r, p, user):
+        """GitHub also takes a pull request's number in an issue's comments, labels and assignees calls: they answer
+        as for an issue, and what they change is kept on the pull request `p`."""
+        if not re.search(r"^/issues/\d+/(comments|labels|labels/.+|assignees)$", rest):
+            return False, (404, {"message": "Not Found"})
+        i = issue_of(slug, dict(p, author=p["user"]), user)
+        i.update(id=200000 + p["number"], comments=p["comments"], pull_request={"url": "%s/repos/%s/pulls/%d" % (self.api.base, slug, p["number"])})
+        changed, answer = self.repo_route(method, slug, rest, q, b, dict(r, issues={str(p["number"]): i}), user)
+        if changed:
+            p.update(labels=[l["name"] for l in i["labels"]], assignees=[a["login"] for a in i["assignees"]], updated_at=i["updated_at"])
+        return changed, answer
 
     def pushed(self, slug, ref, path):
         """The bytes of `path` at `ref` in the repo's bare remote under --remotes, or None."""

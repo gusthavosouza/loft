@@ -17,12 +17,18 @@
 //!   At the end: [`marks`], [`skips_github`]. Loft writes them to a file beside the hooks, which they read ([`follow`],
 //!   every minute, and as a Delivery starts).
 //! - **The ready commit.** GitHub ran no CI on the branch's commits: as Loft marks the PR ready, it adds an empty commit
-//!   without the mark on top of them, through GitHub's API ([`ready_commit`]), and follows that commit's CI.
+//!   without the mark on top of them, through GitHub's API ([`ready_tree`], [`push_ready`]), and follows that commit's
+//!   CI. Pushed after the PR is marked ready, so the workflows that skip drafts run on it; pushed first, the PR still a
+//!   draft, when a workflow runs on the PR's `ready_for_review` and no other would skip the draft for good
+//!   ([`crate::workflows::ready_runs`]): marking it ready then starts that run on the ready commit, one run, where the
+//!   other order starts one on the old head that the commit's own run cancels a moment later (#809). Before
+//!   marking it, Loft waits a moment for GitHub to take the push into the PR ([`crate::delivery::push_taken`]), and after,
+//!   for that run: the checks the push left on the draft aren't the ready PR's CI ([`crate::db::ReadyRuns`]).
 //!   The last commit on the branch, it's also what a merge, a squash or a rebase leaves at the end of the base's
 //!   message, so the base's CI runs after the merge.
 //! - **The safety net.** A workflow run GitHub still starts for such a branch on a push or a pull request (a commit
 //!   without the mark: a git older than the hooks, a push from outside Loft) is cancelled once Loft sees it, within a
-//!   minute ([`follow`]), unless the PR went ready meanwhile ([`cancel_runs`]).
+//!   minute ([`follow`]), unless the PR went ready meanwhile, and never the ready commit's ([`cancel_runs`]).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -42,7 +48,7 @@ const SCRIPT_FILE: &str = "skip-checks.sh";
 /// The branches the hooks mark, in [`FOLDER`]: a line `<owner>/<repo>\t<branch>` each, the repo in lower case.
 const BRANCHES_FILE: &str = "branches";
 
-/// The message of the ready commit ([`ready_commit`]).
+/// The message of the ready commit ([`push_ready`]).
 pub const READY_MESSAGE: &str = "Run the CI on the ready PR\n\nThis Delivery's commits skipped GitHub's workflows until its PR was ready (`skip-checks: true`): this empty commit runs them once, on the ready PR.";
 
 /// Loft's `include.path` for an agent's git, in [`FOLDER`]: an `includeIf "onbranch:<branch>"` of [`VERBATIM_FILE`] for
@@ -324,7 +330,7 @@ fn write_branches(state: &AppState, text: &str) -> std::io::Result<()> {
 const MARKED_EVENTS: [&str; 2] = ["push", "pull_request"];
 
 /// Cancels each workflow run of `d`'s branch not finished yet that a push or a pull request started: a commit without
-/// the mark reached GitHub. Never the ready commit's ([`ready_commit`]), nor any once the PR is ready: `d` is read again
+/// the mark reached GitHub. Never the ready commit's ([`push_ready`]), nor any once the PR is ready: `d` is read again
 /// before each, as the PR may have gone ready since. The ready commit is recorded before it's pushed, so a run of it
 /// GitHub listed is one the Delivery read after the list knows of. Nor a run of a ticket's last commit while it waits
 /// for its CI on GitHub: its route was set at its submit, before Loft CI came to the project (or GitHub CI with Loft CI
@@ -364,13 +370,12 @@ pub(crate) async fn cancel_runs(state: &AppState, d: &Delivery) -> Result<(), St
     Ok(())
 }
 
-/// As `d`'s PR goes ready: an empty commit without the mark on top of `head`, its newest commit, on `branch`, made
-/// through GitHub's API so that GitHub's CI runs once, on the ready PR. Wanted when `d`'s commits carry the mark now
-/// ([`starts_marked`]), whatever `head`'s message (one without the mark had its runs cancelled by the safety net all the
-/// same), and whenever `head`'s message ends with the mark, however it came to (Loft CI came or GitHub CI with Loft CI
-/// went after it, a Delivery from before): GitHub would run nothing on the ready PR. `record` keeps its SHA on the
-/// Delivery before it's pushed (the safety net leaves its runs alone). The new commit's SHA, or None when not wanted.
-pub(crate) async fn ready_commit(state: &AppState, d: &Delivery, branch: &str, head: &str, record: impl FnOnce(&str)) -> Result<Option<String>, String> {
+/// As `d`'s PR goes ready: whether it wants an empty commit without the mark on top of `head`, its newest commit, so
+/// that GitHub's CI runs once, on the ready PR, and the tree that commit has, `head`'s. Wanted when `d`'s commits carry
+/// the mark now ([`starts_marked`]), whatever `head`'s message (one without the mark had its runs cancelled by the safety
+/// net all the same), and whenever `head`'s message ends with the mark, however it came to (Loft CI came or GitHub CI
+/// with Loft CI went after it, a Delivery from before): GitHub would run nothing on the ready PR. None when not wanted.
+pub(crate) async fn ready_tree(state: &AppState, d: &Delivery, head: &str) -> Result<Option<String>, String> {
     let repo = d.repo.as_str();
     let wanted = starts_marked(state, d).await;
     let c = match crate::github::get(state, &format!("/repos/{repo}/git/commits/{head}")).await {
@@ -382,14 +387,21 @@ pub(crate) async fn ready_commit(state: &AppState, d: &Delivery, branch: &str, h
     if !wanted && !c["message"].as_str().is_some_and(marked) {
         return Ok(None);
     }
-    let tree = c["tree"]["sha"].as_str().ok_or_else(|| format!("GitHub gave its newest commit `{}` no tree", short(head)))?;
+    c["tree"]["sha"].as_str().map(|t| Some(t.to_string())).ok_or_else(|| format!("GitHub gave its newest commit `{}` no tree", short(head)))
+}
+
+/// The ready commit ([`ready_tree`]): an empty commit with `tree` on top of `head`, pushed to `branch` through GitHub's
+/// API. `record` keeps its SHA on the Delivery before it's pushed, so the safety net leaves its runs alone, the PR still
+/// a draft or not ([`cancel_runs`]). Its SHA.
+pub(crate) async fn push_ready(state: &AppState, d: &Delivery, branch: &str, head: &str, tree: &str, record: impl FnOnce(&str)) -> Result<String, String> {
+    let repo = d.repo.as_str();
     let body = json!({ "message": READY_MESSAGE, "tree": tree, "parents": [head] });
     let made = crate::github::request(state, reqwest::Method::POST, &format!("/repos/{repo}/git/commits"), Some(body)).await.map_err(|e| format!("GitHub refused to make it: {e}"))?;
     let sha = made["sha"].as_str().ok_or("GitHub gave it no SHA")?.to_string();
     record(&sha);
     let path = format!("/repos/{repo}/git/refs/heads/{}", crate::workflows::encode(branch));
     crate::github::request(state, reqwest::Method::PATCH, &path, Some(json!({ "sha": sha, "force": false }))).await.map_err(|e| format!("GitHub refused to push it to {branch}: {e}"))?;
-    Ok(Some(sha))
+    Ok(sha)
 }
 
 fn short(sha: &str) -> &str {

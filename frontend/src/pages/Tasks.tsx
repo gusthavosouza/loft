@@ -376,7 +376,7 @@ function TaskDetail({ task: t, tasks, agents, agentById, repos, deliveries, relo
       {isSpec(t) && <SpecPanel key={t.id} spec={t} tasks={tasks} deliveries={deliveries} agentById={agentById} openTicket={openTicket} reload={reloadDeliveries} />}
       {isStandaloneTicket(t) && <DeliveryCard key={t.id} task={t} agentById={agentById} handed={handed} />}
       {t.state === "open" && !followUp && !isSpec(t) && !isStandaloneTicket(t) && <SpecTicketWait key={`wait-${t.id}`} task={t} deliveries={deliveries} reload={reloadDeliveries} />}
-      {t.state === "open" && !followUp && !t.agent_id && !isSpec(t) && !isStandaloneTicket(t) && agents.length > 0 && <HandOffCard key={t.id} task={t} agents={agents} />}
+      {t.state === "open" && !followUp && !t.agent_id && !t.asked && !isSpec(t) && !isStandaloneTicket(t) && agents.length > 0 && <HandOffCard key={t.id} task={t} agents={agents} />}
       {t.state === "open" && !t.github && <PublishCard task={t} repo={repos[t.project]} onEdit={() => setEditAsked((n) => n + 1)} />}
       {t.github && <OwnedBy task={t} agent={agent} deps={deps} prioritised={prioritised} />}
 
@@ -420,7 +420,7 @@ function TaskDetail({ task: t, tasks, agents, agentById, repos, deliveries, relo
           </ol>
         )}
         <div className="mt-4">
-          <CommentBox task={t} agent={agent} agents={agents} />
+          <CommentBox task={t} agent={t.asked ? agentById.get(t.asked.by) : agent} agents={agents} />
         </div>
       </section>
     </div>

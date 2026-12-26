@@ -89,8 +89,8 @@ export function CleanLogView({ log, name, lost = false, onClose }: { log: CleanL
           <div key={agent} className="space-y-0.5">
             <p className="text-[13px] font-medium">{name(agent)}</p>
             <ul className="space-y-0.5 font-mono text-[12px]">
-              {lines.map((l) => (
-                <li key={l.path} className="break-all">
+              {lines.map((l, i) => (
+                <li key={i} className="break-all">
                   <span className={l.error ? "text-bad" : "text-fg-2"}>{cleanLineText(l)}</span>
                   {l.command && <span className="block text-[11.5px] text-fg-3">{l.command}</span>}
                 </li>

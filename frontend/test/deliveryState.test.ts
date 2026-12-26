@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { actionsMinutes, barSegments, cardAction, ciWait, issueCardAction, codeParts, deliveryButtons, deliveryHeader, deliveryStateLine, firstSentence, stateDot, ticketRows } from "../src/lib/deliveryState.ts";
+import { actionsMinutes, barSegments, cardAction, ciWait, issueCardAction, codeParts, deliveryButtons, deliveryHeader, deliveryStateLine, firstSentence, lineTick, stateDot, ticketRows } from "../src/lib/deliveryState.ts";
+import { placeText } from "../src/lib/loftCi.ts";
 
 const at = (state: string, more: { stall_reason?: string | null; needs_human?: boolean; started?: boolean } = {}) =>
   deliveryStateLine({ state, started: more.started ?? true, stall_reason: more.stall_reason ?? null, needs_human: more.needs_human ?? false });
@@ -216,8 +217,28 @@ test("the card's state dot: the tone's colour, amber when Reopen delivery waits 
 
 test("a ticket that waits only for its CI run is Loft CI's: the card says Waiting for Loft CI (#706)", () => {
   assert.deepEqual(deliveryHeader({ tone: "ci", text: "Waiting for Loft CI on #41 · 1m 12s" }), { title: "Waiting for Loft CI", reason: "" });
+  // Its CI run waits in Loft CI's queue (#834): the place and when it should start, under the title.
+  assert.deepEqual(deliveryHeader({ tone: "ci", text: "Waiting for Loft CI on #501, 2nd in line, starts in about 9 min · 1m 12s" }), { title: "Waiting for Loft CI", reason: "on #501, 2nd in line, starts in about 9 min" });
+  assert.deepEqual(deliveryHeader({ tone: "ci", text: "Waiting for Loft CI on #501, next in line" }), { title: "Waiting for Loft CI", reason: "on #501, next in line" });
+  assert.deepEqual(deliveryHeader({ tone: "ci", text: "Waiting for Loft CI on #418, #419: #419 2nd in line, starts in about 9 min · 1m 12s" }), { title: "Waiting for Loft CI", reason: "on #418, #419: #419 2nd in line, starts in about 9 min" });
+  assert.deepEqual(deliveryHeader({ tone: "ci", text: "Waiting for Loft CI on #41, #42" }), { title: "Waiting for Loft CI", reason: "" });
   const line = deliveryStateLine({ state: "running", started: true, stall_reason: null, needs_human: false, state_line: { tone: "ci", text: "Waiting for Loft CI on #41" }, checks_url: "https://github.com/o/r/pull/1/checks", ci_since: null, billing_url: null });
   assert.equal(line?.href, undefined, "Loft CI isn't GitHub's checks");
   const rows = ticketRows({ tickets: [ticket(41, "review", { waiting_for_ci: true, waiting_for_loft_ci: true }), ticket(42, "review", { waiting_for_ci: true, waiting_for_loft_ci: false })] });
   assert.deepEqual(rows.map((r) => r.who), [{ kind: "ci", loft: true }, { kind: "ci" }]);
+});
+
+test("the state line counts down to its CI run's start as the open run does, with no word from the server (#834)", () => {
+  const starts_at = "2026-12-22T10:09:00Z";
+  const d = { state: "running", started: true, state_line: { tone: "ci", text: "Waiting for Loft CI on #4, 2nd in line, starts in about 9 min", starts_at }, checks_url: null, ci_since: "2026-12-22T10:00:00Z" };
+  const queue = { position: 2, in_line: "2nd in line", wait: "slot", text: "", starts_at };
+  const at = (time: string) => Date.parse(`2026-12-22T${time}Z`);
+  assert.equal(deliveryStateLine(d, at("10:00:00"))?.text, "Waiting for Loft CI on #4, 2nd in line, starts in about 9 min · 0s");
+  assert.equal(deliveryStateLine(d, at("10:05:00"))?.text, "Waiting for Loft CI on #4, 2nd in line, starts in about 4 min · 5m 0s");
+  assert.equal(placeText(queue, at("10:05:00")), "2nd in line · starts in about 4 min", "the open run just below says the same");
+  assert.equal(deliveryStateLine(d, at("10:09:30"))?.text, "Waiting for Loft CI on #4, 2nd in line · 9m 30s", "gone by: only the place");
+  // An older server sends no time: its words as they are.
+  assert.equal(deliveryStateLine({ ...d, ci_since: null, state_line: { tone: "ci", text: d.state_line.text } }, at("10:05:00"))?.text, d.state_line.text);
+  assert.equal(lineTick(d), 1000);
+  assert.equal(lineTick({ state_line: { tone: "ci", text: "Waiting for CI on #4" } }), 30_000);
 });

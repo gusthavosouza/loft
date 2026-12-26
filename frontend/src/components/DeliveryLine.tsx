@@ -1,7 +1,7 @@
 import { useNow } from "../lib/useNow";
 import { ExternalLink } from "lucide-react";
 import { cx } from "../lib/format";
-import { deliveryStateLine, type DeliveryTone } from "../lib/deliveryState";
+import { deliveryStateLine, lineTick, type DeliveryTone } from "../lib/deliveryState";
 
 const DELIVERY_TONE: Record<DeliveryTone, string> = {
   running: "text-accent",
@@ -16,7 +16,7 @@ const DELIVERY_TONE: Record<DeliveryTone, string> = {
 /** A started Delivery's state line. Waiting for CI counts its minutes (re-rendering only this line) and opens the
  *  Checks tab on GitHub; a Billing block opens the owner's billing page. */
 export function DeliveryLine({ d, className }: { d: Parameters<typeof deliveryStateLine>[0]; className?: string }) {
-  const now = useNow(30_000, d?.state_line?.tone === "ci");
+  const now = useNow(lineTick(d), d?.state_line?.tone === "ci");
   const line = deliveryStateLine(d, now);
   if (!line) return null;
   const cls = cx("text-[12.5px]", DELIVERY_TONE[line.tone], className);

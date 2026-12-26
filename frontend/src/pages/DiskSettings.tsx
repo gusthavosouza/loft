@@ -1,14 +1,17 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { ChevronRight, TriangleAlert } from "lucide-react";
-import { api, type CleanLog, type DiskWrites, type WorkspaceSizes } from "../lib/api";
+import { api, type CleanLog, type DiskWrites, type SsdWear, type WorkspaceSizes } from "../lib/api";
 import { SettingsCard } from "../components/SettingsCard";
 import { SettingsField as Field } from "../components/SettingsField";
 import { HelpHint } from "../components/HelpHint";
 import { CleanLogView } from "../components/CleanLog";
+import { DayTotal } from "../components/DiskWritesRow";
+import { SplitBar } from "../components/SplitBar";
 import { errorText } from "../lib/useAction";
-import { BUILD_OUTPUT_DAYS, DISK_WRITES_WARN_GB, IDLE_CLONE_DAYS, LOFT_WARN_GB, NOTES_WARN_MB, TRANSCRIPT_DAYS, buildOutputDaysError, cx, daysText, diskWritesWarnGbError, fmtBytes, idleCloneDaysError, loftWarnGbError, notesWarnMbError, transcriptDaysError } from "../lib/format";
-import { dayLabel, dayLine } from "../lib/diskWrites";
+import { BUILD_OUTPUT_DAYS, DISK_WRITES_DAY_GB, IDLE_CLONE_DAYS, LOFT_WARN_GB, NOTES_WARN_MB, TRANSCRIPT_DAYS, buildOutputDaysError, cx, daysText, diskWritesDayGbError, fmtBytes, idleCloneDaysError, loftWarnGbError, notesWarnMbError, transcriptDaysError } from "../lib/format";
+import { projectHref } from "../lib/projectPage";
+import { dateLabel, dayLabel, overLine, rateDays, yearsText } from "../lib/diskWrites";
 import { cleanOwner, diskCategories, followLog, sizesAge, type DiskCategory } from "../lib/clean";
 import { usePoll } from "../hooks/usePoll";
 import { relTime } from "../lib/time";
@@ -34,9 +37,10 @@ export type DiskProps = {
   /** As for `buildDays`, the GB Loft's total passes for a warning in Needs you. */
   loftGb: number;
   onLoftGb: (v: number) => void;
-  /** As for `buildDays`, the GB Loft and its agents write in 24 h for a warning in Needs you; 0 is off. */
-  writesGb: number;
-  onWritesGb: (v: number) => void;
+  /** As for `buildDays`, the GB written to the disk in a day for a warning in Needs you where the SSD wear can't be read; 0 is off, null is half the disk's size. */
+  writesGb: number | null;
+  savedWritesGb: number | null;
+  onWritesGb: (v: number | null) => void;
 };
 
 /** A whole number (of days, of MB) typed in a field, NaN when empty, its refusal under it. */
@@ -78,60 +82,36 @@ function Row({ label, help, value, error, children }: { label: string; help?: st
   );
 }
 
-/** "Loft uses": the bar of what Loft keeps on disk, a segment per category as big as it (2px apart), and under it the
- * legend, biggest first, each line leading to Clean with only its rows; the models' leads nowhere, as nothing deletes
- * them. */
+/** "Loft uses": what Loft keeps on disk by category, biggest first, each line leading to Clean with only its rows; the
+ * models' leads nowhere, as nothing deletes them. */
 function LoftUses({ categories }: { categories: DiskCategory[] }) {
-  return (
-    <>
-      <div className="mt-2 flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden data-disk-bar>
-        {categories.filter((c) => c.bytes > 0).map((c) => <i key={c.key} className={c.color} style={{ flex: c.bytes }} />)}
-      </div>
-      <ul className="-mx-1.5 mt-2">
-        {categories.map((c) => {
-          const line = (
-            <>
-              <span aria-hidden className={cx("size-[7px] rounded-full", c.color)} />
-              <span className="min-w-0 truncate text-fg">
-                {c.name}
-                {!c.to && <span className="text-[12px] text-fg-3"> · not deletable</span>}
-              </span>
-              <span className="text-right font-mono text-[12px] tabular-nums text-fg">{fmtBytes(c.bytes)}</span>
-              <span className="text-fg-3">{c.to && <ChevronRight className="size-3" />}</span>
-            </>
-          );
-          const grid = "grid grid-cols-[10px_minmax(0,1fr)_64px_14px] items-center gap-2.5 rounded-lg px-1.5 py-[5px] text-[13px]";
-          return (
-            <li key={c.key} data-disk-category={c.key}>
-              {c.to ? <Link to={c.to} className={cx(grid, "hover:bg-white/[0.04]")}>{line}</Link> : <div className={grid}>{line}</div>}
-            </li>
-          );
-        })}
-      </ul>
-    </>
-  );
+  return <SplitBar parts={categories.map((c) => ({ key: c.key, name: c.name, size: c.bytes, color: c.color, value: fmtBytes(c.bytes), to: c.to, note: !c.to && " · not deletable" }))} />;
 }
 
-/** "Disk writes"' breakdown for the last 24 h (#1271): Loft itself, the top agents (each leading to its chat), the
- * other agents together, and the whole disk, every app's writes included. */
+/** "Disk writes"' breakdown (#1271, #854): the last 24 h by Loft itself, its agents (the top ones under them, each
+ * leading to its chat, and the others together), each project's Loft CI (leading to its page) and the rest, which add up to the disk's total; then each of the last 7
+ * days' total, marked when it passed the warning. */
 function WritesBreakdown({ w }: { w: NonNullable<DiskWrites> }) {
   const others = w.day.agents - w.day.top.reduce((t, a) => t + a.bytes, 0);
-  const rows: { key: string; name: string; bytes: number; to?: string; muted?: boolean }[] = [
+  const rows: { key: string; name: string; bytes: number; to?: string; agent?: boolean }[] = [
     { key: "loft", name: "Loft itself", bytes: w.day.loft },
-    ...w.day.top.map((a) => ({ key: a.id, name: a.name ?? "A deleted agent", bytes: a.bytes, to: a.name ? `/agents/${a.id}` : undefined })),
-    ...(others > 0 ? [{ key: "others", name: "Other agents", bytes: others }] : []),
-    ...(w.day.disk != null ? [{ key: "disk", name: "Whole disk · every app", bytes: w.day.disk, muted: true }] : []),
+    { key: "agents", name: "Agents", bytes: w.day.agents },
+    ...w.day.top.map((a) => ({ key: a.id, name: a.name ?? "A deleted agent", bytes: a.bytes, to: a.name ? `/agents/${a.id}` : undefined, agent: true })),
+    ...(others > 0 ? [{ key: "others", name: "Other agents", bytes: others, agent: true }] : []),
+    ...w.day.loft_ci.map((c) => ({ key: `ci:${c.project}`, name: `Loft CI · ${c.project}`, bytes: c.bytes, to: projectHref(c.project) })),
+    { key: "unattributed", name: "Not attributed · other programs, swap", bytes: w.day.unattributed },
   ];
+  const now = new Date();
   const grid = "grid grid-cols-[minmax(0,1fr)_72px] items-center gap-2.5 rounded-lg px-1.5 py-[5px] text-[13px]";
   return (
     <div className="mt-1.5">
-      <div className="text-[12px] text-fg-3">{dayLabel(w, new Date())}</div>
+      <div className="text-[12px] text-fg-3">{dayLabel(w, now)} · the parts are approximate</div>
       <ul className="-mx-1.5 mt-1">
         {rows.map((r) => {
           const line = (
             <>
-              <span title={r.name} className={cx("min-w-0 truncate", r.muted ? "text-fg-3" : "text-fg")}>{r.name}</span>
-              <span className={cx("text-right font-mono text-[12px] tabular-nums", r.muted ? "text-fg-3" : "text-fg")}>{fmtBytes(r.bytes)}</span>
+              <span title={r.name} className={cx("min-w-0 truncate", r.agent ? "pl-4 text-fg-2" : "text-fg")}>{r.name}</span>
+              <span className={cx("text-right font-mono text-[12px] tabular-nums", r.agent ? "text-fg-2" : "text-fg")}>{fmtBytes(r.bytes)}</span>
             </>
           );
           return (
@@ -141,14 +121,66 @@ function WritesBreakdown({ w }: { w: NonNullable<DiskWrites> }) {
           );
         })}
       </ul>
+      {w.days.length > 0 && (
+        <>
+          <div className="mt-2 text-[12px] text-fg-3">Last 7 days</div>
+          <ul className="-mx-1.5 mt-1">
+            {w.days.map((d) => {
+              const over = overLine(w, d.total);
+              return (
+                <li key={d.date} data-writes-day={d.date} className={grid}>
+                  <span className="min-w-0 truncate text-fg">
+                    {dateLabel(d.date, now)}
+                    {over && <span className="text-[12px] text-warn"> · over the warning</span>}
+                  </span>
+                  <span className={cx("text-right font-mono text-[12px] tabular-nums", over ? "text-warn" : "text-fg")}>{fmtBytes(d.total)}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
     </div>
+  );
+}
+
+/** "SSD wear" (#856): the years left of the drive's rated life at the last days' rate, and under them what it says of
+ * itself and that rate. "Not available" where Loft can't read it: Needs you warns there by the day's line, unless it is
+ * off (`lineGb` 0). */
+function WearRow({ wear, lineGb }: { wear: SsdWear | null; lineGb: number }) {
+  const p = wear?.projection;
+  const value = !wear ? "Not available" : !p ? "Projection after a day of readings" : (
+    <span className={p.years < wear.warn_years ? "text-warn" : "text-fg"}>
+      {yearsText(p).split(/([\d.]+)/).map((t, i) => (i % 2 ? <span key={i} className="font-mono">{t}</span> : t))}{p.years > 0 && " left"}
+    </span>
+  );
+  const rows = wear ? [
+    { key: "used", name: "Rated life used", value: `${wear.used_percent}%` },
+    { key: "written", name: "Written since new", value: fmtBytes(wear.written) },
+    ...(p ? [{ key: "rate", name: `Written a day, ${rateDays(p.days)}`, value: fmtBytes(p.bytes_per_day) }] : []),
+  ] : [];
+  const note = !wear ? `Loft can't read this disk's own health record${lineGb > 0 ? ", so Needs you warns by the day's total instead" : ""}.` : p && p.days < 7 ? "Loft has less than 7 days of Disk writes yet: the projection goes by the days it has." : null;
+  return (
+    <Row label="SSD wear" help={`What the drive's own health record says, read on macOS only for now, and how long its rated life would last at the rate of Disk writes of the last 7 days. The rated life is an estimate: what was written since new over the percentage used. While that is 0%, Loft takes a low guess and says "more than". A drive can outlive its rated life. Under ${wear?.warn_years ?? 5} years, Needs you warns.`} value={value}>
+      {rows.length > 0 && (
+        <ul className="-mx-1.5 mt-1">
+          {rows.map((r) => (
+            <li key={r.key} data-wear-row={r.key} className="grid grid-cols-[minmax(0,1fr)_72px] items-center gap-2.5 rounded-lg px-1.5 py-[5px] text-[13px]">
+              <span className="min-w-0 truncate text-fg">{r.name}</span>
+              <span className="text-right font-mono text-[12px] tabular-nums text-fg">{r.value}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {note && <p className="mt-1 text-[12px] text-fg-3">{note}</p>}
+    </Row>
   );
 }
 
 /** Settings → Disk: the free space, what Loft uses by category, and the last clean, each filled in when its own request
  * answers; Check space opens Clean, which lists the agents' Simulator devices too. The sweep's numbers are folded under
  * Automatic cleanup settings. */
-export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays, onBuildDays, cloneDays, savedCloneDays, onCloneDays, transcriptDays, savedTranscriptDays, onTranscriptDays, notesMb, onNotesMb, loftGb, onLoftGb, writesGb, onWritesGb }: DiskProps) {
+export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays, onBuildDays, cloneDays, savedCloneDays, onCloneDays, transcriptDays, savedTranscriptDays, onTranscriptDays, notesMb, onNotesMb, loftGb, onLoftGb, writesGb, savedWritesGb, onWritesGb }: DiskProps) {
   const [s, setS] = useState<WorkspaceSizes | null>(null);
   const [sErr, setSErr] = useState<string | null>(null);
   const [last, setLast] = useState<CleanLog | null>(null);
@@ -156,10 +188,13 @@ export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays
   // The log on screen: live while cleaning, then the summary.
   const [shown, setShown] = useState<CleanLog | null>(null);
   const [open, setOpen] = useState(false);
-  // Disk writes, where the server reads them (macOS): null hides their row and their warning.
+  // Disk writes, where the server can read them: null hides their row and their warning.
   const [writes, setWrites] = useState<DiskWrites>(null);
+  // Read again once a new line is saved: the days over it are marked by it.
   useEffect(() => {
     api.diskWrites().then(setWrites).catch(() => {});
+  }, [savedWritesGb]);
+  useEffect(() => {
     api.workspaces().then(setS).catch((e) => setSErr(errorText(e)));
     api.cleanLog().then(setLast).catch((e) => setLastErr(errorText(e)));
   }, []);
@@ -180,7 +215,9 @@ export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays
   usePoll(shown?.running ? () => api.cleanLog(!!shown.sweep).then((l) => { setFails(0); setShown((cur) => followLog(cur, l)); }).catch(() => setFails((n) => n + 1)) : null, 2000);
   const name = (id: string) => cleanOwner(s?.agents, id);
   const low = s?.free_bytes != null && s.free_bytes < s.low_disk_bytes;
-  const errors = [buildOutputDaysError(buildDays), idleCloneDaysError(cloneDays), transcriptDaysError(transcriptDays), notesWarnMbError(notesMb), loftWarnGbError(loftGb), writes ? diskWritesWarnGbError(writesGb) : null];
+  // The day's line warns only where the SSD wear can't be read.
+  const dayLine = writes && !writes.wear;
+  const errors = [buildOutputDaysError(buildDays), idleCloneDaysError(cloneDays), transcriptDaysError(transcriptDays), notesWarnMbError(notesMb), loftWarnGbError(loftGb), dayLine ? diskWritesDayGbError(writesGb) : null];
   // A refused number opens the fold, so the error under it shows.
   const unfolded = open || errors.some(Boolean);
   const free = s && (s.free_bytes == null ? "Unknown" : <span className={cx(low && "text-warn")}>{fmtBytes(s.free_bytes)} free{low && " · disk almost full"}</span>);
@@ -198,9 +235,10 @@ export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays
         <Row label="Loft uses" value={s && <span className="font-mono text-fg">{fmtBytes(s.loft.total_bytes)}</span>} error={sErr}>
           {s && !sErr && <LoftUses categories={diskCategories(s.loft)} />}
         </Row>
+        {writes && <div id="ssd-wear" className="scroll-mt-20"><WearRow wear={writes.wear} lineGb={writes.line_gb} /></div>}
         {writes && (
           <div id="disk-writes" className="scroll-mt-20">
-            <Row label="Disk writes" help="What Loft's own process and its agents' processes wrote, from macOS's counters, read once a minute. Writes are what wear an SSD out. Kept in memory only: after a restart they count again from then." value={dayLine(writes, new Date())}>
+            <Row label="Disk writes" help="Everything written to the disk Loft's data is on, by every program, from the system's own counter. Writes are what wear an SSD out. The total is exact. The parts are approximate: every few seconds Loft reads the processes it, its agents and Loft CI started, so what one wrote just before it ended can end up in Not attributed. So does what a service outside Loft writes, like a local database." value={<DayTotal w={writes} className="text-fg" />}>
               <WritesBreakdown w={writes} />
             </Row>
           </div>
@@ -248,9 +286,10 @@ export function DiskSettings({ idleHours, onIdleHours, buildDays, savedBuildDays
               <Field label="Warn when Loft's total passes (GB)" hint="Needs you says so. Nothing is deleted for it." help={`Loft uses, above: everything Loft keeps on disk. Measured when Loft starts, after each sweep or clean, and when this page or Clean shows the sizes. A warning you dismissed shows again the next time the total passes. It isn't a cap: you pick what goes in Clean. ${LOFT_WARN_GB.default} by default.`}>
                 {(id) => <DaysInput id={id} days={loftGb} range={LOFT_WARN_GB} error={errors[4]} onDays={onLoftGb} />}
               </Field>
-              {writes && (
-                <Field label="Warn when Loft and its agents write more than (GB in 24 h)" hint="Needs you names the top writer. 0 turns it off." help={`Disk writes, above. Needs you also warns when Loft's own process writes over ten times its usual hourly rate in an hour (and at least 1 GB). One warning per spike: a dismissed one shows again at the next. Nothing is stopped for it. ${DISK_WRITES_WARN_GB.default} by default.`}>
-                  {(id) => <DaysInput id={id} days={writesGb} range={DISK_WRITES_WARN_GB} error={errors[5]} onDays={onWritesGb} />}
+              {dayLine && (
+                <Field label="Warn when the disk writes of a day pass (GB)" hint="Needs you shows the total and its parts. 0 turns it off." help={`Disk writes, above, from midnight to midnight, by every program. A warning you dismissed shows again on the next day over it. It isn't a cap: Loft never holds a ticket or a CI run for it. ${writes.default_line_gb} by default, half the disk's size.`}>
+                  {/* The default typed is the default kept: it follows the disk's size. */}
+                  {(id) => <DaysInput id={id} days={writesGb ?? writes.default_line_gb} range={DISK_WRITES_DAY_GB} error={errors[5]} onDays={(v) => onWritesGb(v === writes.default_line_gb ? null : v)} />}
                 </Field>
               )}
             </>

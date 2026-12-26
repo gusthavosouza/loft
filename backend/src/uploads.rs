@@ -938,10 +938,14 @@ mod tests {
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         png.resize(MAX_BYTES + 1, 0);
         assert_eq!(upload_bytes(&st, &a.id, png).await, Err(StatusCode::PAYLOAD_TOO_LARGE));
-        // A big video counts a flat allowance, not its size, and a message takes one video.
+        // A big video counts a flat allowance, not its size, and a message takes one video. They're uploaded just over an
+        // image's limit, then grow to 30 MB as sparse files, so the test doesn't write 60 MB.
         let mut v = b"\0\0\0\x20ftypisom".to_vec();
-        v.resize(30_000_000, 0);
+        v.resize(MAX_BYTES + 1, 0);
         let (v1, v2) = (upload_bytes(&st, &a.id, v.clone()).await.unwrap(), upload_bytes(&st, &a.id, v).await.unwrap());
+        for v in [&v1, &v2] {
+            std::fs::OpenOptions::new().write(true).open(dir(&st, &a.id).join(v)).unwrap().set_len(30_000_000).unwrap();
+        }
         assert!(validate(&st, &a.id, std::slice::from_ref(&v1)).is_ok());
         assert_eq!(validate(&st, &a.id, &[v1, v2]).err().map(|e| e.0), Some(StatusCode::BAD_REQUEST));
     }

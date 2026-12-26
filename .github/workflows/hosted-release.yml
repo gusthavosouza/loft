@@ -1,12 +1,29 @@
 # Builds Loft for hosted machines (Linux): the backend binary and the built web app in one tarball, the layout
 # `LOFT_ROOT` expects (frontend/dist next to the binary's .loft/ data). Machines install it from a release instead
-# of building on first boot. Tag `hosted-v<version>` to publish; run by hand to only build.
+# of building on first boot, and running machines move to the newest one by themselves (loft-gate's update.rs, in
+# loft-hosted).
+#
+# Every push to main that changes Loft publishes the next `hosted-v<x>.<y+1>.0`: this workflow makes the tag with the
+# release, once the build and the tests pass. Pushing a `hosted-v*` tag by hand still publishes that tag (a patch
+# release, say). Run by hand to only build. The tag it makes is pushed with GITHUB_TOKEN, which doesn't start
+# workflows, so it isn't built a second time.
 name: Hosted release
 
 on:
   push:
+    branches: [main]
+    paths:
+      - backend/**
+      - frontend/**
+      - scripts/frontend-pm.sh
+      - .github/workflows/hosted-release.yml
     tags: ["hosted-v*"]
   workflow_dispatch:
+
+# Two merges in a row: the second waits, so each gets its own version.
+concurrency:
+  group: hosted-release-${{ github.ref }}
+  cancel-in-progress: false
 
 # Read-only by default: only `publish` writes (the release). Actions are pinned by commit, as in ci.yml: a tag can be
 # moved to other code.
@@ -14,7 +31,38 @@ permissions:
   contents: read
 
 jobs:
+  # The tag to publish: the pushed tag, or after a push to main the newest `hosted-v*` with its minor version raised.
+  # Empty when nothing is to be published (a run by hand, or a commit that already has a hosted tag).
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/hosted-v* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            exit 0
+          fi
+          if git tag --points-at "$GITHUB_SHA" | grep -q '^hosted-v'; then
+            echo "$GITHUB_SHA already has $(git tag --points-at "$GITHUB_SHA" | grep '^hosted-v' | head -1)"
+            exit 0
+          fi
+          last=$(git tag -l 'hosted-v*' | grep -E '^hosted-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          IFS=. read -r major minor _ <<< "${last#hosted-v}"
+          next="hosted-v${major:-0}.$(( ${minor:-0} + 1 )).0"
+          echo "after ${last:-no release}: $next"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       matrix:
         include:
@@ -43,11 +91,13 @@ jobs:
           . scripts/frontend-pm.sh
           cd frontend && fe_install && fe run build
       - name: Pack
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           mkdir -p out/loft/bin out/loft/frontend
           cp backend/target/release/loft out/loft/bin/loft
           cp -R frontend/dist out/loft/frontend/dist
-          echo "${GITHUB_SHA}" > out/loft/VERSION
+          echo "${TAG:-$GITHUB_SHA}" > out/loft/VERSION
           tar -C out -czf loft-hosted-${{ matrix.arch }}.tar.gz loft
           sha256sum loft-hosted-${{ matrix.arch }}.tar.gz > loft-hosted-${{ matrix.arch }}.tar.gz.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -82,9 +132,10 @@ jobs:
         run: cargo test --locked --features whisper
         working-directory: backend
 
+  # Makes the tag (on the commit that was built) and the release; the newest is marked Latest.
   publish:
-    if: startsWith(github.ref, 'refs/tags/hosted-v')
-    needs: [build, test-linux]
+    if: needs.version.outputs.tag != ''
+    needs: [version, build, test-linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -94,4 +145,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
           files: loft-hosted-*

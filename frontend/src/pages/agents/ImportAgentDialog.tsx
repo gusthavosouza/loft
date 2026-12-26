@@ -4,6 +4,7 @@ import { api, roleLabel, type Agent } from "../../lib/api";
 import { importPayload, MAX_AGENT_FILE, parseAgentFile, type AgentFile } from "../../lib/agentFile";
 import { withTyped } from "../../lib/team";
 import { PROJECTS_SUB } from "./Inspector";
+import { useFreshRepos } from "../../hooks/lists";
 import { GroupInput, ProjectsField } from "./ProjectsField";
 import { Sticker } from "../../components/Sticker";
 import { Dialog } from "../../components/Dialog";
@@ -17,6 +18,7 @@ import { useAction } from "../../lib/useAction";
  * the agent will act on its instructions: they are shown in full, and its schedule starts off.
  */
 export function ImportAgentDialog({ agents, groups, projects, onClose, onCreated }: { agents: Agent[]; groups: string[]; projects: string[]; onClose: () => void; onCreated: (a: Agent) => void }) {
+  useFreshRepos();
   const [file, setFile] = useState<AgentFile | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   // What reading the file changed: hidden characters removed, a long name cut.

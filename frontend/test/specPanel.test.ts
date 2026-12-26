@@ -16,6 +16,7 @@ let owner: { owner: string | null; owner_is_you: boolean } = { owner: "pedro", o
 const designWait = { tickets: ["octo/loft#61"], designer: { agent_id: "des", agent_name: "Designer" } };
 const posted: string[] = [];
 let refuse: string | null = null;
+let postHeld: Promise<void> | undefined;
 // What the spec's own Delivery read adds (#739): the Follow-ups it left, which the board's summary never carries.
 let issueExtra: object = {};
 // The CI runs of Loft CI the fake has, by id; the reads of them, as asked; and a read held until the test lets it go.
@@ -25,6 +26,7 @@ const ciHeld: Record<string, Promise<void>> = {};
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   if (init?.method === "POST") {
     posted.push(url);
+    await postHeld;
     if (refuse) return new Response(JSON.stringify({ error: refuse }), { status: 400 });
     return new Response(JSON.stringify({ ok: true, message: "Skipped.", state: "planned", started: false }), { status: 200 });
   }
@@ -311,5 +313,133 @@ test("a CI run's panel shows the run it's for: an answer about the run before co
   } finally {
     delete ciHeld.old;
     act(() => root.unmount());
+  }
+});
+
+test("a check skipped by its paths shows why in place of its command and opens no log (#843)", async () => {
+  const { LoftCiRunPanel } = await vite.ssrLoadModule("/src/components/LoftCiRun.tsx");
+  const cmd = (name: string, state: string, o: object = {}) => ({ phase: "check", name, run: `run ${name}`, timeout: "1m", state, duration_ms: state === "passed" ? 1000 : null, log: "", ...o });
+  ciRuns.paths = { id: "paths", project: "loft", state: "passed", sha: "a41c9e2ffff", duration_ms: 112_000, commands: [cmd("web tests", "passed"), cmd("backend tests", "skipped", { unchanged: ["backend/**"] })] };
+  const div = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(div);
+  try {
+    await act(() => root.render(h(LoftCiRunPanel as any, { id: "paths", brief: null })));
+    await settle();
+    assert.match(div.textContent!, /passed · 1 check skipped/);
+    assert.equal(div.querySelector("[data-loft-ci-skipped]")!.textContent, "The final review runs every check.");
+    const row = div.querySelector('[data-loft-ci-command="backend tests"]')!;
+    assert.deepEqual([...row.children].map((c) => c.textContent), ["–", "backend tests", "nothing changed in backend/**", "skipped"]);
+    assert.equal(row.closest("li")!.querySelector("button"), null, "nothing to open");
+    assert.ok(div.querySelector('button[data-loft-ci-command="web tests"]'), "one that ran still opens");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+test("a slow command warns under its ticket with Cancel and run again; open, both move to the top of the run; a click cancels at once, refused it says why (#840)", async () => {
+  owner = { owner: "octo-me", owner_is_you: true };
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const pace = { command: 1, name: "test", started_at: ago(1442), usual_ms: 540_000, slow_at: ago(360) };
+  const cmd = (name: string, state: string, o: object) => ({ phase: "check", name, run: `pnpm ${name}`, timeout: "45m", state, log: "", ...o });
+  const running = { state: "running", sha: "a41c9e2ffff", started_at: ago(1600), pace };
+  ciRuns.slow = { id: "slow", project: "loft", ...running, commands: [cmd("lint", "passed", { duration_ms: 41_000 }), cmd("test", "running", { started_at: pace.started_at })] };
+  const ticket = (o: object) => ({ number: 61, title: "Empty state", state: "review", skipped: "", verdicts: { qa: "pass", loft_ci: "pending" }, waiting_for_ci: true, waiting_for_loft_ci: true, loft_ci_run: { id: "slow", ...running, ...o } });
+  const started = (o: object = {}) => ({ ...summary, state: "running", started: true, design_wait: null, tickets: [ticket(o)] });
+  const lines = (div: Element) => [...div.querySelectorAll<HTMLElement>("[data-loft-ci-slow]")];
+  const button = (div: Element) => lines(div)[0].querySelector("button")!;
+
+  for (const [o, why] of [[{ pace: null }, "nothing to compare with, or the command ended"], [{ pace: { ...pace, slow_at: new Date(Date.now() + 60_000).toISOString() } }, "not slow yet"]] as const) {
+    const quiet = await render(started(o));
+    assert.equal(lines(quiet.div).length, 0, why);
+    quiet.unmount();
+  }
+
+  const { div, unmount } = await render(started());
+  try {
+    assert.equal(lines(div).length, 1);
+    assert.match(lines(div)[0].textContent!, /^test: 24m, usually 9mCancel and run again$/);
+    assert.ok(lines(div)[0].closest("li")!.textContent!.includes("#61"), "under its ticket, with the run closed");
+    assert.match(lines(div)[0].className, /\bz-10\b/, "above the row's link");
+
+    // Open: they are in the run only, and the command's time is in the same tone.
+    const mark = div.querySelector<HTMLButtonElement>("button[data-loft-ci-mark]")!;
+    await act(async () => mark.click());
+    await settle();
+    assert.equal(lines(div).length, 1);
+    assert.ok(lines(div)[0].closest("[data-loft-ci-run]"), "inside the run");
+    const time = (name: string) => div.querySelector(`[data-loft-ci-command="${name}"]`)!.querySelector(".tabular-nums")!;
+    assert.match(time("test").textContent!, /^24m \d+s$/);
+    assert.match(time("test").className, /text-warn/);
+    assert.doesNotMatch(time("lint").className, /text-warn/);
+
+    // The click acts at once, and takes no other until the server answers, wherever the button is.
+    posted.length = 0;
+    let answer!: () => void;
+    postHeld = new Promise((r) => (answer = r));
+    refuse = "Loft couldn't reach the repo";
+    await act(async () => button(div).click());
+    assert.deepEqual(posted.map((u) => u.slice(u.indexOf("/loft-ci/"))), ["/loft-ci/runs/slow/run-again"], "no dialog");
+    assert.deepEqual([button(div).textContent, button(div).disabled], ["Cancelling…", true]);
+    await act(async () => mark.click());
+    assert.ok(!div.querySelector("[data-loft-ci-run]"));
+    assert.deepEqual([button(div).textContent, button(div).disabled], ["Cancelling…", true], "closed meanwhile, it's still pending");
+    await act(async () => button(div).click());
+    assert.equal(posted.length, 1);
+
+    // Refused: why, on the same line, and the button is back.
+    await act(async () => answer());
+    await settle();
+    const alert = lines(div)[0].querySelector('[role="alert"]')!;
+    assert.deepEqual([alert.textContent, /text-bad/.test(alert.className), button(div).textContent, button(div).disabled], ["Loft couldn't reach the repo", true, "Cancel and run again", false]);
+
+  } finally {
+    unmount();
+    postHeld = undefined;
+    refuse = null;
+  }
+
+  // Taken: it stays pending until the new run is on the row.
+  const again = await render(started());
+  try {
+    await act(async () => button(again.div).click());
+    await settle();
+    assert.deepEqual([button(again.div).textContent, lines(again.div)[0].querySelector('[role="alert"]')], ["Cancelling…", null]);
+  } finally {
+    again.unmount();
+  }
+  const queue = { position: 1, in_line: "next in line", wait: "project", text: "Waits for this project's own CI run.", starts_at: null };
+  const next = await render(started({ id: "new", state: "queued", pace: null, queue }));
+  try {
+    assert.equal(next.div.querySelector("[data-loft-ci-mark]")!.textContent, "loft-ci next in line");
+    assert.equal(lines(next.div).length, 0);
+  } finally {
+    next.unmount();
+  }
+});
+
+test("a PR with no final review ends with an Every check row, with no tick while its run holds the PR (#843)", async () => {
+  const tickets = [{ number: 61, title: "Empty state", state: "closed", skipped: "" }];
+  const run = { id: "fin", state: "failed", sha: "a41c9e2ffff", environment: "`api` ran a command this machine doesn't have" };
+  const show = async (state: string, over: object) => {
+    const { div, unmount } = await render({ ...summary, state, started: true, design_wait: null, tickets, final_loft_ci_run: { ...run, ...over }, final_row: { kind: "every_check", step: state === "stalled" ? "running" : state } });
+    try {
+      const row = div.querySelector("[data-final-review]")!;
+      return [row.textContent, !!row.querySelector("svg")];
+    } finally {
+      unmount();
+    }
+  };
+  assert.deepEqual(await show("stalled", {}), ["Every checkloft-ci can't runchecking", false]);
+  assert.deepEqual(await show("ready", { state: "passed", environment: null }), ["Every checkloft-ci ✓done", true]);
+});
+
+test("the final review's row warns of its slow command too (#840)", async () => {
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const pace = { command: 0, name: "test", started_at: ago(1442), usual_ms: 540_000, slow_at: ago(360) };
+  const { div, unmount } = await render({ ...summary, state: "final_review", started: true, design_wait: null, tickets: [{ number: 61, title: "Empty state", state: "closed", skipped: "" }], final_loft_ci_run: { id: "fin", state: "running", sha: "a41c9e2ffff", started_at: ago(1600), pace } });
+  try {
+    assert.match(div.querySelector("[data-final-review] [data-loft-ci-slow]")?.textContent ?? "", /^test: 24m, usually 9mCancel and run again$/);
+  } finally {
+    unmount();
   }
 });

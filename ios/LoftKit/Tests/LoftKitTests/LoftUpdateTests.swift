@@ -108,6 +108,22 @@ final class LoftUpdateTests: XCTestCase {
         XCTAssertEqual(s.held, "Waiting for a clean before the restart")
     }
 
+    /// Restart waits for no CI run, so it stays on offer while only they hold the restart (#842).
+    func testARestartHeldByCiRunsSaysHowManyAndKeepsRestart() throws {
+        let json = #"{"phase":"updating","current":"abc1234","latest":"def5678","running_agents":0,"error":null,"why":null,"before_restart":{"what":"ci_runs","since":"2026-12-23T10:00:00Z"},"ci_runs":1}"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var s = try decoder.decode(LoftUpdate.self, from: Data(json.utf8))
+        XCTAssertEqual(s.held, "Waiting for 1 CI run to finish before restarting")
+        XCTAssertTrue(s.offersRestart)
+        XCTAssertFalse(s.restartDisabled(busy: false))
+        s.ciRuns = 2
+        XCTAssertEqual(s.held, "Waiting for 2 CI runs to finish before restarting")
+        s.beforeRestart = .init(what: "runs")
+        XCTAssertFalse(s.offersRestart)
+        XCTAssertTrue(FixtureAPI.update("restart").offersRestart)
+    }
+
     func testRestartNoteSaysWhyRestartIsOffOrFailed() {
         var s = FixtureAPI.update("restart")
         XCTAssertEqual(s.restartNote, "A newer build is on disk than the one running.")

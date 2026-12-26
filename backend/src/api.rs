@@ -135,7 +135,7 @@ pub async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>
     let Value::Object(mut body) = body else { return Err(bad("settings must be an object")) };
     let token = body.remove("github_token");
     // Checked before the merge, so a fraction or a negative number gets the field's own message, not serde's.
-    if let Some(why) = body.get("build_output_days").and_then(crate::settings::build_output_days_refused).or_else(|| body.get("idle_clone_days").and_then(crate::settings::idle_clone_days_refused)).or_else(|| body.get("transcript_days").and_then(crate::settings::transcript_days_refused)).or_else(|| body.get("notes_warn_mb").and_then(crate::settings::notes_warn_mb_refused)).or_else(|| body.get("loft_warn_gb").and_then(crate::settings::loft_warn_gb_refused)).or_else(|| body.get("disk_writes_warn_gb").and_then(crate::settings::disk_writes_warn_gb_refused)) {
+    if let Some(why) = body.get("build_output_days").and_then(crate::settings::build_output_days_refused).or_else(|| body.get("idle_clone_days").and_then(crate::settings::idle_clone_days_refused)).or_else(|| body.get("transcript_days").and_then(crate::settings::transcript_days_refused)).or_else(|| body.get("notes_warn_mb").and_then(crate::settings::notes_warn_mb_refused)).or_else(|| body.get("loft_warn_gb").and_then(crate::settings::loft_warn_gb_refused)).or_else(|| body.get("disk_writes_day_gb").and_then(crate::settings::disk_writes_day_gb_refused)).or_else(|| body.get("ci_slots").and_then(crate::settings::ci_slots_refused)) {
         return Err(bad(why));
     }
     // Keys a client leaves out keep their saved value, so a client can send only what it changed.
@@ -179,6 +179,7 @@ pub async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>
         None
     };
     let wake_updater = s.update_from != state.settings.get().update_from;
+    let slots_changed = s.ci_slots != state.settings.get().ci_slots;
     s.github_token = match token {
         Some(Value::String(t)) => t.trim().to_string(),
         _ => state.settings.get().github_token,
@@ -189,6 +190,10 @@ pub async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>
     }
     if wake_updater {
         crate::updater::wake();
+    }
+    // More CI slots start at once the runs that can; fewer let those running end.
+    if slots_changed {
+        crate::loft_ci::slots_changed(&state);
     }
     Ok(Json(settings_view(&state)))
 }
@@ -1646,19 +1651,21 @@ pub(crate) mod tests {
         let reset = now + Duration::days(2);
         let start = reset - Duration::days(7);
         // Before the week, its first second, inside it; one 10 days ago, still in the 14-day charts;
-        // the previous week's first second and the second before it; and just before and after the same
-        // point in the previous week as now in this one (5 days in, so 7 days ago).
+        // the previous week's first second and the second before it; and just before and well after the same
+        // point in the previous week as now in this one (5 days in, so 7 days ago). That point moves on with
+        // the clock, so the run after it is 30 minutes away: a slow machine never gets it counted.
         let prev = start - Duration::days(7);
         let same_point = now - Duration::days(7);
         ended_runs_at(&st, &a.id, &[
             start - Duration::seconds(1), start, now - Duration::hours(1), now - Duration::days(10), prev, prev - Duration::seconds(1),
-            same_point - Duration::minutes(1), same_point + Duration::minutes(1),
+            same_point - Duration::minutes(1), same_point + Duration::minutes(30),
         ]);
         crate::usage::fake(&st, serde_json::json!({ "windows": [
             { "key": "five_hour", "percent": 10.0, "resets_at": (now + Duration::hours(3)).to_rfc3339() },
             { "key": "seven_day", "percent": 40.0, "resets_at": reset.to_rfc3339() },
         ], "error": null })).await;
         let s = summary(&st).await;
+        let same_points = same_point..=Utc::now() - Duration::days(7);
         let p = &s["period"];
         assert_eq!(p["kind"], "usage_week");
         assert_eq!(p["since"], start.to_rfc3339());
@@ -1669,7 +1676,7 @@ pub(crate) mod tests {
         assert_eq!(p["previous"]["runs"], 3, "the previous week counts up to the same point as this one, not to its end");
         assert_eq!(p["previous"]["cost_usd"], 88.0);
         let until = chrono::DateTime::parse_from_rfc3339(p["previous"]["until"].as_str().unwrap()).unwrap();
-        assert!((until.with_timezone(&Utc) - same_point).num_seconds().abs() < 5);
+        assert!(same_points.contains(&until.with_timezone(&Utc)), "{until} isn't in {same_points:?}");
         let card = &s["agents"][0];
         assert_eq!(card["days"], 14);
         assert_eq!(card["cost_usd"], 255.0, "the agent card still counts 14 days");
@@ -1763,18 +1770,20 @@ pub(crate) mod tests {
             let st = crate::tasks::tests::state();
             let a = crate::tasks::tests::agent(&st, "A");
             let now = Utc::now();
-            // Just over and under 7 days ago, yesterday; just under and over 14 days ago.
+            // Just over and well under 7 days ago, yesterday; well under and just over 14 days ago. Both limits
+            // move on with the clock, so the runs after them are 30 minutes away: a slow machine still counts them.
             ended_runs_at(&st, &a.id, &[
-                now - Duration::days(7) - Duration::minutes(1), now - Duration::days(7) + Duration::minutes(1), now - Duration::days(1),
-                now - Duration::days(14) + Duration::minutes(1), now - Duration::days(14) - Duration::minutes(1),
+                now - Duration::days(7) - Duration::minutes(1), now - Duration::days(7) + Duration::minutes(30), now - Duration::days(1),
+                now - Duration::days(14) + Duration::minutes(30), now - Duration::days(14) - Duration::minutes(1),
             ]);
             crate::usage::fake(&st, usage).await;
             let s = summary(&st).await;
+            let starts = now - Duration::days(7)..=Utc::now() - Duration::days(7);
             let p = &s["period"];
             assert_eq!(p["kind"], "last_7_days");
             assert!(p["resets_at"].is_null());
             let since = chrono::DateTime::parse_from_rfc3339(p["since"].as_str().unwrap()).unwrap();
-            assert!((since.with_timezone(&Utc) - (now - Duration::days(7))).num_seconds().abs() < 5);
+            assert!(starts.contains(&since.with_timezone(&Utc)), "{since} isn't in {starts:?}");
             assert_eq!(p["runs"], 2, "the run just over 7 days ago isn't counted");
             assert_eq!(p["cost_usd"], 6.0);
             assert_eq!(p["previous"]["runs"], 2, "the 7 days before the last 7, and not a minute more");

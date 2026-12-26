@@ -6,7 +6,7 @@ import { cx } from "../lib/format";
 import { Sticker } from "../components/Sticker";
 import { GithubUser } from "../components/GithubUser";
 import { specProgress } from "../lib/issueOrder";
-import { badgeText, deliveryWaits, deliveryOf, elsewhereNote, githubProgress, panelBadge, specOwner, stageOf, takeOverConfirm, ticketState, ticketsOf, verdictChip, verdictName, waitsForYou, type BoardTicket, type DeliverySummary, type Stage } from "../lib/specViews";
+import { badgeText, deliveryWaits, deliveryOf, elsewhereNote, finalReviewRow, githubProgress, panelBadge, specOwner, stageOf, takeOverConfirm, ticketState, ticketsOf, verdictChip, verdictName, waitsForYou, type BoardTicket, type DeliverySummary, type Stage } from "../lib/specViews";
 import { barSegments, deliveryHeader, deliveryStateLine, ticketRows, type Segment, type Who } from "../lib/deliveryState";
 import { isDeliverableSpec } from "../lib/standaloneTicket";
 import { startDeliveryLabel, startGroups, startStep } from "../lib/startDelivery";
@@ -23,12 +23,15 @@ import { DesignWait } from "../components/DesignWait";
 import { StartWarning } from "../components/StartWarning";
 import { GroupChoice } from "../components/GroupChoice";
 import { WorkflowLine } from "../components/WorkflowWarnings";
-import { LoftCiMark, LoftCiRunPanel } from "../components/LoftCiRun";
+import { LoftCiMark, LoftCiRunPanel, LoftCiSlowLine, LoftCiWaitLine } from "../components/LoftCiRun";
 import { AgentLink, announceIssueDelivery, DeliveryButtons, SaidLine, useDeliveryActions } from "./TaskActions";
 
 /* Pieces shared by the Issues page's Specs board (./SpecBoard) and a spec's own page, which opens with its Delivery timeline (`SpecPanel`). */
 
 export const STAGE_TONE: Record<Stage, string> = { planned: "text-fg-3", delivery: "text-accent", ready: "text-warn", shipped: "text-merged", dropped: "text-fg-3" };
+/** The key the Final review row's open CI run goes by, beside the tickets' numbers. */
+const FINAL = "final-review";
+
 export const TONE_TEXT = { good: "text-good", accent: "text-accent", warn: "text-warn", muted: "text-fg-3" } as const;
 /** A verdict chip's text colour by its tone. */
 export const CHIP_TEXT = { good: "text-good", bad: "text-bad", muted: "text-fg-3" } as const;
@@ -97,10 +100,10 @@ export function RoundsDetail({ m }: { m: IssueDelivery["measures"] }) {
           <div className="mb-1.5 text-[12.5px] text-fg-3">Follow-ups it left · {left.length}</div>
           <ul className="grid gap-1.5" aria-label="Follow-ups it left">
             {left.map((f) => (
-              <li key={f.id} className="flex min-w-0 items-center gap-2" data-closed={f.state === "closed" || undefined}>
+              <li key={f.id} className="flex min-w-0 flex-wrap items-center gap-x-2" data-closed={f.state === "closed" || undefined}>
                 <SeverityChip value={asSeverity(f.severity)} />
-                <Link to={`/issues/${encodeURIComponent(f.id)}`} className={cx("min-w-0 flex-1 truncate text-[12.5px] hover:underline", f.state === "closed" ? "text-fg-3 line-through" : "text-accent")} title={f.title}>{f.title}</Link>
-                <span className="shrink-0 font-mono text-[10.5px] text-fg-3">{leftOn(f)}{f.state === "closed" && " · closed"}</span>
+                <Link to={`/issues/${encodeURIComponent(f.id)}`} className={cx("min-w-0 flex-1 basis-40 truncate text-[12.5px] hover:underline", f.state === "closed" ? "text-fg-3 line-through" : "text-accent")} title={f.title}>{f.title}</Link>
+                <span className="min-w-0 font-mono text-[10.5px] text-fg-3 [overflow-wrap:anywhere]">{leftOn(f)}{f.state === "closed" && " · closed"}</span>
               </li>
             ))}
           </ul>
@@ -112,7 +115,7 @@ export function RoundsDetail({ m }: { m: IssueDelivery["measures"] }) {
 
 /** The "Needs you", "waiting for the Lead" and "waiting for the design" lines of a Delivery, the same on the spec panel and the Delivery card. */
 export function DeliveryWaits({ d, className }: { d: Parameters<typeof deliveryWaits>[0]; className?: string }) {
-  return <>{deliveryWaits(d).map((l) => <div key={l.text} className={cx(TONE_TEXT[l.tone], className)}>{l.text}</div>)}</>;
+  return <>{deliveryWaits(d).map((l) => <div key={l.text} className={cx("[overflow-wrap:anywhere]", TONE_TEXT[l.tone], className)}>{l.text}</div>)}</>;
 }
 
 export function Who({ d, agentById }: { d: DeliverySummary | null; agentById: Map<string, Agent> }) {
@@ -138,20 +141,37 @@ export function Who({ d, agentById }: { d: DeliverySummary | null; agentById: Ma
         return (
           <div key={t.number} className="flex min-w-0 items-center gap-1.5">
             {a && <Sticker avatar={a.avatar} lead={a.role === "lead"} shared={!!a.shared_by} size={16} />}
-            <span className="truncate"><span className="text-fg">{t.agent_name ?? "An agent"}</span> on #{t.number} {t.title}</span>
+            {/* A long name leaves 5rem to the number, so it always shows. */}
+            <span className="flex min-w-0 flex-1" title={`${t.agent_name ?? "An agent"} on #${t.number} ${t.title}`}>
+              <span className="max-w-[calc(100%-5rem)] shrink-0 truncate text-fg">{t.agent_name ?? "An agent"}</span>
+              <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"> on #{t.number} {t.title}</span>
+            </span>
           </div>
         );
       })}
-      {onCi.map((t) => (
-        <div key={t.number} className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate"><span className="font-mono text-[10.5px] text-fg-3">#{t.number}</span> {t.title}</span>
-          <span className={cx("shrink-0 font-mono text-[10.5px]", TONE_TEXT[ticketState(t).tone])}>{ticketState(t).text}</span>
-          {t.waiting_for_loft_ci ? <span className="shrink-0 font-mono text-[10px] text-fg-3" title="loft-ci: pending">loft-ci …</span> : <span className="shrink-0 font-mono text-[10px] text-fg-3" title="ci: pending">ci …</span>}
-        </div>
-      ))}
+      {onCi.map((t) => {
+        const l = ticketState(t);
+        return (
+          // The title gives way down to 8rem; with less room than that the state takes the next line, whole.
+          <div key={t.number} className="flex min-w-0 flex-wrap items-center gap-x-1.5" data-on-ci>
+            <span className="min-w-0 max-w-max grow basis-32 truncate" title={t.title}><span className="font-mono text-[10.5px] text-fg-3">#{t.number}</span> {t.title}</span>
+            <span className="min-w-0 font-mono text-[10.5px] [overflow-wrap:anywhere]">
+              <span className={TONE_TEXT[l.tone]} title={l.text}>{l.text}</span>{" "}
+              {t.waiting_for_loft_ci ? <span className="text-[10px] whitespace-nowrap text-fg-3" title="loft-ci: pending">loft-ci …</span> : <span className="text-[10px] whitespace-nowrap text-fg-3" title="ci: pending">ci …</span>}
+            </span>
+          </div>
+        );
+      })}
       <DeliveryWaits d={d} />
     </div>
   );
+}
+
+/** A ticket's state in the spec panel's row. Its column is never narrower than its longest word: only a word over 12
+ *  characters (a long `owner/repo#n` it waits on) breaks anywhere, so it can't push the row past the panel's border, and
+ *  "Security" stays whole. */
+function StateText({ text }: { text: string }) {
+  return <>{text.split(/(\S{13,})/).map((w, i) => (i % 2 ? <span key={i} className="[overflow-wrap:anywhere]">{w}</span> : w))}</>;
 }
 
 const prUrl = (spec: Task, d: DeliverySummary | null) => (d?.pr && spec.github ? `https://github.com/${spec.github.repo}/pull/${d.pr}` : null);
@@ -296,6 +316,9 @@ export function SpecPanel({ spec, openTicket, reload, ...c }: Ctx & { spec: Task
     if (!next.delete(key)) next.add(key);
     return next;
   });
+  // The final review's row, or every check's, once it has a CI run (never on another Loft's Delivery).
+  const final = other ? null : finalReviewRow(d);
+  const finalOpen = !!final && openCi.has(FINAL);
   const rows = own.map((x, i): { x: BoardTicket; who: Who | { kind: "owner"; login: string }; l?: { text: string; tone: keyof typeof TONE_TEXT } } => {
     const g = gh?.rows[i];
     if (g) return { x, who: g.owner ? { kind: "owner", login: g.owner } : null, l: g };
@@ -440,7 +463,7 @@ export function SpecPanel({ spec, openTicket, reload, ...c }: Ctx & { spec: Task
                     {ci && <LoftCiMark run={x.loftCi} error={x.loftCiError} open={ciOpen} onToggle={() => toggleCi(x.key)} />}
                   </span>
                 )}
-                <span className={cx("col-[3/-1] font-mono text-[10.5px] @min-[521px]:col-[5/6]", TONE_TEXT[still && l.tone === "accent" ? "muted" : l.tone])} title={x.waiting ?? undefined}>{l.text}</span>
+                <span className={cx("col-[3/-1] font-mono text-[10.5px] @min-[521px]:col-[5/6]", TONE_TEXT[still && l.tone === "accent" ? "muted" : l.tone])} title={x.waiting ?? undefined}><StateText text={l.text} /></span>
                 <span className={cx("relative z-10 col-[3/-1] flex min-w-0 max-w-full justify-self-start @min-[521px]:col-start-6", !who && "hidden @min-[521px]:flex")}>
                   {who?.kind === "owner" && (
                     <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-fg-2" data-ticket-owner>
@@ -454,8 +477,12 @@ export function SpecPanel({ spec, openTicket, reload, ...c }: Ctx & { spec: Task
                   {who?.kind === "you" && <span className="text-[12px] text-warn">You</span>}
                   {who?.kind === "lead" && <span className="text-[12px] text-fg-3">The Lead</span>}
                 </span>
-                {x.waiting && <span className="col-[3/-1] text-[12px] text-fg-3">{x.waiting}</span>}
-                {x.state === "elsewhere" && x.skipped && <span className="col-[3/-1] text-[12px] text-fg-3">{elsewhereNote(x.skipped)}</span>}
+                {x.waiting && <span className="col-[3/-1] text-[12px] text-fg-3 [overflow-wrap:anywhere]">{x.waiting}</span>}
+                {/* Why its CI run waits in line, and who is ahead: inside the run once it's open. */}
+                {ci && !ciOpen && <LoftCiWaitLine run={x.loftCi} className="col-[3/-1]" />}
+                {/* Its command that takes much longer than usual, and Cancel and run again: inside the run too once it's open. */}
+                {ci && !ciOpen && <LoftCiSlowLine run={x.loftCi} className="col-[3/-1] my-0.5" />}
+                {x.state === "elsewhere" && x.skipped && <span className="col-[3/-1] text-[12px] text-fg-3 [overflow-wrap:anywhere]">{elsewhereNote(x.skipped)}</span>}
                 {!other && x.change_rounds?.length ? <span className="col-[3/-1] text-[12px] text-fg-3" data-ticket-rounds>{roundsText(x.change_rounds)}</span> : null}
               </li>
               {ciOpen && x.loftCi && (
@@ -466,6 +493,28 @@ export function SpecPanel({ spec, openTicket, reload, ...c }: Ctx & { spec: Task
               </Fragment>
             );
           })}
+          {final && (
+            <>
+              {/* The final review's CI run, once it has one: after the tickets, under a line. */}
+              <li className="relative -ml-[25px] mt-1.5 border-t border-line" aria-hidden />
+              <li className="relative -ml-[25px] mt-1.5 grid grid-cols-[16px_46px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-md px-1.5 py-1 text-[12.5px] @min-[521px]:grid-cols-[16px_46px_minmax(10rem,1fr)_auto_auto_150px]" data-final-review>
+                <span className={cx("grid size-4 place-items-center rounded-full text-ink-950", TONE_BG[final.tone])}>{final.tone === "good" && <Check className="size-3" />}</span>
+                <span />
+                <span className="col-[3/-1] truncate text-fg @min-[521px]:col-auto">{final.name}</span>
+                <span className="col-[3/-1] flex flex-wrap items-center gap-x-2 font-mono text-[10px] @min-[521px]:col-auto">
+                  <LoftCiMark run={final.run} error={null} open={finalOpen} onToggle={() => toggleCi(FINAL)} />
+                </span>
+                <span className={cx("col-[3/-1] font-mono text-[10.5px] @min-[521px]:col-[5/6]", TONE_TEXT[final.tone])}>{final.text}</span>
+                {!finalOpen && <LoftCiWaitLine run={final.run} className="col-[3/-1]" />}
+                {!finalOpen && <LoftCiSlowLine run={final.run} className="col-[3/-1] my-0.5" />}
+              </li>
+              {finalOpen && (
+                <li className="mt-0.5 mb-2.5 -ml-[25px] min-w-0 rounded-xl border border-line bg-ink-900 p-2.5 @min-[521px]:ml-[52px] @min-[521px]:px-3.5 @min-[521px]:py-3" aria-label={`CI run of ${final.name === "Final review" ? "the final review" : "every check"}`}>
+                  <LoftCiRunPanel key={final.run.id} id={final.run.id} brief={final.run} />
+                </li>
+              )}
+            </>
+          )}
         </ol>
       )}
       {/* The Follow-ups it left from the spec's own read, read again as it moves; the board's once the spec is closed. */}

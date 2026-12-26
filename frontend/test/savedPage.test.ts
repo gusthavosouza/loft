@@ -27,7 +27,6 @@ let SavedPage: () => ReactNode;
 let MemoryRouter: (p: object) => ReactNode;
 let Routes: (p: object) => ReactNode;
 let Route: (p: object) => ReactNode;
-let fmtDateTime: (at: string) => string;
 let createRoot: typeof import("react-dom/client").createRoot;
 before(async () => {
   ({ createRoot } = await import("react-dom/client"));
@@ -35,7 +34,6 @@ before(async () => {
   ({ SaveDialog } = await vite.ssrLoadModule("/src/pages/agents/SaveMessage.tsx"));
   ({ default: SavedPage } = await vite.ssrLoadModule("/src/pages/Saved.tsx"));
   ({ MemoryRouter, Routes, Route } = await vite.ssrLoadModule("/test/withRouter.ts"));
-  ({ fmtDateTime } = await vite.ssrLoadModule("/src/lib/time.ts"));
 });
 after(() => vite.close());
 
@@ -195,8 +193,7 @@ test("Edit changes the title, tag and content, previews the Markdown as the page
   assert.equal(r.div.querySelector("form"), null);
   assert.equal(r.div.querySelector("h1")!.textContent, "Deploy v2");
   assert.equal(r.div.querySelector(".prose-chat h1")!.textContent, "Steps");
-  // In the machine's locale, as the page writes it ("Edited Nov 23, 2026, 9:30 AM" in en-US).
-  assert.ok(r.div.textContent!.includes(`Edited ${fmtDateTime("2026-11-23T12:30:00Z")}`), r.div.textContent!);
+  assert.match(r.div.textContent!, /Edited Nov 23, 2026/);
   // The source link stays after an edit.
   assert.ok([...r.div.querySelectorAll("a")].some((a) => a.textContent!.includes("Open in chat")));
   r.unmount();

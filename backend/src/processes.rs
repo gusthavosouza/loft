@@ -45,7 +45,7 @@ use windows as os;
 #[cfg(unix)]
 pub use unix::record;
 #[cfg(unix)]
-pub use unix::session_owners;
+pub use unix::{cwd_of, session_owners};
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -1847,8 +1847,7 @@ mod job_tests {
 
         // The whole kill function, with a fake loft that prints what it gets.
         let fake = dir.join("loft");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s,' \"$MSYS_NO_PATHCONV\" \"$@\"\n").unwrap();
-        crate::owner_only::executable(&fake).unwrap();
+        crate::fake_program::write(&fake, "#!/bin/sh\nprintf '%s,' \"$MSYS_NO_PATHCONV\" \"$@\"\n");
         let env = env_script_on(Path::new("/data/storage"), "a1", &fake, true).replace("/proc/", &format!("{}/", dir.display()));
         let out = crate::sys::command("/bin/bash").arg("-c").arg(format!("{env}\nkill -9 1234 77; taskkill //PID 1234")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "1,kill-as,kill,-9,9876,77,1,kill-as,taskkill,//PID,1234,", "{}", String::from_utf8_lossy(&out.stderr));
@@ -1872,15 +1871,11 @@ mod job_tests {
     fn during_an_update_s_build_the_kills_run_the_set_aside_build() {
         let dir = crate::testdir::for_this_test("kills-set-aside");
         let (exe, old, storage) = (dir.join("loft"), dir.join("loft.old"), dir.join("storage"));
-        let fake = |p: &Path, name: &str| {
-            std::fs::write(p, format!("#!/bin/sh\nprintf '%s,' {name} \"$@\"\n")).unwrap();
-            crate::owner_only::executable(p).unwrap();
-        };
+        let fake = |p: &Path, name: &str| crate::fake_program::write(p, format!("#!/bin/sh\nprintf '%s,' {name} \"$@\"\n"));
         fake(&old, "old");
         let env = env_script_on(&storage, "a1", &exe, true);
         let shim_file = dir.join("killall");
-        std::fs::write(&shim_file, shim("killall", &exe, true)).unwrap();
-        crate::owner_only::executable(&shim_file).unwrap();
+        crate::fake_program::write(&shim_file, shim("killall", &exe, true));
         let run = || {
             let out = crate::sys::command("/bin/bash").arg("-c").arg(format!("{env}\nkill 77; pkill -f vite; taskkill //IM x; '{}' node", shim_file.display())).output().unwrap();
             String::from_utf8_lossy(&out.stdout).into_owned()

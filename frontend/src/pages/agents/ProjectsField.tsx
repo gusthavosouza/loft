@@ -16,9 +16,10 @@ export function GroupInput({ value, groups, onChange }: { value: string; groups:
 
 /**
  * An agent's projects as chips, main first with a filled star; another star makes that one the main project.
- * Add one from the projects in use and the git repos in the projects folder, or type a new name.
+ * Add one from the projects in use and the git repos in the projects folder, or type a new name. `onFocus` runs when
+ * the user goes to add one.
  */
-export function ProjectsField({ value, projects, adding, onAdding, onChange }: { value: string[]; projects: string[]; adding: string; onAdding: (v: string) => void; onChange: (v: string[]) => void }) {
+export function ProjectsField({ value, projects, adding, onAdding, onChange, onFocus }: { value: string[]; projects: string[]; adding: string; onAdding: (v: string) => void; onChange: (v: string[]) => void; onFocus?: () => void }) {
   const repos = (useRepos().items ?? []).map((r) => r.name);
   const choices = [...new Set([...projects, ...repos])].filter((p) => !value.includes(p)).sort((a, b) => a.localeCompare(b));
   const add = () => {
@@ -55,6 +56,7 @@ export function ProjectsField({ value, projects, adding, onAdding, onChange }: {
           list="agent-project-choices"
           value={adding}
           placeholder={value.length ? "Add another project" : "Add a project (optional)"}
+          onFocus={onFocus}
           onChange={(e) => onAdding(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())}
           aria-label="Add a project"

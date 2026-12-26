@@ -14,9 +14,10 @@
 //! default, `build_output_days`), so idle workspaces don't fill the disk. Outside clones (at a workspace's top, in
 //! `notes/`, in `scratch/`) no project file sits beside it, so there build output counts only by the file its tool
 //! leaves in it (`SIGNED`: a `target` with Cargo's `CACHEDIR.TAG`, a `.venv` with its `pyvenv.cfg`), with the same days.
-//! An agent that works often never leaves its `.cargo-build/` that old, so there its `*/incremental` caches go
-//! once together they pass 2 GB, and once it passes 8 GB the `*/deps` files no build wrote for a day go, oldest
-//! first, until it's under (cargo keeps every old build's set there, and rebuilds what it still needs). At the end of
+//! An agent that works often never leaves its `.cargo-build/` that old, so there its profiles' `incremental` caches go
+//! once together they pass 6 GB, and once the rest of it passes 8 GB the profiles' `deps` files no build wrote for a day
+//! go, oldest first, until it's under (cargo keeps every old build's set there, and rebuilds what it still needs). Those
+//! of builds for another target, a folder deeper, count and go too ([`profiles`]). At the end of
 //! a ticket the Build cache rows of `RULES` (`*/incremental`, `.next/cache`…) go from reviewers' workspaces whatever
 //! their age ([`drops_build_cache`]); a Dev keeps its. It
 //! runs once a day, before Loft restarts into an update, on a workspace whose agent was deleted with its
@@ -82,7 +83,9 @@
 //! Loft CI's checkouts ([`crate::loft_ci`]) live outside the workspaces too, in Loft's data folder. They are Disposable:
 //! Clean all lists each as Loft's row with its size, ticked unless a Delivery of its project is under way, and locked
 //! while a CI run uses it. A sweep of all agents removes one with no Delivery of its project under way and no CI run
-//! using it, never one during a Delivery, and the CI runs' logs that ended over 7 days ago.
+//! using it, never one during a Delivery, and the CI runs' logs that ended over 7 days ago. Each CI run's CI output is a
+//! row too, ticked unless its ticket is open, and goes in the same sweep once it isn't.
+//! A symlink planted in Loft CI's folder is never followed: nothing it leads to is listed or deleted.
 //!
 //! Neither follows a symlink or removes anything outside the agent's own workspace in `agent-local-storage/`,
 //! so Loft's own checkout stays; on Windows a junction counts as a symlink, and a file in use is left, with the rest
@@ -141,9 +144,10 @@ const LOG_FILE: &str = "clean-log.json";
 const TEST_IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A `*.txt` in `notes/` this big is test output, not a report.
 const BIG_TXT: u64 = 10_000_000;
-/// Past this, a young `.cargo-build/`'s `*/incremental` caches go.
-const INCREMENTAL_CAP: u64 = 2_000_000_000;
-/// Past this, a young `.cargo-build/`'s old `*/deps` files go until it's under.
+/// Past this, a young `.cargo-build/`'s `incremental` caches ([`profiles`]) go. A Dev of a project of Loft's size keeps
+/// 4.5 GB there (rustc keeps the last two sessions of each of its four builds), and must find it on its next ticket.
+const INCREMENTAL_CAP: u64 = 6_000_000_000;
+/// Past this, not counting those caches, a young `.cargo-build/`'s old `deps` files go until it's under.
 const DEPS_CAP: u64 = 8_000_000_000;
 /// A `deps/` file no build wrote for this long is old.
 const DEPS_OLD: Duration = Duration::from_secs(24 * 60 * 60);
@@ -233,7 +237,8 @@ pub struct Item {
     /// "device" (the agent's Simulator device, on the Mac: deleting it erases its data, and `path` is its folder),
     /// "transcripts" (the agent's sessions but its current one: `path` is its transcripts folder, which stays) or
     /// "other_loft" (another Loft's data folder on this machine, whose `agent` is empty: Clean all only, never ticked)
-    /// or "loft_ci" (Loft CI's checkout of a project, whose `agent` is empty: Clean all only, [`loft_ci_item`]).
+    /// or "loft_ci" (Loft CI's checkout of a project) or "ci_output" (the files a CI run kept), whose `agent` is empty:
+    /// Clean all only, [`loft_ci_item`].
     pub kind: &'static str,
     pub bytes: u64,
     /// Its newest file's change.
@@ -319,9 +324,46 @@ pub struct Log {
     pub freed_bytes: u64,
     pub removed: usize,
     pub failed: usize,
+    /// The tickets whose end it sweeps for; empty for any other run. Saved with it, never sent to clients.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<Ended>,
+}
+
+/// A ticket that ended, as the Sweeps of its agents' workspaces carry it ([`ticket_ended`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Ended {
+    /// What tells it from every other ticket: `owner/repo#7`, or a local plan's Loft issue id.
+    pub id: String,
+    /// What the log calls it: `#7`, `owner/repo#7`, or a local plan's `"its title"`.
+    pub tag: String,
+}
+
+/// By `id` alone: two projects can each have a `#7`.
+impl PartialEq for Ended {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 impl Log {
+    /// This Sweep's log as Settings shows it: with what `before`, an earlier Sweep at the end of one of the same tickets,
+    /// did in the workspaces of their other agents. It started when this Sweep did, so it counts as the last run's.
+    fn after(&self, before: &Log) -> Log {
+        let mut l = self.clone();
+        l.tickets = before.tickets.clone();
+        add_tickets(&mut l.tickets, &self.tickets);
+        l.what = at_ticket_end(&l.tickets);
+        l.title = if l.running { format!("{}…", l.what) } else { l.what.clone() };
+        l.lines = [&before.lines[..], &self.lines].concat();
+        // An agent swept twice skips the same things twice: said once.
+        let new = self.skipped.iter().filter(|s| !before.skipped.contains(s));
+        l.skipped = before.skipped.iter().chain(new).cloned().collect();
+        l.freed_bytes += before.freed_bytes;
+        l.removed += before.removed;
+        l.failed += before.failed;
+        l
+    }
+
     /// Adds a removal, its path and `rel` on one line whatever the folder's name.
     fn push(&mut self, mut l: Line) {
         // Gone anyway: a sweep and a clean running side by side both had it, and the other removed it first.
@@ -881,27 +923,35 @@ fn clean_other_loft(lofts: &Path, mine: &Path, path: PathBuf, log: &mut Log) {
     log.push(Line { agent: String::new(), path, rel, bytes, error, command, done: String::new(), anyway: None });
 }
 
-/// What Clean all shows for Loft CI's checkout of a project: owned by no agent, Disposable (ADR 0013), so ticked
-/// unless a Delivery of its project is under way (the next CI run would only make it again); locked while a CI run
-/// uses it. Blocking.
+/// What Clean all shows for Loft CI's checkout of a project, or a CI run's CI output: owned by no agent, Disposable (ADR
+/// 0013), so ticked unless a Delivery of its project is under way (the next CI run would only make it again), or the
+/// ticket whose run it is is open; locked while a CI run uses it. Blocking.
 fn loft_ci_item(l: crate::loft_ci::Listed) -> Item {
-    let rel = format!("loft-ci/checkouts/{}", l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    let mut i = item("", rel, l.path);
+    let mut i = item("", crate::loft_ci::rel(&l.path), l.path.clone());
     let of = l.project.as_deref().map_or_else(|| "a project this Loft no longer has".to_string(), |p| p.to_string());
-    (i.kind, i.warning) = ("loft_ci", String::new());
-    i.name = format!("Loft CI checkout of {of}");
-    i.note = "Loft CI's own clone, where it runs the CI recipe. The next CI run makes it again.".into();
-    match (l.blocked, l.under_way) {
+    i.warning = String::new();
+    if l.path.parent().is_some_and(|p| p.ends_with("outputs")) {
+        i.kind = "ci_output";
+        i.name = format!("CI output of {of}");
+        let of = l.run.map(|r| format!(" of commit {}", r.sha.chars().take(7).collect::<String>())).unwrap_or_default();
+        i.note = format!("The files the CI run{of} built, kept for the reviewers. Once deleted, they build the app themselves.");
+    } else {
+        i.kind = "loft_ci";
+        i.name = format!("Loft CI checkout of {of}");
+        i.note = "Loft CI's own clone, where it runs the CI recipe. The next CI run makes it again.".into();
+    }
+    match (l.blocked, l.used_by) {
         (Some(why), _) => (i.blocked, i.ticked) = (why, false),
-        (None, true) => (i.label, i.ticked) = (format!("Delivery of {of} under way"), false),
-        (None, false) => i.ticked = true,
+        (None, Some(what)) => (i.label, i.ticked) = (what, false),
+        (None, None) => i.ticked = true,
     }
     i
 }
 
-/// Removes into `log` Loft CI's checkout the user ticked in Clean all, unless a CI run uses it now. Blocking.
+/// Removes into `log` Loft CI's checkout, or a CI run's CI output, the user ticked in Clean all, unless a CI run uses it
+/// now. Blocking.
 fn clean_loft_ci(st: &AppState, rt: &tokio::runtime::Handle, path: PathBuf, log: &mut Log) {
-    let rel = format!("loft-ci/checkouts/{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let rel = crate::loft_ci::rel(&path);
     let (bytes, command) = (size(&path), rm_command(&path));
     match rt.block_on(crate::loft_ci::remove_listed(st, &path, false)) {
         Ok(()) => log.push(Line { agent: String::new(), path, rel, bytes, error: None, command, done: String::new(), anyway: None }),
@@ -1061,9 +1111,9 @@ pub async fn clean(axum::extract::State(state): axum::extract::State<AppState>, 
                 show(&st, &log);
                 continue;
             }
-            if crate::loft_ci::is_checkout(&st, &path) {
+            if crate::loft_ci::is_listed(&st, &path) {
                 if b.agent.is_some() {
-                    log.skipped.push(skip("", &format!("loft-ci/checkouts/{}", path.file_name().unwrap_or_default().to_string_lossy()), "not in this agent's workspace"));
+                    log.skipped.push(skip("", &crate::loft_ci::rel(&path), "not in this agent's workspace"));
                 } else {
                     clean_loft_ci(&st, &rt, path, &mut log);
                 }
@@ -1165,8 +1215,8 @@ fn show(st: &AppState, log: &Log) {
 }
 
 /// A sweep's log, live, in its own slot: the user's clean and a sweep running side by side keep their own.
-fn show_sweep(st: &AppState, log: &Log) {
-    st.rt.lock().unwrap().sweep = log.clone();
+fn show_sweep(st: &AppState, log: Log) {
+    st.rt.lock().unwrap().sweep = log;
 }
 
 fn save(st: &AppState, log: &Log) {
@@ -1204,8 +1254,7 @@ pub async fn log(axum::extract::State(state): axum::extract::State<AppState>, ax
         None => sweep,
     };
     if l.at.is_none() {
-        let file = state.settings.dir().join(LOG_FILE);
-        let saved: Log = tokio::fs::read(file).await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let saved = saved_log(&state).await;
         if q.sweep.is_none_or(|s| s == saved.sweep) {
             l = saved;
         }
@@ -1216,7 +1265,24 @@ pub async fn log(axum::extract::State(state): axum::extract::State<AppState>, ax
         l.running = false;
         l.title = format!("{} stopped", l.what);
     }
+    l.tickets.clear();
     axum::Json(l)
+}
+
+/// The log saved last, a clean's or a sweep's.
+async fn saved_log(state: &AppState) -> Log {
+    let file = state.settings.dir().join(LOG_FILE);
+    tokio::fs::read(file).await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The last sweep's log, read back after a restart, when it is of the end of one of `tickets`: the Sweep about to run
+/// for them goes on with it ([`Log::after`]). None when that Sweep starts a new log.
+async fn goes_on(state: &AppState, tickets: &[Ended]) -> Option<Log> {
+    let mut last = state.rt.lock().unwrap().sweep.clone();
+    if last.at.is_none() {
+        last = saved_log(state).await;
+    }
+    last.tickets.iter().any(|t| tickets.contains(t)).then_some(last)
 }
 
 /// One sweep at a time.
@@ -1228,12 +1294,14 @@ pub static CLEANING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Removes the build output untouched for Settings → Disk's days from every workspace but those of agents in a run,
 /// or just from `only`'s, and the clones and worktrees untouched for its clone days that Check finds safe; without
-/// `only`, the mockups of closed specs too. At the end of tickets (`ticket_end`, the numbers of those the Delivery
+/// `only`, the mockups of closed specs too. At the end of tickets (`ticket_end`, those the Delivery
 /// closed), the Build cache of the agents whose role [`drops_build_cache`] goes too, whatever its age, and so do those
 /// tickets' `scratch/` entries. The daily one ([`DAILY`], of all agents) also cleans up git in the clones, erases
 /// unused Simulator devices and deletes agents' sessions untouched for the transcript days ([`sweep_transcripts`]). With
-/// `what`, the run's log is the one Settings shows, live and saved; without, it is only returned.
-pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticket_end: Option<&[u64]>) -> Log {
+/// `what`, the run's log is the one Settings shows, live and saved; without, it is only returned. At the end of tickets
+/// Settings shows it with the last sweep's log, when that one was for one of them ([`goes_on`]); what is returned is
+/// always this run's alone.
+pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticket_end: Option<&[Ended]>) -> Log {
     let _one = RUNNING.lock().await;
     let (idle, clone_idle) = (idle(&state.settings.get()), clone_idle(&state.settings.get()));
     let transcripts_idle = Duration::from_secs(u64::from(state.settings.get().transcript_days.max(1)) * 24 * 60 * 60);
@@ -1241,7 +1309,10 @@ pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticke
         Some(_) => state.db.list_agents().unwrap_or_default().into_iter().filter(|a| drops_build_cache(&a.role)).map(|a| a.id).collect(),
         None => vec![],
     };
-    let ended = ticket_end.unwrap_or_default().to_vec();
+    let tickets = ticket_end.unwrap_or_default().to_vec();
+    let ended: Vec<u64> = tickets.iter().filter_map(|t| tag_number(&t.tag)).collect();
+    // Read with RUNNING held: no other sweep replaces it before this one shows its own.
+    let before = goes_on(state, &tickets).await;
     // Spec mockups belong to no workspace: a sweep of them all removes the closed specs'.
     let leftovers = if only.is_none() { crate::design::leftovers(state).await } else { vec![] };
     let (st, only, what) = (state.clone(), only.map(str::to_string), what.unwrap_or_default().to_string());
@@ -1255,29 +1326,30 @@ pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticke
         let p = plan(storage, only.as_deref(), &busy, SystemTime::now(), idle, &|id| reviewers.iter().any(|r| r == id));
         let mut p = untracked(&rt, p);
         let repos = std::cell::RefCell::new(HashMap::new());
-        let tickets = |id: &str, n: u64| {
+        let ticket_of = |id: &str, n: u64| {
             let repo = repos.borrow_mut().entry(id.to_string()).or_insert_with(|| rt.block_on(main_repo(&st, id))).clone();
             repo.map_or(Ticket::Unknown, |r| rt.block_on(ticket(&st, &r, n)))
         };
         let projects = projects(&st);
-        plan_scratch(storage, only.as_deref(), &busy, SystemTime::now(), &tickets, &ended, &mut p);
+        plan_scratch(storage, only.as_deref(), &busy, SystemTime::now(), &ticket_of, &ended, &mut p);
         plan_clones(storage, only.as_deref(), &busy, SystemTime::now(), clone_idle, &mut p);
         let clone_git = |id: &str, rel: &str| rt.block_on(crate::git_check::for_sweep(storage, id, rel, projects.get(id).map(Vec::as_slice).unwrap_or_default()));
         let what = what.as_str();
-        let mut log = Log { at: Some(Local::now()), what: what.into(), title: format!("{what}…"), running: true, sweep: true, skipped: p.skipped, ..Default::default() };
+        let mut log = Log { at: Some(Local::now()), what: what.into(), title: format!("{what}…"), running: true, sweep: true, skipped: p.skipped, tickets, ..Default::default() };
+        let shown = |log: &Log| before.as_ref().map_or_else(|| log.clone(), |b| log.after(b));
         let show = |log: &Log| {
             if !what.is_empty() {
-                show_sweep(&st, log);
+                show_sweep(&st, shown(log));
             }
         };
         show(&log);
         // Saved as running too: after a restart in the middle, it reads as stopped, not as the run before.
         if !what.is_empty() {
-            save(&st, &log);
+            save(&st, &shown(&log));
         }
         let root = storage.canonical().unwrap_or_default();
         let build_git = |path: &Path, rel: &str| rt.block_on(crate::git_check::build_folder(&root, path, rel));
-        apply(&root, p.folders, &busy, SystemTime::now(), &tickets, &build_git, &clone_git, &mut log, &show);
+        apply(&root, p.folders, &busy, SystemTime::now(), &ticket_of, &build_git, &clone_git, &mut log, &show);
         // After the idle clones: one that went needs no cleanup.
         if what == DAILY && only.is_none() {
             let git_gc = |id: &str, rel: &str| rt.block_on(crate::git_gc::gc(&root, id, rel, crate::git_gc::TIMEOUT));
@@ -1292,7 +1364,8 @@ pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticke
         // After the clones: a removed clone's entries go with it.
         sweep_derived(derived_root(&st).as_deref(), storage, only.as_deref(), &busy, SystemTime::now(), idle, &mut log, &show);
         sweep_mockups(&st, &leftovers, || rt.block_on(crate::design::leftovers(&st)), &mut log, &show);
-        // Loft CI's checkouts no Delivery uses (never one during a Delivery), and its CI runs' logs over a week old.
+        // Loft CI's checkouts no Delivery uses (never one during a Delivery), the CI outputs no open ticket has, and its CI
+        // runs' logs over a week old.
         if only.is_none() {
             let (lines, skipped) = rt.block_on(crate::loft_ci::sweep(&st, chrono::Utc::now()));
             log.skipped.extend(skipped);
@@ -1306,7 +1379,7 @@ pub async fn run(state: &AppState, what: Option<&str>, only: Option<&str>, ticke
         log.title = what.into();
         show(&log);
         if !what.is_empty() {
-            save(&st, &log);
+            save(&st, &shown(&log));
         }
         measure_notes(&st);
         forget_removed(&st, &log);
@@ -1361,7 +1434,7 @@ pub fn loft_warn(s: &crate::settings::Settings) -> u64 {
 
 /// Settings → Disk's categories of what Loft keeps on disk, in the order a tie keeps: the agents' Simulator devices
 /// (the Mac only), clones and worktrees, `scratch/`, transcripts, the embedding models, other Lofts' data, Xcode's
-/// DerivedData of agents' builds (the Mac only), build output, Loft CI's checkouts, and `notes/` with `uploads/`.
+/// DerivedData of agents' builds (the Mac only), build output, Loft CI's checkouts and CI outputs, and `notes/` with `uploads/`.
 pub const CATEGORIES: [&str; 10] = ["devices", "clones", "scratch", "transcripts", "models", "other_lofts", "derived", "build", "loft_ci", "notes"];
 
 /// What Loft keeps on disk: each category's bytes, biggest first, which add up to `total_bytes`.
@@ -1403,7 +1476,7 @@ pub(crate) fn category(i: &Item) -> &'static str {
         "transcripts" => "transcripts",
         "derived" => "derived",
         "other_loft" => "other_lofts",
-        "loft_ci" => "loft_ci",
+        "loft_ci" | "ci_output" => "loft_ci",
         "mockups" => "",
         _ if i.rel.starts_with("scratch/") => "scratch",
         "clone" | "worktree" => "clones",
@@ -1595,14 +1668,14 @@ pub fn run_left(state: &AppState, id: &str) {
     tokio::spawn(sweep_queued(state.clone()));
 }
 
-/// Ticket `tag` ("#7") ended: queues a Sweep of each of `agents`' workspaces, as at the end of a ticket (`run`'s
+/// `ticket` ended: queues a Sweep of each of `agents`' workspaces, as at the end of a ticket (`run`'s
 /// `ticket_end`), one per agent however many tickets end before it runs. Each runs once its agent is out of a run,
 /// so it never removes anything in the middle of its work.
-pub fn ticket_ended(state: &AppState, tag: &str, agents: &[String]) {
+pub fn ticket_ended(state: &AppState, ticket: Ended, agents: &[String]) {
     {
         let mut rt = state.rt.lock().unwrap();
         for a in agents.iter().filter(|a| !a.is_empty()) {
-            queue(&mut rt.sweep_queue, a, std::slice::from_ref(&tag.to_string()));
+            queue(&mut rt.sweep_queue, a, std::slice::from_ref(&ticket));
         }
     }
     if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -1619,17 +1692,27 @@ fn tag_number(tag: &str) -> Option<u64> {
     tag.rsplit_once('#')?.1.parse().ok()
 }
 
-/// Adds `tags` to agent `id`'s queued Sweep, or queues one.
-fn queue(q: &mut Vec<(String, Vec<String>)>, id: &str, tags: &[String]) {
+/// Adds `tickets` to agent `id`'s queued Sweep, or queues one.
+fn queue(q: &mut Vec<(String, Vec<Ended>)>, id: &str, tickets: &[Ended]) {
     let i = q.iter().position(|(a, _)| a == id).unwrap_or_else(|| {
         q.push((id.to_string(), vec![]));
         q.len() - 1
     });
-    for t in tags {
-        if !q[i].1.contains(t) {
-            q[i].1.push(t.clone());
+    add_tickets(&mut q[i].1, tickets);
+}
+
+/// Adds to `to` those of `tickets` it doesn't have.
+fn add_tickets(to: &mut Vec<Ended>, tickets: &[Ended]) {
+    for t in tickets {
+        if !to.contains(t) {
+            to.push(t.clone());
         }
     }
+}
+
+/// What the log of a Sweep at the end of `tickets` is called.
+fn at_ticket_end(tickets: &[Ended]) -> String {
+    format!("Sweep at ticket end {}", tickets.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>().join(", "))
 }
 
 /// Runs the queued Sweeps of agents out of a run, one after the other. One whose agent started a run before its
@@ -1642,14 +1725,13 @@ pub async fn sweep_queued(state: AppState) {
             let i = rt.sweep_queue.iter().position(|(id, _)| !rt.running.contains_key(id));
             i.map(|i| rt.sweep_queue.remove(i))
         };
-        let Some((id, tags)) = next else { return };
-        let what = format!("Sweep at ticket end {}", tags.join(", "));
-        let ended: Vec<u64> = tags.iter().filter_map(|t| tag_number(t)).collect();
-        let log = run(&state, Some(&what), Some(&id), Some(&ended)).await;
+        let Some((id, tickets)) = next else { return };
+        // This Sweep's own log, not the one Settings shows: an earlier Sweep's lines there never queue the agent again.
+        let log = run(&state, Some(&at_ticket_end(&tickets)), Some(&id), Some(&tickets)).await;
         // A run that started after the plan left the rest too: the ended tickets' scratch waits for its end.
         let started = log.lines.iter().any(|l| l.agent == id && l.error.as_deref() == Some("agent started working"));
         if started || log.skipped.iter().any(|s| s.agent == id && s.rel.is_empty() && s.reason == "agent is working") {
-            queue(&mut state.rt.lock().unwrap().sweep_queue, &id, &tags);
+            queue(&mut state.rt.lock().unwrap().sweep_queue, &id, &tickets);
         }
     }
 }
@@ -2491,11 +2573,11 @@ fn workspace(root: &Path, id: &str, ws: &Path, now: SystemTime, idle: Duration, 
         p.skipped.push(skip(id, &rel(&b), &format!("younger than {}", days(idle))));
         // An agent that works often keeps it young, so its incremental caches are capped instead.
         if shared_dir && b == shared {
-            let caches: Vec<_> = subdirs(&b).map(|(_, profile)| profile.join("incremental")).filter(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir())).collect();
+            let caches: Vec<_> = profiles(&b).iter().map(|p| p.join("incremental")).filter(|d| real_dir(d)).collect();
             let cached = caches.iter().map(|d| size(d)).sum::<u64>();
-            let mut total = size(&b);
+            // Without the caches, kept or not: one kept never costs the compiled dependencies.
+            let total = size(&b).saturating_sub(cached);
             if cache || cached > incremental_cap() {
-                total = total.saturating_sub(cached);
                 for d in caches {
                     let (_, changed) = measure(&d);
                     folder(root, id, &rel(&d), d, changed, Again::default(), p);
@@ -2538,11 +2620,20 @@ fn folder(root: &Path, id: &str, rel: &str, path: PathBuf, changed: SystemTime, 
     p.folders.push(Folder { agent: id.into(), path, rel: rel.into(), bytes, changed: changed.into(), command, files: vec![], again });
 }
 
-/// Plans the removal of `shared`'s `*/deps` files no build wrote for `DEPS_OLD`, oldest first, until the
+/// The profile folders in `.cargo-build/` folder `shared`: those right in it (`debug`), and those in a target's folder,
+/// where a build with `--target` puts them (`x86_64-pc-windows-msvc/debug`).
+fn profiles(shared: &Path) -> Vec<PathBuf> {
+    let is_profile = |d: &Path| ["incremental", "deps", "build"].iter().any(|n| real_dir(&d.join(n)));
+    let (mut out, others): (Vec<_>, Vec<_>) = subdirs(shared).map(|(_, d)| d).partition(|d| is_profile(d));
+    out.extend(others.iter().flat_map(|target| subdirs(target)).map(|(_, d)| d).filter(|d| is_profile(d)));
+    out
+}
+
+/// Plans the removal of `shared`'s `deps` files ([`profiles`]) no build wrote for `DEPS_OLD`, oldest first, until the
 /// `total` it measures is under the cap: one folder per `deps/`, only those files in it.
 fn trim_deps(root: &Path, id: &str, shared: &Path, mut total: u64, now: SystemTime, p: &mut Plan, rel: &dyn Fn(&Path) -> String) {
     let mut old = vec![];
-    for (_, deps) in subdirs(shared).flat_map(|(_, profile)| subdirs(&profile).collect::<Vec<_>>()).filter(|(name, _)| name == "deps") {
+    for deps in profiles(shared).iter().map(|p| p.join("deps")).filter(|d| real_dir(d)) {
         for e in std::fs::read_dir(&deps).into_iter().flatten().flatten() {
             let Ok(s) = crate::sys::stat(&e.path()) else { continue };
             let Some(t) = s.modified else { continue };
@@ -3046,7 +3137,7 @@ fn remove(root: &Path, path: &Path) -> Result<(), String> {
 /// them through a symlink: a folder on the way swapped for a symlink after the checks fails the removal instead
 /// of leading it outside `root`. Symlinks inside go, not what they point at.
 #[cfg(unix)]
-fn remove_under(root: &Path, path: &Path) -> Result<(), String> {
+pub(crate) fn remove_under(root: &Path, path: &Path) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let rest = path.strip_prefix(root).map_err(|_| "outside agent-local-storage")?;
@@ -3082,7 +3173,7 @@ fn device(dir: &OwnedFd) -> Result<libc::dev_t, String> {
 /// goes, not what it points at. A file in use is left with the rest removed, and tried again on the next run; a
 /// read-only one (git's objects) goes.
 #[cfg(windows)]
-fn remove_under(root: &Path, path: &Path) -> Result<(), String> {
+pub(crate) fn remove_under(root: &Path, path: &Path) -> Result<(), String> {
     let rest = path.strip_prefix(root).map_err(|_| "outside agent-local-storage")?;
     let names = rest
         .components()
@@ -3710,7 +3801,7 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) {
         fs::create_dir_all(dir).unwrap();
-        let out = crate::sys::command("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let out = crate::sys::command("git").arg("-C").arg(dir).args(crate::testdir::NO_MAINTENANCE).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -3912,8 +4003,8 @@ mod tests {
         let l = sweep_with(&storage, None, &|_| false, SystemTime::now(), IDLE, &|_| true);
         let mut rels: Vec<_> = l.lines.iter().filter(|x| x.error.is_none()).map(|x| x.rel.as_str()).collect();
         rels.sort();
-        assert_eq!(rels, [".cargo-build/debug/incremental", ".cargo-build/release/incremental", "loft/frontend/.next/cache", "loft/frontend/node_modules/.cache"]);
-        for kept in [".cargo-build/debug/deps/libx.rlib", "loft/frontend/node_modules/vite/index.js", "loft/frontend/.next/server/page.js", "loft/target/debug/app"] {
+        assert_eq!(rels, [".cargo-build/debug/incremental", ".cargo-build/release/incremental", ".cargo-build/x86_64-pc-windows-msvc/debug/incremental", "loft/frontend/.next/cache", "loft/frontend/node_modules/.cache"]);
+        for kept in [".cargo-build/debug/deps/libx.rlib", ".cargo-build/x86_64-pc-windows-msvc/debug/deps/libz.rlib", "loft/frontend/node_modules/vite/index.js", "loft/frontend/.next/server/page.js", "loft/target/debug/app"] {
             assert!(ws.join(kept).exists(), "{kept} removed");
         }
 
@@ -4358,6 +4449,7 @@ mod tests {
         run(&st, None, None, Some(&[])).await;
         for (role, ws) in &ws {
             assert_eq!(cached(ws), !drops_build_cache(role), "{role}");
+            assert_eq!(ws.join(".cargo-build/x86_64-pc-windows-msvc/debug/incremental").exists(), !drops_build_cache(role), "{role}'s for another target");
             assert!(ws.join(".cargo-build/debug/deps/libx.rlib").exists(), "{role}'s deps stay");
         }
         assert_eq!(ws.iter().filter(|(r, _)| drops_build_cache(r)).count(), 3);
@@ -4379,11 +4471,11 @@ mod tests {
         working(&qa);
         working(&sec);
 
-        ticket_ended(&st, "#5", &[qa.clone(), sec.clone()]);
-        ticket_ended(&st, "#6", &[sec.clone(), qa.clone()]);
+        ticket_ended(&st, ended("#5"), &[qa.clone(), sec.clone()]);
+        ticket_ended(&st, ended("#6"), &[sec.clone(), qa.clone()]);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(cached(&qa_ws) && cached(&sec_ws), "nothing goes while they work");
-        let two = vec!["#5".to_string(), "#6".to_string()];
+        let two = vec![ended("#5"), ended("#6")];
         assert_eq!(st.rt.lock().unwrap().sweep_queue, vec![(qa.clone(), two.clone()), (sec.clone(), two.clone())], "one sweep each");
 
         // Security's run ends: its sweep runs right after, once, for both tickets.
@@ -4424,7 +4516,7 @@ mod tests {
         running(&dev.id);
         running(&qa.id);
 
-        ticket_ended(&st, "octo/loft#413", &[dev.id.clone(), qa.id.clone()]);
+        ticket_ended(&st, ended("octo/loft#413"), &[dev.id.clone(), qa.id.clone()]);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(dev_ws.join("scratch/413").exists() && qa_ws.join("scratch/413").exists(), "nothing goes while they work");
 
@@ -4459,6 +4551,177 @@ mod tests {
         }
         assert!(!qa_ws.join("scratch/413").exists() && !qa_ws.join("scratch/413r2").exists(), "QA's goes after its run");
         assert!(st.rt.lock().unwrap().sweep_queue.is_empty());
+    }
+
+    /// Ticket `tag` of the project octo/loft, ended.
+    fn ended(tag: &str) -> Ended {
+        Ended { id: format!("octo/loft{}", &tag[tag.find('#').unwrap()..]), tag: tag.into() }
+    }
+
+    /// An agent whose workspace holds a `scratch/<n>` of 1000 bytes for each of `tickets`.
+    fn worked_on(st: &AppState, name: &str, tickets: &[u64]) -> String {
+        let a = crate::tasks::tests::agent(st, name);
+        for n in tickets {
+            let dir = crate::agents::workspace(st, &a.id).join(format!("scratch/{n}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("out.log"), vec![1u8; 1000]).unwrap();
+        }
+        a.id
+    }
+
+    async fn sweep_log(st: &AppState) -> Log {
+        log(axum::extract::State(st.clone()), axum::extract::Query(LogOpts { sweep: Some(true) })).await.0
+    }
+
+    /// Queues the Sweeps of `ticket`'s end and runs those whose agent is out of a run.
+    async fn end(st: &AppState, ticket: Ended, agents: &[&String]) {
+        for a in agents {
+            queue(&mut st.rt.lock().unwrap().sweep_queue, a, std::slice::from_ref(&ticket));
+        }
+        tokio::time::timeout(Duration::from_secs(300), sweep_queued(st.clone())).await.expect("an agent goes back in the queue for ever");
+    }
+
+    /// Each line's agent and folder.
+    fn removals(l: &Log) -> Vec<(&str, &str)> {
+        l.lines.iter().map(|x| (x.agent.as_str(), x.rel.as_str())).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_sweeps_at_a_ticket_s_end_share_one_log_with_every_agent_s_lines_after_a_restart_too() {
+        let st = crate::tasks::tests::state();
+        let (dev, qa) = (worked_on(&st, "Dev", &[7]), worked_on(&st, "QA", &[7]));
+        // A skip of the Dev's stays in it.
+        fs::create_dir_all(crate::agents::workspace(&st, &dev).join("scratch/notes")).unwrap();
+        end(&st, ended("#7"), &[&dev, &qa]).await;
+
+        let l = sweep_log(&st).await;
+        assert_eq!((l.what.as_str(), l.title.as_str(), l.running), ("Sweep at ticket end #7", "Sweep at ticket end #7", false));
+        assert_eq!(removals(&l), [(dev.as_str(), "scratch/7"), (qa.as_str(), "scratch/7")]);
+        assert_eq!((l.removed, l.failed, l.freed_bytes), (2, 0, l.lines.iter().map(|x| x.bytes).sum()));
+        assert!(l.lines.iter().all(|x| x.bytes >= 1000), "{:?}", l.lines);
+        assert!(l.skipped.iter().any(|s| s.agent == dev && s.rel == "scratch/notes"), "{:?}", l.skipped);
+        assert!(serde_json::to_value(&l).unwrap().get("tickets").is_none(), "clients get the log they always got");
+
+        // A restart forgets the log in memory.
+        st.rt.lock().unwrap().sweep = Default::default();
+        let saved = sweep_log(&st).await;
+        assert_eq!(serde_json::to_value(&saved).unwrap(), serde_json::to_value(&l).unwrap());
+
+        // The next Sweep of that ticket goes on with the saved one.
+        let sec = worked_on(&st, "Security", &[7]);
+        end(&st, ended("#7"), &[&sec]).await;
+        let l = sweep_log(&st).await;
+        assert_eq!((removals(&l).len(), l.removed, removals(&l)[2]), (3, 3, (sec.as_str(), "scratch/7")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_in_a_run_at_a_ticket_s_end_joins_its_log_later_and_the_user_s_clean_between_keeps_its_own() {
+        let st = crate::tasks::tests::state();
+        let (dev, qa) = (worked_on(&st, "Dev", &[7]), worked_on(&st, "QA", &[7, 8]));
+        st.rt.lock().unwrap().running.insert(qa.clone(), Default::default());
+        end(&st, ended("#7"), &[&dev, &qa]).await;
+        assert_eq!(removals(&sweep_log(&st).await), [(dev.as_str(), "scratch/7")]);
+        // Another ticket of QA's ends meanwhile.
+        end(&st, ended("#8"), &[&qa]).await;
+
+        let ws = crate::agents::workspace(&st, &dev).canonical().unwrap();
+        file(&ws.join("dev.log"));
+        clean_paths(&st, Some(&dev), vec![ws.join("dev.log")]).await;
+
+        st.rt.lock().unwrap().running.remove(&qa);
+        sweep_queued(st.clone()).await;
+        let l = sweep_log(&st).await;
+        assert_eq!(l.what, "Sweep at ticket end #7, #8");
+        let mut of_qa = removals(&l)[1..].to_vec();
+        of_qa.sort();
+        assert_eq!((removals(&l)[0], of_qa), ((dev.as_str(), "scratch/7"), vec![(qa.as_str(), "scratch/7"), (qa.as_str(), "scratch/8")]));
+        assert_eq!(l.removed, 3);
+        let clean = log(axum::extract::State(st.clone()), axum::extract::Query(LogOpts { sweep: Some(false) })).await.0;
+        assert_eq!((clean.what.as_str(), removals(&clean)), ("Clean", vec![(dev.as_str(), "dev.log")]));
+        // The one that ran last is the Sweep.
+        assert_eq!(log(axum::extract::State(st.clone()), Default::default()).await.0.what, l.what);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_log_of_two_tickets_keeps_both_when_a_later_sweep_is_of_one() {
+        let st = crate::tasks::tests::state();
+        let (dev, qa, sec) = (worked_on(&st, "Dev", &[7, 8]), worked_on(&st, "QA", &[8]), worked_on(&st, "Security", &[7]));
+        // Both end while the Dev is in a run: one Sweep of its workspace covers them.
+        st.rt.lock().unwrap().running.insert(dev.clone(), Default::default());
+        end(&st, ended("#7"), &[&dev]).await;
+        end(&st, ended("#8"), &[&dev]).await;
+        st.rt.lock().unwrap().running.remove(&dev);
+        sweep_queued(st.clone()).await;
+        assert_eq!(sweep_log(&st).await.title, "Sweep at ticket end #7, #8");
+
+        end(&st, ended("#8"), &[&qa]).await;
+        let l = sweep_log(&st).await;
+        assert_eq!((l.what.as_str(), l.title.as_str()), ("Sweep at ticket end #7, #8", "Sweep at ticket end #7, #8"));
+        assert_eq!((l.lines.len(), removals(&l)[2]), (3, (qa.as_str(), "scratch/8")));
+
+        // QA's Sweep wasn't of #7, but the log still is.
+        end(&st, ended("#7"), &[&sec]).await;
+        let l = sweep_log(&st).await;
+        assert_eq!(l.title, "Sweep at ticket end #7, #8");
+        assert_eq!((l.removed, removals(&l)[2..].to_vec()), (4, vec![(qa.as_str(), "scratch/8"), (sec.as_str(), "scratch/7")]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_swept_twice_for_a_ticket_has_each_skip_once_in_its_log() {
+        let st = crate::tasks::tests::state();
+        let dev = worked_on(&st, "Dev", &[7]);
+        let scratch = crate::agents::workspace(&st, &dev).join("scratch");
+        fs::create_dir_all(scratch.join("notes")).unwrap();
+        end(&st, ended("#7"), &[&dev]).await;
+        // It writes there again, and the ticket ends again.
+        file(&scratch.join("7/out.log"));
+        fs::create_dir_all(scratch.join("more")).unwrap();
+        end(&st, ended("#7"), &[&dev]).await;
+
+        let l = sweep_log(&st).await;
+        assert_eq!(removals(&l), [(dev.as_str(), "scratch/7"); 2], "swept twice");
+        let skips = |rel: &str| l.skipped.iter().filter(|s| s.agent == dev && s.rel == rel).count();
+        assert_eq!((skips("scratch/notes"), skips("scratch/more")), (1, 1), "{:?}", l.skipped);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_daily_sweep_or_one_of_another_ticket_starts_a_new_log() {
+        let st = crate::tasks::tests::state();
+        let agents: Vec<String> = ["Dev", "QA", "Other"].iter().map(|n| worked_on(&st, n, &[7, 8])).collect();
+        let (dev, qa, other) = (&agents[0], &agents[1], &agents[2]);
+        end(&st, ended("#7"), &[dev]).await;
+        end(&st, ended("#8"), &[qa]).await;
+        let l = sweep_log(&st).await;
+        assert_eq!((l.what.as_str(), removals(&l)), ("Sweep at ticket end #8", vec![(qa.as_str(), "scratch/8")]));
+        // Another project's #8.
+        end(&st, Ended { id: "octo/kiln#8".into(), tag: "#8".into() }, &[other]).await;
+        assert_eq!(removals(&sweep_log(&st).await), [(other.as_str(), "scratch/8")]);
+
+        run(&st, Some(DAILY), None, None).await;
+        let l = sweep_log(&st).await;
+        assert_eq!((l.what.as_str(), l.lines.len()), (DAILY, 0));
+        // The daily one came between: #8's log is over.
+        end(&st, ended("#8"), &[dev]).await;
+        let l = sweep_log(&st).await;
+        assert_eq!((l.what.as_str(), removals(&l), l.removed), ("Sweep at ticket end #8", vec![(dev.as_str(), "scratch/8")], 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_line_or_skip_in_a_ticket_end_s_log_doesn_t_queue_its_agent_again() {
+        let st = crate::tasks::tests::state();
+        let qa = worked_on(&st, "QA", &[7]);
+        // Its first Sweep stopped when it started a run.
+        let mut before = Log { at: Some(Local::now()), what: "Sweep at ticket end #7".into(), sweep: true, tickets: vec![ended("#7")], skipped: vec![skip(&qa, "", "agent is working")], ..Default::default() };
+        let path = crate::agents::workspace(&st, &qa).join("scratch/7");
+        before.push(Line { agent: qa.clone(), path, rel: "scratch/7".into(), bytes: 0, error: Some("agent started working".into()), command: String::new(), done: String::new(), anyway: None });
+        show_sweep(&st, before);
+
+        end(&st, ended("#7"), &[&qa]).await;
+        assert!(st.rt.lock().unwrap().sweep_queue.is_empty());
+        let l = sweep_log(&st).await;
+        assert_eq!(l.lines.iter().map(|x| x.error.as_deref()).collect::<Vec<_>>(), [Some("agent started working"), None], "swept once");
+        assert_eq!((l.removed, l.failed), (1, 1));
+        assert_eq!(l.skipped, [skip(&qa, "", "agent is working")]);
     }
 
     #[test]
@@ -4536,13 +4799,13 @@ mod tests {
         // A daily sweep in progress: it holds the lock and shows its log.
         let sweeping = RUNNING.lock().await;
         let sweep = Log { at: Some(Local::now()), what: "Daily sweep".into(), title: "Daily sweep…".into(), running: true, sweep: true, ..Default::default() };
-        show_sweep(&st, &sweep);
+        show_sweep(&st, sweep.clone());
         let l = tokio::time::timeout(Duration::from_secs(30), clean_paths(&st, Some(&a.id), vec![ws.join("scratch")])).await.expect("the clean waited for the sweep");
         assert_eq!((l.removed, l.running), (1, false));
         assert!(!ws.join("scratch").exists());
         // The sweep's next step doesn't replace the clean's log: each has its own. By default it's the sweep, still
         // running, not the finished clean.
-        show_sweep(&st, &Log { removed: 3, ..sweep.clone() });
+        show_sweep(&st, Log { removed: 3, ..sweep.clone() });
         let get = |sweep| log(axum::extract::State(st.clone()), axum::extract::Query(LogOpts { sweep }));
         let (clean, latest, swept) = (get(Some(false)).await.0, get(None).await.0, get(Some(true)).await.0);
         assert_eq!((clean.what.as_str(), clean.removed, clean.sweep), ("Clean", 1, false));
@@ -4564,7 +4827,7 @@ mod tests {
                 let dir = clone.join(format!("target/d{d}"));
                 std::fs::create_dir_all(&dir).unwrap();
                 for f in 0..50 {
-                    std::fs::write(dir.join(format!("f{f}")), "x").unwrap();
+                    std::fs::write(dir.join(format!("f{f}")), "").unwrap();
                 }
             }
             std::fs::create_dir_all(clone.join("src")).unwrap();
@@ -4585,7 +4848,7 @@ mod tests {
         for d in 0..40 {
             std::fs::create_dir_all(big.join(format!("d{d}"))).unwrap();
             for f in 0..100 {
-                std::fs::write(big.join(format!("d{d}/f{f}")), "x").unwrap();
+                std::fs::write(big.join(format!("d{d}/f{f}")), "").unwrap();
             }
         }
         let request = tokio::spawn(clean_paths_owned(st.clone(), a.id.clone(), vec![ws.join("scratch")]));
@@ -4854,9 +5117,11 @@ mod tests {
         assert!(r.freed_bytes > 0);
     }
 
-    /// `.cargo-build/` as Cargo leaves it: each profile's deps and incremental cache, freshly built.
+    /// `.cargo-build/` as Cargo leaves it: each profile's deps and incremental cache, freshly built, one of them for
+    /// another target.
     fn cargo_build(ws: &Path) {
-        for f in ["debug/deps/libx.rlib", "debug/incremental/x-1/s-1/dep-graph.bin", "release/deps/liby.rlib", "release/incremental/y-1/query-cache.bin"] {
+        let windows = ["x86_64-pc-windows-msvc/debug/deps/libz.rlib", "x86_64-pc-windows-msvc/debug/incremental/z-1/s-1/dep-graph.bin"];
+        for f in ["debug/deps/libx.rlib", "debug/incremental/x-1/s-1/dep-graph.bin", "release/deps/liby.rlib", "release/incremental/y-1/query-cache.bin"].into_iter().chain(windows) {
             fs::create_dir_all(ws.join(".cargo-build").join(f).parent().unwrap()).unwrap();
             fs::write(ws.join(".cargo-build").join(f), vec![0u8; 64 * 1024]).unwrap();
         }
@@ -4866,17 +5131,19 @@ mod tests {
     fn over_the_cap_a_working_agent_s_incremental_caches_go_and_deps_stay() {
         let storage = temp();
         cargo_build(&storage.join("a"));
-        // 2 GB, scaled down: the two caches take about 128 KB on disk.
-        FAKE_CAP.with(|c| c.set(Some(100_000)));
+        // 6 GB, scaled down: the three caches take about 192 KB on disk, and pass it only with the other target's.
+        FAKE_CAP.with(|c| c.set(Some(180_000)));
 
         let l = sweep(&storage, None, &|_| false, SystemTime::now(), IDLE);
 
         let shared = storage.join("a/.cargo-build");
-        assert!(!shared.join("debug/incremental").exists() && !shared.join("release/incremental").exists());
-        assert!(shared.join("debug/deps/libx.rlib").exists() && shared.join("release/deps/liby.rlib").exists());
+        let windows = shared.join("x86_64-pc-windows-msvc/debug");
+        assert!(!shared.join("debug/incremental").exists() && !shared.join("release/incremental").exists() && !windows.join("incremental").exists());
+        assert!(shared.join("debug/deps/libx.rlib").exists() && shared.join("release/deps/liby.rlib").exists() && windows.join("deps/libz.rlib").exists());
         let mut rels: Vec<_> = l.lines.iter().map(|x| (x.rel.as_str(), x.error.is_none() && x.bytes > 0)).collect();
         rels.sort();
-        assert_eq!(rels, [(".cargo-build/debug/incremental", true), (".cargo-build/release/incremental", true)], "the log shows them");
+        let gone = [".cargo-build/debug/incremental", ".cargo-build/release/incremental", ".cargo-build/x86_64-pc-windows-msvc/debug/incremental"];
+        assert_eq!(rels, gone.map(|g| (g, true)), "the log shows them");
         assert!(l.skipped.contains(&skip("a", ".cargo-build", "younger than 3 days")));
         FAKE_CAP.with(|c| c.set(None));
     }
@@ -4891,12 +5158,46 @@ mod tests {
         assert!(storage.join("running/.cargo-build/debug/incremental/x-1/s-1/dep-graph.bin").exists(), "removed during a run");
         assert!(l.removed_paths().iter().all(|p| !p.starts_with(storage.join("running"))));
 
-        FAKE_CAP.with(|c| c.set(Some(10_000_000)));
+        // Just enough for the caches of both levels.
         cargo_build(&storage.join("b"));
+        let shared = storage.join("b/.cargo-build");
+        let caches = ["debug/incremental", "release/incremental", "x86_64-pc-windows-msvc/debug/incremental"].map(|c| shared.join(c));
+        FAKE_CAP.with(|c| c.set(Some(caches.iter().map(|d| du(d).0).sum())));
         let l = sweep(&storage, Some("b"), &|_| false, SystemTime::now(), IDLE);
         assert_eq!(l.lines.len(), 0, "{:?}", l.lines);
-        assert!(storage.join("b/.cargo-build/debug/incremental/x-1/s-1/dep-graph.bin").exists());
+        assert!(caches.iter().all(|c| c.exists()));
         FAKE_CAP.with(|c| c.set(None));
+    }
+
+    /// A Dev's `.cargo-build/` in a project of Loft's size, in 1:10,000: `cached` MB of incremental cache, `windows` MB
+    /// of it for another target, and 5 GB of dependencies compiled 3 days ago. What a sweep under the real caps leaves
+    /// of (the cache, the other target's, the dependencies).
+    fn dev_build_left(cached: usize, windows: usize) -> (bool, bool, bool) {
+        let storage = temp();
+        let shared = storage.join("dev/.cargo-build");
+        let cache = shared.join("debug/incremental/loft-1/s-1/query-cache.bin");
+        let other = shared.join("x86_64-pc-windows-msvc/debug/incremental/loft-1/s-1/query-cache.bin");
+        let deps = shared.join("debug/deps/libdep.rlib");
+        for (f, mb) in [(&cache, cached), (&other, windows), (&deps, 5_000)] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, vec![1u8; mb * 100]).unwrap();
+        }
+        crate::testdir::set_modified(&deps, SystemTime::now() - Duration::from_secs(72 * 3600));
+        FAKE_CAP.with(|c| c.set(Some(INCREMENTAL_CAP / 10_000)));
+        FAKE_DEPS_CAP.with(|c| c.set(Some(DEPS_CAP / 10_000)));
+        sweep(&storage, None, &|_| false, SystemTime::now(), IDLE);
+        FAKE_CAP.with(|c| c.set(None));
+        FAKE_DEPS_CAP.with(|c| c.set(None));
+        (cache.exists(), other.exists(), deps.exists())
+    }
+
+    #[test]
+    fn a_dev_s_build_cache_the_size_of_loft_s_stays_with_its_dependencies_and_one_over_the_cap_goes() {
+        assert_eq!(dev_build_left(4_500, 500), (true, true, true), "4.5 GB, as measured on Loft's own repo, and a Windows check's");
+        assert_eq!(dev_build_left(6_500, 0), (false, false, true), "over 6 GB");
+        // 8.5 GB with the dependencies: no target's cache counts against them, kept or not.
+        assert_eq!(dev_build_left(2_000, 3_500), (true, true, true), "under 6 GB together");
+        assert_eq!(dev_build_left(3_000, 3_500), (false, false, true), "over 6 GB together");
     }
 
     /// A young `.cargo-build/` whose `debug/deps` holds four 64 KB files written 3, 2 and 1.5 days ago and now.
@@ -4926,6 +5227,61 @@ mod tests {
         let [line] = &l.lines[..] else { panic!("{:?}", l.lines) };
         assert_eq!((line.rel.as_str(), line.done.as_str(), line.error.as_deref()), (".cargo-build/debug/deps", "Trimmed old build files in", None));
         assert!(line.bytes >= 2 * 64 * 1024, "the log shows what it freed: {}", line.bytes);
+    }
+
+    #[test]
+    fn over_the_cap_the_oldest_deps_files_go_first_whichever_target_they_were_built_for() {
+        let storage = temp();
+        let deps = deps_by_age(&storage.join("a"));
+        let windows = storage.join("a/.cargo-build/x86_64-pc-windows-msvc/debug/deps");
+        fs::create_dir_all(&windows).unwrap();
+        for (name, hours) in [("x.o", 60), ("y.o", 40), ("z.o", 0)] {
+            fs::write(windows.join(name), vec![0u8; 64 * 1024]).unwrap();
+            crate::testdir::set_modified(&windows.join(name), SystemTime::now() - Duration::from_secs(hours * 3600));
+        }
+        // Under it once three of the files go: a.o (72 h), x.o (60 h) and b.o (48 h).
+        let (total, _) = du(&storage.join("a/.cargo-build"));
+        FAKE_DEPS_CAP.with(|c| c.set(Some(total - 170_000)));
+
+        let l = sweep(&storage, None, &|_| false, SystemTime::now(), IDLE);
+        FAKE_DEPS_CAP.with(|c| c.set(None));
+
+        let left = |dir: &Path, names: &[&str]| names.iter().map(|f| dir.join(f).exists()).collect::<Vec<_>>();
+        assert_eq!(left(&deps, &["a.o", "b.o", "c.o", "d.o"]), [false, false, true, true]);
+        assert_eq!(left(&windows, &["x.o", "y.o", "z.o"]), [false, true, true]);
+        let mut rels: Vec<_> = l.lines.iter().map(|x| (x.rel.as_str(), x.error.is_none())).collect();
+        rels.sort();
+        assert_eq!(rels, [(".cargo-build/debug/deps", true), (".cargo-build/x86_64-pc-windows-msvc/debug/deps", true)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_place_of_a_target_s_folder_or_of_its_profile_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let storage = temp();
+        let shared = storage.join("a/.cargo-build");
+        let deps = deps_by_age(&storage.join("a"));
+        // Someone else's build, with old deps and caches at both levels.
+        let elsewhere = storage.join("elsewhere/.cargo-build");
+        cargo_build(&storage.join("elsewhere"));
+        deps_by_age(&storage.join("elsewhere"));
+        let files = |d: &Path| crate::sys::command("find").arg(d).output().unwrap().stdout;
+        let before = files(&elsewhere);
+        symlink(&elsewhere, shared.join("x86_64-pc-windows-msvc")).unwrap();
+        fs::create_dir_all(shared.join("x86_64-unknown-linux-gnu")).unwrap();
+        symlink(elsewhere.join("debug"), shared.join("x86_64-unknown-linux-gnu/debug")).unwrap();
+
+        // Everything is over the caps, in a reviewer's workspace.
+        FAKE_CAP.with(|c| c.set(Some(0)));
+        FAKE_DEPS_CAP.with(|c| c.set(Some(0)));
+        let l = sweep_with(&storage, Some("a"), &|_| false, SystemTime::now(), IDLE, &|_| true);
+        FAKE_CAP.with(|c| c.set(None));
+        FAKE_DEPS_CAP.with(|c| c.set(None));
+
+        assert_eq!(files(&elsewhere), before);
+        let tried: Vec<_> = l.lines.iter().map(|x| (x.rel.as_str(), x.error.as_deref())).collect();
+        assert_eq!(tried, [(".cargo-build/debug/deps", None)], "only its own, and nothing else even tried");
+        assert!(!deps.join("a.o").exists());
     }
 
     /// The trim `plan` makes for `a`'s `.cargo-build`, with a cap two files under its size.
@@ -5265,15 +5621,53 @@ mod tests {
         age_by(dir, Duration::from_secs(4 * 24 * 60 * 60));
     }
 
+    /// Dates everything in `dir`, and `dir`, `by` back. What something else removes meanwhile is skipped.
     fn age_by(dir: &Path, by: Duration) {
-        let then = SystemTime::now() - by;
-        for e in fs::read_dir(dir).unwrap().flatten() {
-            if e.file_type().unwrap().is_dir() {
-                age_by(&e.path(), by);
+        fn inside(dir: &Path, then: SystemTime) {
+            let entries = match fs::read_dir(dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                r => r.unwrap(),
+            };
+            for e in entries.flatten() {
+                match e.file_type() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    t => {
+                        if t.unwrap().is_dir() {
+                            inside(&e.path(), then);
+                        }
+                    }
+                }
+                crate::testdir::set_modified_if_there(&e.path(), then);
             }
-            crate::testdir::set_modified(&e.path(), then);
         }
+        let then = SystemTime::now() - by;
+        inside(dir, then);
         crate::testdir::set_modified(dir, then);
+    }
+
+    /// As git's own background maintenance does with its lock: a file and a folder come and go while a tree is aged.
+    /// Unix only: on Windows a file being removed can't be opened, which isn't "not found".
+    #[cfg(unix)]
+    #[test]
+    fn ageing_a_tree_skips_what_is_removed_meanwhile() {
+        let dir = temp();
+        file(&dir.join("repo/kept"));
+        let (lock, folder) = (dir.join("repo/maintenance.lock"), dir.join("repo/pack"));
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    fs::write(&lock, "").unwrap();
+                    fs::create_dir(&folder).unwrap();
+                    fs::remove_file(&lock).unwrap();
+                    fs::remove_dir(&folder).unwrap();
+                }
+            });
+            let aged = std::panic::catch_unwind(|| (0..2000).for_each(|_| age_by(&dir, Duration::from_secs(60 * 60))));
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            aged.unwrap();
+        });
+        assert!(fs::metadata(dir.join("repo/kept")).unwrap().modified().unwrap().elapsed().unwrap() >= Duration::from_secs(60 * 60));
     }
 
     /// An agent whose main project is octo/loft, a fake GitHub that knows #412 (merged PR), #413 (open), #414 (closed
@@ -6734,7 +7128,7 @@ mod tests {
         }
         st.rt.lock().unwrap().running.insert(b.id.clone(), Default::default());
 
-        let l = run(&st, Some("Sweep at ticket end #1"), Some(&a.id), Some(&[1])).await;
+        let l = run(&st, Some("Sweep at ticket end #1"), Some(&a.id), Some(&[ended("#1")])).await;
         assert!(l.lines.iter().all(|x| x.done != GC_DONE), "{:?}", l.lines);
         let l = run(&st, Some(DAILY), None, None).await;
         let gcs: Vec<_> = l.lines.iter().filter(|x| x.done == GC_DONE).collect();
@@ -7091,11 +7485,8 @@ mod tests {
         use super::*;
         use std::os::windows::fs::OpenOptionsExt;
 
-        /// mklink reads a `/` in a path as an option, so the paths go with backslashes.
         fn junction(link: &Path, target: &Path) {
-            let back = |p: &Path| p.to_string_lossy().replace('/', "\\");
-            let out = crate::sys::command("cmd").args(["/c", "mklink", "/J"]).arg(back(link)).arg(back(target)).output().unwrap();
-            assert!(out.status.success(), "mklink: {}", String::from_utf8_lossy(&out.stderr));
+            crate::sys::link(target, link);
         }
 
         fn read_only(p: &Path) {
@@ -7816,7 +8207,7 @@ mod tests {
         let inner = crate::sessions::transcripts_dir_in(&st.cfg.transcripts, &inner);
         session(&inner, "0005-eeee", 1000, false, 90);
 
-        for l in [run(&st, Some("Sweep at ticket end #1"), Some(&a.id), Some(&[1])).await, run(&st, Some("Clean"), Some(&a.id), None).await] {
+        for l in [run(&st, Some("Sweep at ticket end #1"), Some(&a.id), Some(&[ended("#1")])).await, run(&st, Some("Clean"), Some(&a.id), None).await] {
             assert!(l.lines.iter().all(|x| x.rel != "transcripts"), "{:?}", l.lines);
         }
         assert!(dir.join("0001-aaaa.jsonl").exists());
@@ -8012,8 +8403,8 @@ mod tests {
         fs::create_dir_all(crate::agents::workspace(&st, &a.id)).unwrap();
         age_by(&lofts.join("root-aaaaaaaa"), Duration::from_secs(400 * 24 * 60 * 60));
         let daily = run(&st, Some("Daily sweep"), None, None).await;
-        run(&st, None, Some(&a.id), Some(&[12][..])).await;
-        run(&st, None, None, Some(&[12][..])).await;
+        run(&st, None, Some(&a.id), Some(&[ended("#12")])).await;
+        run(&st, None, None, Some(&[ended("#12")])).await;
         assert!(lofts.join("root-aaaaaaaa/agent-local-storage/ws/scratch/12/out.bin").exists() && lofts.join("wt-bbbbbbbb/loft.db").exists());
         assert!(!daily.lines.iter().any(|l| l.path.starts_with(&lofts) && !l.path.starts_with(lofts.join("this-11111111"))), "{daily:?}");
     }
@@ -8054,6 +8445,12 @@ mod tests {
         assert!(live.join("agent-local-storage/ws/scratch/12/out.bin").exists() && !exited.exists());
 
         drop(held);
+        // A process another test is starting may have a copy of the lock's file until it runs its program.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while crate::storage::in_use(&live) {
+            assert!(std::time::Instant::now() < deadline, "the lock let go is still held");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         let log = clean_paths(&st, None, vec![live.clone()]).await;
         assert!(log.skipped.is_empty() && log.removed == 1 && !live.exists(), "{log:?}");
     }
@@ -8155,6 +8552,69 @@ mod tests {
         ];
         want.sort();
         assert_eq!(rows.iter().map(|(r, c)| (r.as_str(), *c)).collect::<Vec<_>>(), want);
+    }
+
+    /// #859: a CI run's CI output is a row of Clean all with its size, in Loft CI's category, unticked while its ticket is
+    /// open, and Delete removes it whatever it holds; Clean of one agent can't.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_and_settings_disk_list_a_ci_runs_output_with_its_size_and_delete_removes_it() {
+        let st = crate::tasks::tests::state();
+        let a = crate::tasks::tests::agent(&st, "Kiln Dev");
+        let folder = |id: &str| {
+            let dir = crate::loft_ci::output_dir(&st, id);
+            fs::create_dir_all(dir.join("app/.git")).unwrap();
+            fs::write(dir.join("app/run"), vec![b'x'; 60_000]).unwrap();
+            st.db.save_ci_run(id, "kiln", id, "passed", "", &serde_json::to_string(&crate::loft_ci::tests::line_run(id, "kiln", "passed")).unwrap()).unwrap();
+            dir
+        };
+        let (left, open) = (folder("left"), folder("open"));
+        let mut d: crate::db::Delivery = serde_json::from_value(serde_json::json!({ "repo": "octo/kiln", "project": "kiln", "spec": 400, "state": "running", "created_at": "" })).unwrap();
+        let mut t = crate::db::DeliveryTicket::new(41, "Store", vec![], "review");
+        t.loft_ci = "open".into();
+        d.tickets = vec![t];
+        st.db.save_delivery(&d).unwrap();
+
+        let rows: Vec<Item> = preview_of(&st, None).await.into_iter().filter(|i| i.kind == "ci_output").collect();
+        let shown: Vec<_> = rows.iter().map(|i| (i.rel.as_str(), i.name.as_str(), i.category, i.ticked, i.label.as_str(), i.blocked.as_str())).collect();
+        assert_eq!(shown, [("loft-ci/outputs/left", "CI output of kiln", "loft_ci", true, "", ""), ("loft-ci/outputs/open", "CI output of kiln", "loft_ci", false, "CI run of #41, still open", "")]);
+        assert!(rows.iter().all(|i| i.bytes >= 60_000 && i.agent.is_empty() && i.warning.is_empty()), "{rows:?}");
+        // A green CI run is reused, so nothing builds them again.
+        assert!(rows.iter().all(|i| i.note.ends_with(" built, kept for the reviewers. Once deleted, they build the app themselves.")), "{rows:?}");
+        assert!(preview_of(&st, Some(&a.id)).await.iter().all(|i| i.kind != "ci_output"), "Clean all only");
+        let axum::Json(v) = super::sizes(axum::extract::State(st.clone())).await.ok().unwrap();
+        let ci = v["loft"]["categories"].as_array().unwrap().iter().find(|c| c["key"] == "loft_ci").unwrap()["bytes"].as_u64();
+        assert_eq!(ci, Some(rows.iter().map(|i| i.bytes).sum()));
+
+        let log = clean_paths(&st, Some(&a.id), vec![left.clone()]).await;
+        assert_eq!((log.removed, log.skipped[0].reason.as_str()), (0, "not in this agent's workspace"));
+        let log = clean_paths(&st, None, vec![left.clone(), open.clone()]).await;
+        assert_eq!((log.removed, log.failed, log.skipped.len()), (2, 0, 0), "{log:?}");
+        assert!(log.freed_bytes >= 120_000 && !left.exists() && !open.exists());
+    }
+
+    /// #869: with a folder of `loft-ci` a symlink, Clean all lists nothing of where it leads, and refuses to delete a folder
+    /// there asked for by its path.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_neither_lists_nor_deletes_through_a_symlink_in_loft_ci() {
+        for folder in ["checkouts", "outputs"] {
+            for outside in [false, true] {
+                let st = crate::tasks::tests::state();
+                let target = if outside { crate::testdir::for_this_test("ci-clean") } else { st.settings.boot().projects_dir.clone() };
+                fs::create_dir_all(target.join("kiln/.git")).unwrap();
+                fs::write(target.join("kiln/unpushed"), "work").unwrap();
+                let root = crate::loft_ci::root(&st);
+                fs::create_dir_all(&root).unwrap();
+                crate::sys::link(&target, &root.join(folder));
+
+                let rows = preview_of(&st, None).await;
+                assert!(rows.iter().all(|i| i.category != "loft_ci"), "{rows:?}");
+                let log = clean_paths(&st, None, vec![root.join(folder).join("kiln")]).await;
+                assert_eq!((log.removed, log.failed, log.freed_bytes), (0, 0, 0), "{log:?}");
+                let skipped: Vec<_> = log.skipped.iter().map(|s| (s.rel.clone(), s.reason.clone())).collect();
+                assert_eq!(skipped, [(format!("loft-ci/{folder}/kiln"), format!("kept: {} is a symlink", root.join(folder).display()))]);
+                assert!(target.join("kiln/unpushed").exists() && target.join("kiln/.git").exists());
+            }
+        }
     }
 
     /// #726: off the Mac, Loft's total has no Simulator devices' nor DerivedData's category, and still adds up.

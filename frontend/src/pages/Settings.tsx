@@ -27,8 +27,9 @@ import { ClaudeLoginSection } from "./ClaudeLogin";
 import { HerdrSetup } from "./HerdrSetup";
 import { LeadDeliveryOption } from "./LeadDeliveryOption";
 import { OlderBuildNotice, UpdateFrom } from "./UpdateFrom";
-import { BUILD_OUTPUT_DAYS, DISK_WRITES_WARN_GB, IDLE_CLONE_DAYS, LOFT_WARN_GB, NOTES_WARN_MB, TRANSCRIPT_DAYS, buildOutputDaysError, cx, diskWritesWarnGbError, idleCloneDaysError, loftWarnGbError, notesWarnMbError, transcriptDaysError } from "../lib/format";
+import { BUILD_OUTPUT_DAYS, IDLE_CLONE_DAYS, LOFT_WARN_GB, NOTES_WARN_MB, TRANSCRIPT_DAYS, buildOutputDaysError, cx, diskWritesDayGbError, idleCloneDaysError, loftWarnGbError, notesWarnMbError, transcriptDaysError } from "../lib/format";
 import { DiskSettings } from "./DiskSettings";
+import { LoftCiSettings } from "./LoftCiSettings";
 import { fmtClock, fmtDateTime, relTime } from "../lib/time";
 import { comboFromEvent, fixedShortcuts, formatCombo, isReserved, loadCombos, normalizeCombo, REBINDABLE, recording, saveCombo, SHORTCUTS_CHANGED, type Rebindable } from "../lib/shortcuts";
 import { Keys } from "../components/Shortcuts";
@@ -40,6 +41,10 @@ import { PageHeader } from "../components/PageHeader";
 import { ComponentsGallery } from "./ComponentsGallery";
 
 const LABELS: Record<string, string> = { projects_dir: "Projects folder" };
+
+/** The settings the page's Save sends: the CI slots (and when they changed, which the server says) are saved by their own
+ *  card, so a draft from before never puts an older number back, nor counts as changed. */
+const inDraft = (s: Settings): Settings => ({ ...s, ci_slots: undefined, ci_slots_changed_at: undefined });
 
 /** Window event fired after a save, with the saved Settings as detail, so the navbar can follow. */
 export const SETTINGS_SAVED = "loft:settings-saved";
@@ -606,7 +611,7 @@ export default function SettingsPage() {
                   // Off hides Update from, so a branch typed there goes back to the saved one: none is saved unseen.
                   onChange={(v) => setDraft({ ...draft, auto_update: v, update_from: v ? draft.update_from : view.settings.update_from })}
                   label="Install updates automatically"
-                  help="Checks for new commits every minute. Installs once no agent is running, then restarts."
+                  help="Checks for new commits every minute. Installs once no agent is running, then restarts once the CI runs under way end."
                   end
                 />
                 {draft.auto_update && <UpdateFrom value={draft.update_from ?? ""} saved={view.settings.update_from ?? ""} onChange={(v) => set("update_from", v)} />}
@@ -663,9 +668,11 @@ export default function SettingsPage() {
               onNotesMb={(v) => set("notes_warn_mb", v)}
               loftGb={draft.loft_warn_gb ?? LOFT_WARN_GB.default}
               onLoftGb={(v) => set("loft_warn_gb", v)}
-              writesGb={draft.disk_writes_warn_gb ?? DISK_WRITES_WARN_GB.default}
-              onWritesGb={(v) => set("disk_writes_warn_gb", v)}
+              writesGb={draft.disk_writes_day_gb ?? null}
+              savedWritesGb={view.settings.disk_writes_day_gb ?? null}
+              onWritesGb={(v) => set("disk_writes_day_gb", v)}
             />
+            <LoftCiSettings saved={view.settings.ci_slots ?? 1} onSaved={setView} />
             {offers.voice && <VoiceOnThisMac />}
             {offers.mac_access && <MacAccess />}
           </>
@@ -687,7 +694,7 @@ export default function SettingsPage() {
     }
   };
 
-  const dirty = !!view && !!draft && (JSON.stringify(draft) !== JSON.stringify(view.settings) || token !== undefined);
+  const dirty = !!view && !!draft && (JSON.stringify(inDraft(draft)) !== JSON.stringify(inDraft(view.settings)) || token !== undefined);
   const restartFields = (view?.restart_fields ?? []) as string[];
   const dirtyRestart = !view || !draft ? [] : restartFields.filter((f) => JSON.stringify(draft[f as keyof Settings]) !== JSON.stringify(view.settings[f as keyof Settings]));
 
@@ -696,16 +703,16 @@ export default function SettingsPage() {
     setErr(null);
     setFolderErr(null);
     setTypesErr(null);
-    const daysErr = buildOutputDaysError(draft.build_output_days ?? BUILD_OUTPUT_DAYS.default) ?? idleCloneDaysError(draft.idle_clone_days ?? IDLE_CLONE_DAYS.default) ?? transcriptDaysError(draft.transcript_days ?? TRANSCRIPT_DAYS.default) ?? notesWarnMbError(draft.notes_warn_mb ?? NOTES_WARN_MB.default) ?? loftWarnGbError(draft.loft_warn_gb ?? LOFT_WARN_GB.default) ?? diskWritesWarnGbError(draft.disk_writes_warn_gb ?? DISK_WRITES_WARN_GB.default);
+    const daysErr = buildOutputDaysError(draft.build_output_days ?? BUILD_OUTPUT_DAYS.default) ?? idleCloneDaysError(draft.idle_clone_days ?? IDLE_CLONE_DAYS.default) ?? transcriptDaysError(draft.transcript_days ?? TRANSCRIPT_DAYS.default) ?? notesWarnMbError(draft.notes_warn_mb ?? NOTES_WARN_MB.default) ?? loftWarnGbError(draft.loft_warn_gb ?? LOFT_WARN_GB.default) ?? diskWritesDayGbError(draft.disk_writes_day_gb ?? null);
     if (daysErr) return setErr(daysErr);
     save.run(async () => {
       // The file types and the backups folder go on their own, after the rest: a list or a folder the server refuses
       // fails only that field, and says why only there.
-      let v = await api.saveSettings({ ...draft, github_token: token, backup_dir: undefined, upload_types: undefined });
+      let v = await api.saveSettings({ ...inDraft(draft), github_token: token, backup_dir: undefined, upload_types: undefined });
       let typesRefused = false;
       if (draft.upload_types && JSON.stringify(draft.upload_types) !== JSON.stringify(v.settings.upload_types)) {
         try {
-          v = await api.saveSettings({ ...v.settings, github_token: undefined, upload_types: draft.upload_types });
+          v = await api.saveSettings({ ...inDraft(v.settings), github_token: undefined, upload_types: draft.upload_types });
         } catch (e) {
           typesRefused = true;
           setTypesErr(errorText(e));
@@ -714,7 +721,7 @@ export default function SettingsPage() {
       if (draft.backup_dir !== v.settings.backup_dir) {
         try {
           // No github_token: the view's is blank, and blank would clear it.
-          v = await api.saveSettings({ ...v.settings, github_token: undefined, backup_dir: draft.backup_dir });
+          v = await api.saveSettings({ ...inDraft(v.settings), github_token: undefined, backup_dir: draft.backup_dir });
         } catch (e) {
           setFolderErr(errorText(e));
         }

@@ -43,11 +43,11 @@ after(() => vite.close());
 const dev = { id: "dev", name: "Kiln Dev", avatar: { svg: "" }, role: "dev", project: "shop" };
 const noop = () => {};
 
-// Tracked and checked just now, so no row asks the server to catch up.
+// Tracked and checked just now, however long Vite takes to start, so no row asks the server to catch up.
 const pr = (number: number, more: object = {}) => ({
   id: `p${number}`, agent_id: "dev", slug: "kiln/shop", number, title: `Title ${number}`, url: `https://github.com/kiln/shop/pull/${number}`,
   state: "open", draft: false, mergeable: true, mergeable_state: "clean", head_ref: `b${number}`, base_ref: "main",
-  checked_at: new Date().toISOString(), checks: null, labels: [], merge_method: "squash", merge_methods: ["squash"],
+  checked_at: "9999-01-01T00:00:00Z", checks: null, labels: [], merge_method: "squash", merge_methods: ["squash"],
   additions: 5, deletions: 2, changed_files: 1, commits: 1, comments: 0, behind_by: 0, merged_by: null, merged_at: null, closed_at: null, error: null,
   ...more,
 });

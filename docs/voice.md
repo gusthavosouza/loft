@@ -65,6 +65,8 @@ language, in one pass and in chunks:
 
     LOFT_WHISPER_TEST_MODEL=/path/to/ggml-small-q5_1.bin cargo test --features whisper a_real_model -- --nocapture
 
+Loft CI's voice check doesn't run on a Mac, which has no whisper.cpp to test (`docs/loft-ci.md`, Loft's own recipe).
+
 ### Web
 
 "Set up voice" (`frontend/src/components/VoiceSetup.tsx`) opens from Talk's mic while `whisper.state` isn't `ready`, and

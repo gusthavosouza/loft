@@ -141,10 +141,10 @@ export function callLook(a: Pick<NeedsYouAction, "kind">): { variant: "primary" 
 }
 
 /** Whether an item's places to go look like its main action (`button-primary`): Open Clean on Loft's total past the
- * warning and Open breakdown on disk writes, which have nothing else to do; elsewhere they are ghost links beside the
+ * warning, and Open breakdown on disk writes and Open SSD wear on a drive wearing out, which have nothing else to do; elsewhere they are ghost links beside the
  * item's requests. */
 export function opensPrimary(type: string): boolean {
-  return type === "loft_big" || type === "disk_writes";
+  return type === "loft_big" || type === "disk_writes" || type === "ssd_wear";
 }
 
 /** The body an answer sends: the action's own, with the user's words as its `text`. */
@@ -249,6 +249,7 @@ export function kindTag(type: string): KindTag {
       return { label: "Follow-up", tone: "warn" };
     case "loft_big":
     case "disk_writes":
+    case "ssd_wear":
       return { label: "Disk", tone: "warn" };
     case "pr_ready":
     case "task_done":

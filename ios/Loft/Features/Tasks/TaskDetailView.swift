@@ -160,12 +160,17 @@ struct TaskDetailView: View {
                 // Its section says why it waits (the Lead's question) and how it closed.
                 EmptyView()
             } else if t.state.canSendAgain {
-                // Why it stopped, up front, with Send to… beside it.
-                Section(t.state == .failed ? "Failed" : "Blocked") {
+                // Why it stopped, up front, with Send to… beside it. A question from an agent on its Delivery's step
+                // is answered in the thread instead.
+                let asker = t.asked.map { store.agent($0.by)?.name ?? "An agent" }
+                Section(asker.map { "\($0) asks you" } ?? (t.state == .failed ? "Failed" : "Blocked")) {
                     Label(t.error.isEmpty ? "No reason given." : t.error, systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline)
                         .foregroundStyle(t.state == .failed ? Theme.failureInk : Theme.attentionInk)
-                    if !SpecViews.isSpec(t) {
+                    if asker != nil {
+                        Text("Its Delivery waits for your answer: reply in the thread below.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if !SpecViews.isSpec(t) {
                         Button { pickAgent = true } label: { Label("Send to…", systemImage: "person.badge.plus") }
                             .disabled(!store.canWrite || busy)
                             .accessibilityIdentifier("sendAgain")

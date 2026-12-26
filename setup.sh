@@ -470,6 +470,10 @@ if [ "$MACOS" = 1 ]; then
   # The service is per user, not per copy: another checkout of loft may own it.
   other=""
   [ -f "$PLIST" ] && ! grep -qF -e "<string>$BIN</string>" -e "<string>$BIN-signed</string>" "$PLIST" && other=$(sed -n 's/.*<key>ProgramArguments<\/key><array><string>\(.*\)<\/string>.*/\1/p' "$PLIST")
+  # Updating loft doesn't rewrite the service's file, so one from an older setup.sh still lacks the ProcessType below.
+  if [ -f "$PLIST" ] && [[ $(tr -d '[:space:]' < "$PLIST") != *"<key>ProcessType</key><string>Interactive</string>"* ]]; then
+    warn "macOS limits the installed service's CPU and disk speed, and all loft runs with it: reinstalling it removes the limit"
+  fi
   if [ -n "$other" ]; then
     other=${other%-signed}
     warn "the background service runs another copy of loft ${D}(${other%/backend/target/release/loft})${N}"
@@ -494,6 +498,8 @@ if [ "$MACOS" = 1 ]; then
         if spin "Signing loft with the \"loft\" identity" "$BIN" sign; then SERVICE_BIN=$BIN-signed; ok "signed with the \"loft\" identity"
         else warn "couldn't sign with the \"loft\" identity; the service runs the unsigned build"; fi
       fi
+      # ProcessType: without it, launchd throttles the service's CPU and disk, and with it the agents, builds and
+      # Loft CI runs it starts (work on every core took over twice as long, #867). Interactive runs as an app does.
       cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -509,6 +515,7 @@ if [ "$MACOS" = 1 ]; then
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$HOME/Library/Logs/loft.log</string>
   <key>StandardErrorPath</key><string>$HOME/Library/Logs/loft.log</string>
 </dict>

@@ -73,7 +73,7 @@ public struct CleanItem: Codable, Hashable, Identifiable {
     /// The `rm -rf` shown under it; none when it can't be removed.
     public var shownCommand: String { canTick ? command : "" }
     /// The Type column, as the web's `cleanType` words it: "git clone", "build output", "spec mockups", "Xcode
-    /// DerivedData", "Simulator device", "other Loft", or the kind as it is.
+    /// DerivedData", "Simulator device", "other Loft", "Loft CI checkout", "CI output", or the kind as it is.
     public var typeText: String {
         switch kind {
         case "clone": "git clone"
@@ -82,6 +82,8 @@ public struct CleanItem: Codable, Hashable, Identifiable {
         case "derived": "Xcode DerivedData"
         case "device": "Simulator device"
         case "other_loft": "other Loft"
+        case "loft_ci": "Loft CI checkout"
+        case "ci_output": "CI output"
         default: kind
         }
     }

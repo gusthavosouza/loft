@@ -1,6 +1,10 @@
 //! Self-update: with auto-update on in Settings, poll the checkout's upstream branch and,
 //! once no agent is running, pull, rebuild and restart into the new binary.
 //!
+//! The restart waits for the CI runs under way too: once only they are left, no queued one starts
+//! ([`crate::loft_ci::hold_queue`]). While an agent still runs the queue moves as usual, since that agent may wait for
+//! its own CI run. The user's Restart waits for none of them and ends their commands.
+//!
 //! On Windows, Loft restarts by exiting with `RESTART_CODE` (it can't replace a running process with `exec`): whatever
 //! runs it starts it again, the logon task's scripts/run-service.sh or start.sh's scripts/run-backend.sh, both running
 //! the build on disk without building it again (an update builds before it restarts). Both export
@@ -78,12 +82,14 @@ pub struct UpdateStatus {
     pub before_restart: Option<Held>,
     /// New runs held while the built update waits for the running ones to end: they start after the restart (#1131).
     pub held_runs: usize,
+    /// The CI runs under way the restart waits for, once no agent runs (`before_restart`'s `ci_runs`).
+    pub ci_runs: usize,
     /// For "updating": the step the update is on ("Pulling develop", "Building backend"), and since when (RFC 3339).
     pub step: Option<String>,
     pub step_since: Option<String>,
 }
 
-/// A restart held by a sweep, a clean or runs: which, and since when (RFC 3339).
+/// A restart held by a sweep, a clean, runs or CI runs: which, and since when (RFC 3339).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Held {
     pub what: HeldBy,
@@ -101,12 +107,14 @@ pub enum HeldBy {
     Clean,
     /// Agent runs; `running_agents` says how many.
     Runs,
+    /// Only CI runs under way; `ci_runs` says how many.
+    CiRuns,
 }
 
 /// How long a full sweep (daily or before an update) spares the next update its own.
 const SWEPT_RECENTLY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The commit this binary was built from (empty when it was built outside a git checkout).
+/// The commit this binary was built from (empty outside a git checkout and for disposable Loft CI tests).
 pub const BUILT_FROM: &str = env!("LOFT_COMMIT");
 
 /// Whether the build on disk was made after this process started, so it isn't the one running.
@@ -492,7 +500,9 @@ async fn build_frontend(frontend: &Path, tool: &(dyn Fn(&str) -> PathBuf + Sync)
     if modules.is_dir() && stale_modules(modules.join(".modules.yaml").is_file()) {
         std::fs::remove_dir_all(&modules)?;
     }
-    run_file(frontend, pm, &file, &[&pre[..], &["install", "--frozen-lockfile", "--ignore-workspace"]].concat()).await?;
+    // With no terminal, pnpm aborts instead of asking to recreate a node_modules made for another store (a moved
+    // home or disk): say yes up front.
+    run_file(frontend, pm, &file, &[&pre[..], &["install", "--frozen-lockfile", "--ignore-workspace", "--config.confirmModulesPurge=false"]].concat()).await?;
     run_file(frontend, pm, &file, &[&pre[..], &["run", "build"]].concat()).await?;
     Ok(())
 }
@@ -545,7 +555,7 @@ pub fn rebuild(state: AppState, root: PathBuf, undo: impl FnOnce(&AppState) + Se
                 let n = running_agents(&state);
                 set(&state, |s| *s = UpdateStatus { phase: Phase::Restart, running_agents: n, why: Some(VOICE_WHY.into()), since: Some(now_rfc3339()), current: head.clone(), ..followed(s) });
                 // The user's own change: auto-update doesn't call it off.
-                let Some(_clean) = before_restart(&state, false, &|| false).await else { return };
+                let Some(_ready) = before_restart(&state, false, &|| false).await else { return };
                 restart(&state);
                 crate::agents::hold_runs(&state, false);
             }
@@ -709,34 +719,52 @@ async fn wait_for_idle(state: &AppState, from: &str) -> bool {
     }
 }
 
-/// Once the update is built: waits for agents started by hand during the build, then sweeps unless `retry` or a full sweep
+/// What a restart holds until it happens, so none of it starts in between and is cut off midway: the sweeps, the
+/// user's clean and the queued CI runs. Dropped (the restart failed), they go on.
+struct Ready {
+    _sweep: tokio::sync::MutexGuard<'static, ()>,
+    _clean: tokio::sync::MutexGuard<'static, ()>,
+    _queue: crate::loft_ci::QueueHold,
+}
+
+/// Once the update is built: waits for agents started by hand during the build and for the CI runs under way
+/// ([`until_idle`]), then sweeps unless `retry` or a full sweep
 /// finished in the last 24 hours: a retry after a failed exec already swept before its first attempt, and sweeping
 /// again would walk every workspace and ask GitHub for tickets on each attempt for as long as exec keeps failing.
-/// Then waits for a sweep and for a clean the user started, and answers both locks (RUNNING first, sweep.rs's order),
-/// held until the restart, so neither starts in between and is cut off midway. The status says what it waits for.
+/// Then waits for a sweep and for a clean the user started, and answers both locks (RUNNING first, sweep.rs's order)
+/// and the CI queue's hold ([`Ready`]). The status says what it waits for.
 /// Holding them, it checks for agents again: a run may have started during the sweep or while it waited. If one
-/// did, it lets both go, waits for the runs to end and starts over, so the user's clean and the sweeps go on meanwhile.
+/// did, it lets all go, waits for the runs to end and starts over, so the user's clean, the sweeps and the CI queue go
+/// on meanwhile.
 /// `give_up`: the restart is called off meanwhile (auto-update was turned off), checked while it waits for runs, a sweep
 /// or a clean: then it lets the held work go and returns None, and Loft doesn't restart. The build stays on disk,
 /// unrestarted, until auto-update is on again, when the loop restarts into it.
-async fn before_restart(state: &AppState, retry: bool, give_up: &(dyn Fn() -> bool + Sync)) -> Option<(tokio::sync::MutexGuard<'static, ()>, tokio::sync::MutexGuard<'static, ()>)> {
+async fn before_restart(state: &AppState, retry: bool, give_up: &(dyn Fn() -> bool + Sync)) -> Option<Ready> {
     // New work waits for the restart, so the runs drain: a busy team would hold it off for good.
     crate::agents::hold_runs(state, true);
     let ready = ready_to_restart(state, retry, give_up).await;
     if ready.is_none() {
         tracing::info!("restart called off: auto-update was turned off");
-        set(state, |s| s.before_restart = None);
+        set(state, waits_for_nothing);
         crate::agents::hold_runs(state, false);
     }
     ready
 }
 
-async fn ready_to_restart(state: &AppState, retry: bool, give_up: &(dyn Fn() -> bool + Sync)) -> Option<(tokio::sync::MutexGuard<'static, ()>, tokio::sync::MutexGuard<'static, ()>)> {
-    if !until_idle(state, give_up).await {
-        return None;
-    }
+fn waits_for_nothing(s: &mut UpdateStatus) {
+    s.before_restart = None;
+    s.ci_runs = 0;
+}
+
+async fn ready_to_restart(state: &AppState, retry: bool, give_up: &(dyn Fn() -> bool + Sync)) -> Option<Ready> {
+    let mut queue = until_idle(state, give_up).await?;
     let since = now_rfc3339();
-    let held = |what| set(state, |s| s.before_restart = Some(Held { what, since: since.clone() }));
+    let held = |what| {
+        set(state, |s| {
+            s.before_restart = Some(Held { what, since: since.clone() });
+            s.ci_runs = 0;
+        })
+    };
     if !retry && !swept_recently(&state.rt.lock().unwrap().sweep, chrono::Local::now()) {
         held(HeldBy::Sweeping);
         crate::sweep::run(state, Some("Sweep before update"), None, None).await;
@@ -759,14 +787,13 @@ async fn ready_to_restart(state: &AppState, retry: bool, give_up: &(dyn Fn() -> 
                 lock_unless(&crate::sweep::CLEANING, give_up).await?
             }
         };
-        set(state, |s| s.before_restart = None);
+        set(state, waits_for_nothing);
+        // No CI run started meanwhile: the queue is held.
         if running_agents(state) == 0 {
-            return Some((sweep, clean));
+            return Some(Ready { _sweep: sweep, _clean: clean, _queue: queue });
         }
-        drop((sweep, clean));
-        if !until_idle(state, give_up).await {
-            return None;
-        }
+        drop((sweep, clean, queue));
+        queue = until_idle(state, give_up).await?;
     }
 }
 
@@ -787,20 +814,34 @@ pub fn set_held_runs(state: &AppState, n: usize) {
     set(state, |s| s.held_runs = n);
 }
 
-/// Waits until no agent runs, and the status says how many it waits for meanwhile. False once `give_up` says so.
-async fn until_idle(state: &AppState, give_up: &(dyn Fn() -> bool + Sync)) -> bool {
-    let since = now_rfc3339();
+/// Waits until no agent runs and no CI run is under way, and the status says which it waits for, and how many,
+/// meanwhile. While an agent runs, the CI queue moves as usual: the agent may wait for its CI run. Once only CI runs are
+/// left the queue is held, so no other starts, and stays so with the hold this returns. None once `give_up` says so.
+async fn until_idle(state: &AppState, give_up: &(dyn Fn() -> bool + Sync)) -> Option<crate::loft_ci::QueueHold> {
+    let mut queue = None;
+    let mut waits: Option<Held> = None;
     loop {
         let n = running_agents(state);
-        if n == 0 {
-            return true;
+        if n > 0 {
+            queue = None;
+        } else if queue.is_none() {
+            queue = Some(crate::loft_ci::hold_queue(state));
+        }
+        // Read once the queue is held, so none starts after it.
+        let ci = crate::loft_ci::under_way(state);
+        if n == 0 && ci == 0 {
+            return queue;
         }
         if give_up() {
-            return false;
+            return None;
         }
+        let what = if n > 0 { HeldBy::Runs } else { HeldBy::CiRuns };
+        let held = waits.take().filter(|h| h.what == what).unwrap_or_else(|| Held { what, since: now_rfc3339() });
+        waits = Some(held.clone());
         set(state, |s| {
             s.running_agents = n;
-            s.before_restart = Some(Held { what: HeldBy::Runs, since: since.clone() });
+            s.ci_runs = if n > 0 { 0 } else { ci };
+            s.before_restart = Some(held);
         });
         tokio::time::sleep(IDLE_POLL).await;
     }
@@ -816,10 +857,10 @@ fn swept_recently(log: &crate::sweep::Log, now: chrono::DateTime<chrono::Local>)
 /// One restart attempt with the build on disk: `before_restart`, then `restart`, which only returns when exec
 /// failed; the next attempt then waits out the backoff, which doubles.
 async fn attempt_restart(state: &AppState, retry_at: &mut Option<std::time::Instant>, backoff: &mut Duration, restart: impl FnOnce(&AppState)) {
-    // Turning auto-update off calls it off, also while it waits for runs, a sweep or a clean.
-    let Some(_clean) = before_restart(state, retry_at.is_some(), &|| !state.settings.get().auto_update).await else { return };
+    // Turning auto-update off calls it off, also while it waits for runs, CI runs, a sweep or a clean.
+    let Some(_ready) = before_restart(state, retry_at.is_some(), &|| !state.settings.get().auto_update).await else { return };
     restart(state);
-    // Exec failed: this process runs on, so does the work it held.
+    // Exec failed: this process runs on, so does the work it held, and the CI queue once `_ready` goes.
     crate::agents::hold_runs(state, false);
     *retry_at = Some(std::time::Instant::now() + *backoff);
     *backoff = next_backoff(*backoff);
@@ -1157,6 +1198,10 @@ mod tests {
 
     #[test]
     fn the_running_commit_is_the_one_built_in() {
+        if cfg!(loft_ci_test_build) {
+            assert!(super::BUILT_FROM.is_empty(), "Loft CI tracks the commit on the run");
+            return;
+        }
         if super::BUILT_FROM.is_empty() {
             return;
         }
@@ -1297,8 +1342,7 @@ mod tests {
         std::fs::create_dir_all(root.join("fakebin")).unwrap();
         std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/voice-feature.sh"), root.join("scripts/voice-feature.sh")).unwrap();
         // The script never builds voice on a Mac; pretend this is Linux.
-        std::fs::write(root.join("fakebin/uname"), "#!/bin/sh\necho Linux\n").unwrap();
-        std::fs::set_permissions(root.join("fakebin/uname"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&root.join("fakebin/uname"), "#!/bin/sh\necho Linux\n");
         // main.rs: the data folder is `<root>/.loft`.
         let data = root.join(".loft");
         std::fs::create_dir_all(&data).unwrap();
@@ -1444,7 +1488,6 @@ mod tests {
     /// `vite` and sleeps, and a `node`. Returns the PATH that finds them first.
     #[cfg(unix)]
     fn fakes(dir: &std::path::Path, build: i32, loft: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let d = dir.display();
         let run = format!("echo \"$LOFT_RESTART_BY_EXIT $*\" >> '{d}/runs'\n{loft}");
         for (file, body) in [
@@ -1455,8 +1498,7 @@ mod tests {
             ("node", String::new()),
         ] {
             std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
-            std::fs::write(dir.join(file), format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::fake_program::write(&dir.join(file), format!("#!/bin/sh\n{body}\n"));
         }
         format!("{d}:{}", std::env::var("PATH").unwrap_or_default())
     }
@@ -1754,7 +1796,9 @@ mod tests {
     }
 
     /// The frontend step finds pnpm, else corepack, else npm the way Loft finds tools, and runs it: on Windows each is
-    /// a `.cmd` file (as npm installs them), elsewhere a script. The fakes log what they're run with.
+    /// a `.cmd` file (as npm installs them), elsewhere a script. The fakes log the arguments they get, one by one as a
+    /// program parses them: Rust quotes `--config.confirmModulesPurge=false` for a batch file (cmd splits on `=`), and
+    /// npm's `.cmd` shim hands that to node, which drops the quotes, so pnpm gets the flag as written.
     #[tokio::test]
     async fn the_frontend_builds_with_pnpm_corepack_or_npm_installed_as_cmd_files() {
         let dir = crate::testdir::for_this_test("updater-frontend-tools");
@@ -1764,10 +1808,15 @@ mod tests {
         std::fs::write(frontend.join("package.json"), r#"{"packageManager":"pnpm@9.1.0+sha512.abc"}"#).unwrap();
         let fake = |name: &str| {
             if cfg!(windows) {
-                std::fs::write(bin.join(format!("{name}.cmd")), format!("@echo off\r\n>>\"%~dp0log.txt\" echo {name} %*\r\n")).unwrap();
+                // `shift` moves %0 too, so the folder is read first; `%~1` is the argument without its quotes.
+                let cmd = format!(
+                    "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"here=%~dp0\"\r\nset \"line={name}\"\r\n:next\r\n\
+                     if \"%~1\"==\"\" goto done\r\nset \"line=!line! %~1\"\r\nshift\r\ngoto next\r\n:done\r\n\
+                     >>\"!here!log.txt\" echo !line!\r\n"
+                );
+                crate::fake_program::write(&bin.join(format!("{name}.cmd")), cmd);
             } else {
-                std::fs::write(bin.join(name), format!("#!/bin/sh\necho \"{name} $*\" >> \"$(dirname \"$0\")/log.txt\"\n")).unwrap();
-                crate::owner_only::executable(&bin.join(name)).unwrap();
+                crate::fake_program::write(&bin.join(name), format!("#!/bin/sh\necho \"{name} $*\" >> \"$(dirname \"$0\")/log.txt\"\n"));
             }
         };
         let remove = |name: &str| std::fs::remove_file(bin.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_string() })).unwrap();
@@ -1783,13 +1832,13 @@ mod tests {
             fake(name);
         }
         super::build_frontend(&frontend, &tool).await.unwrap();
-        assert_eq!(log(), "pnpm --version\npnpm install --frozen-lockfile --ignore-workspace\npnpm run build");
+        assert_eq!(log(), "pnpm --version\npnpm install --frozen-lockfile --ignore-workspace --config.confirmModulesPurge=false\npnpm run build");
         remove("pnpm");
         super::build_frontend(&frontend, &tool).await.unwrap();
-        assert_eq!(log(), "corepack pnpm --version\ncorepack pnpm install --frozen-lockfile --ignore-workspace\ncorepack pnpm run build");
+        assert_eq!(log(), "corepack pnpm --version\ncorepack pnpm install --frozen-lockfile --ignore-workspace --config.confirmModulesPurge=false\ncorepack pnpm run build");
         remove("corepack");
         super::build_frontend(&frontend, &tool).await.unwrap();
-        assert_eq!(log(), "npm exec --yes pnpm@9.1.0 -- install --frozen-lockfile --ignore-workspace\nnpm exec --yes pnpm@9.1.0 -- run build");
+        assert_eq!(log(), "npm exec --yes pnpm@9.1.0 -- install --frozen-lockfile --ignore-workspace --config.confirmModulesPurge=false\nnpm exec --yes pnpm@9.1.0 -- run build");
     }
 
     /// The step is cleared once install ends, and also when the task running it panics.
@@ -1826,12 +1875,11 @@ mod tests {
         let tmp = crate::testdir::TempDir::new("updater-stdout");
         let file = if cfg!(windows) {
             let f = tmp.join("tsc.cmd");
-            std::fs::write(&f, "@echo off\r\necho src/App.tsx(3,1): error TS2304: Cannot find name 'x'.\r\nexit /b 2\r\n").unwrap();
+            crate::fake_program::write(&f, "@echo off\r\necho src/App.tsx(3,1): error TS2304: Cannot find name 'x'.\r\nexit /b 2\r\n");
             f
         } else {
             let f = tmp.join("tsc");
-            std::fs::write(&f, "#!/bin/sh\necho \"src/App.tsx(3,1): error TS2304: Cannot find name 'x'.\"\nexit 2\n").unwrap();
-            crate::owner_only::executable(&f).unwrap();
+            crate::fake_program::write(&f, "#!/bin/sh\necho \"src/App.tsx(3,1): error TS2304: Cannot find name 'x'.\"\nexit 2\n");
             f
         };
         let err = super::run_file(&tmp, "tsc", &file, &["-b"]).await.unwrap_err().to_string();
@@ -1850,10 +1898,9 @@ mod tests {
         std::fs::create_dir_all(clone.join("ios/LoftKit")).unwrap();
         for name in ["cargo", "pnpm", "swift"] {
             if cfg!(windows) {
-                std::fs::write(bin.join(format!("{name}.cmd")), format!("@echo off\r\nif exist \"%~dp0fail\" if \"{name}\"==\"cargo\" exit /b 1\r\n>>\"%~dp0log.txt\" echo {name} %1\r\n")).unwrap();
+                crate::fake_program::write(&bin.join(format!("{name}.cmd")), format!("@echo off\r\nif exist \"%~dp0fail\" if \"{name}\"==\"cargo\" exit /b 1\r\n>>\"%~dp0log.txt\" echo {name} %1\r\n"));
             } else {
-                std::fs::write(bin.join(name), format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n[ -e \"$d/fail\" ] && [ {name} = cargo ] && exit 1\necho \"{name} $1\" >> \"$d/log.txt\"\n")).unwrap();
-                crate::owner_only::executable(&bin.join(name)).unwrap();
+                crate::fake_program::write(&bin.join(name), format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n[ -e \"$d/fail\" ] && [ {name} = cargo ] && exit 1\necho \"{name} $1\" >> \"$d/log.txt\"\n"));
             }
         }
         let path = std::env::join_paths([&bin]).unwrap();
@@ -2064,6 +2111,153 @@ mod tests {
         crate::agents::tests::until("its end", 60, || !crate::agents::is_running(&st, &a.id)).await;
     }
 
+    /// One restart attempt of an update that is built (no sweep of its own first), run beside the test. `at_restart`
+    /// runs when Loft would restart, whose exec then fails.
+    fn attempt(st: &crate::state::AppState, at_restart: impl FnOnce(&crate::state::AppState) + Send + 'static) -> tokio::task::JoinHandle<()> {
+        auto_update(st, true);
+        let st = st.clone();
+        tokio::spawn(async move {
+            let (mut retry_at, mut backoff) = (Some(std::time::Instant::now()), super::RESTART_BACKOFF);
+            super::attempt_restart(&st, &mut retry_at, &mut backoff, |st| {
+                at_restart(st);
+                super::restart_with(st, false, || Err(std::io::Error::other("boom")));
+            })
+            .await;
+        })
+    }
+
+    /// Two projects with a CI run each, whose check waits for its gate: kiln's runs, demo's waits for the one CI slot.
+    async fn one_runs_one_waits(st: &crate::state::AppState) -> (String, String) {
+        use crate::loft_ci::tests::{asked, gated_project, running};
+        let (kiln, demo) = (gated_project(st, "kiln"), gated_project(st, "demo"));
+        let k = asked(st, "kiln", &kiln).await;
+        running(st, &k).await;
+        (k, asked(st, "demo", &demo).await)
+    }
+
+    fn ci_state(st: &crate::state::AppState, id: &str) -> String {
+        crate::loft_ci::get(st, id).unwrap().state
+    }
+
+    /// The restart waits for the CI run under way, says so, and starts no queued one meanwhile, whatever the CI slots.
+    /// It failed: the queue moves on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_update_restart_waits_for_the_ci_run_under_way_starts_no_other_and_a_failed_one_moves_the_queue_on() {
+        use crate::loft_ci::tests::{open_gate, running, still_queued};
+        let _one = RESTARTS.lock().await;
+        let st = crate::tasks::tests::state();
+        let (k, d) = one_runs_one_waits(&st).await;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let restart = attempt(&st, {
+            let (seen, k, d) = (seen.clone(), k.clone(), d.clone());
+            move |st| *seen.lock().unwrap() = Some((ci_state(st, &k), ci_state(st, &d), held(st)))
+        });
+        assert!(holds(&st, super::HeldBy::CiRuns).await, "the status says it waits for CI runs");
+        let status = serde_json::to_value(st.update.lock().unwrap().clone()).unwrap();
+        assert_eq!((status["before_restart"]["what"].as_str(), status["ci_runs"].as_u64(), status["running_agents"].as_u64()), (Some("ci_runs"), Some(1), Some(0)), "{status}");
+        // One CI slot more would start it, but for the update.
+        let mut s = st.settings.get();
+        s.ci_slots = 2;
+        st.settings.save(s).unwrap();
+        crate::loft_ci::slots_changed(&st);
+        still_queued(&st, &d, "update").await;
+        assert!(!restart.is_finished() && seen.lock().unwrap().is_none(), "restarted in the middle of a CI run");
+
+        open_gate(&st, "kiln");
+        tokio::time::timeout(Duration::from_secs(60), restart).await.expect("it restarts once the run ended").unwrap();
+        assert_eq!(seen.lock().unwrap().take(), Some(("passed".into(), "queued".into(), None)), "at the restart");
+        let s = st.update.lock().unwrap().clone();
+        assert_eq!((s.why.as_deref(), s.before_restart, s.ci_runs), (Some("restart failed: boom"), None, 0));
+        // Loft stayed up: the run that waited starts.
+        running(&st, &d).await;
+        open_gate(&st, "demo");
+        crate::loft_ci::tests::until(&st, &d, "passed", |r| r.state == "passed").await;
+    }
+
+    /// While an agent runs, before the CI runs' turn or started during it, the queue moves: that agent may wait for its
+    /// CI run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn while_an_update_waits_for_an_agent_the_ci_queue_moves() {
+        use crate::loft_ci::tests::{asked, gated_project, open_gate, running, still_queued};
+        let _one = RESTARTS.lock().await;
+        let st = crate::tasks::tests::state();
+        let agent = |on: bool| match on {
+            true => _ = st.rt.lock().unwrap().running.insert("a".into(), std::sync::Arc::new(tokio::sync::Notify::new())),
+            false => _ = st.rt.lock().unwrap().running.remove("a"),
+        };
+        agent(true);
+        let (_, d) = one_runs_one_waits(&st).await;
+        let restart = attempt(&st, |_| {});
+        assert!(holds(&st, super::HeldBy::Runs).await);
+        let s = st.update.lock().unwrap().clone();
+        assert_eq!((s.running_agents, s.ci_runs), (1, 0), "it names the agents first");
+        still_queued(&st, &d, "slot").await;
+        open_gate(&st, "kiln");
+        running(&st, &d).await;
+
+        // The agent ended: only demo's run is left, and pond's doesn't start.
+        let pond = gated_project(&st, "pond");
+        let p = asked(&st, "pond", &pond).await;
+        agent(false);
+        assert!(holds(&st, super::HeldBy::CiRuns).await);
+        still_queued(&st, &p, "update").await;
+        // Another agent runs after all: the queue moves again.
+        agent(true);
+        assert!(holds(&st, super::HeldBy::Runs).await);
+        still_queued(&st, &p, "slot").await;
+        open_gate(&st, "demo");
+        running(&st, &p).await;
+        assert!(!restart.is_finished());
+        agent(false);
+        open_gate(&st, "pond");
+        tokio::time::timeout(Duration::from_secs(60), restart).await.expect("it restarts in the end").unwrap();
+        assert_eq!(ci_state(&st, &p), "passed");
+    }
+
+    /// Turning auto-update off while the update waits for a CI run: no restart, and the queue moves on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_called_off_while_it_waits_for_a_ci_run_moves_the_queue_on() {
+        use crate::loft_ci::tests::{open_gate, running, still_queued};
+        let _one = RESTARTS.lock().await;
+        let st = crate::tasks::tests::state();
+        let (k, d) = one_runs_one_waits(&st).await;
+        let restart = attempt(&st, |_| panic!("restarted"));
+        assert!(holds(&st, super::HeldBy::CiRuns).await);
+        still_queued(&st, &d, "update").await;
+        auto_update(&st, false);
+        tokio::time::timeout(Duration::from_secs(30), restart).await.expect("the wait ends").unwrap();
+        let s = st.update.lock().unwrap().clone();
+        assert_eq!((s.before_restart, s.ci_runs), (None, 0));
+        assert_eq!(ci_state(&st, &k), "running", "the run goes on");
+        still_queued(&st, &d, "slot").await;
+        open_gate(&st, "kiln");
+        running(&st, &d).await;
+        open_gate(&st, "demo");
+        crate::loft_ci::tests::until(&st, &d, "passed", |r| r.state == "passed").await;
+    }
+
+    /// The user's Restart doesn't wait, also while an update does: it ends the CI command running at once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_user_s_restart_ends_the_ci_run_an_update_waits_for_at_once() {
+        use crate::loft_ci::tests::{beating, beats_stopped};
+        let _one = RESTARTS.lock().await;
+        let st = crate::tasks::tests::state();
+        let marks = crate::testdir::for_this_test("ci-user-restart");
+        let (id, _) = beating(&st, &marks).await;
+        let waiting = attempt(&st, |_| {});
+        assert!(holds(&st, super::HeldBy::CiRuns).await);
+        // What `POST /api/restart` calls.
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        super::restart_with(&st, false, || {
+            ended.store(beats_stopped(&marks), std::sync::atomic::Ordering::SeqCst);
+            Err(std::io::Error::other("boom"))
+        });
+        assert!(ended.load(std::sync::atomic::Ordering::SeqCst), "its processes ended before Loft restarted");
+        crate::loft_ci::tests::until(&st, &id, "was cancelled", |r| r.state == "cancelled").await;
+        waiting.await.unwrap();
+    }
+
     fn auto_update(st: &crate::state::AppState, on: bool) {
         let mut s = st.settings.get();
         s.auto_update = on;
@@ -2121,7 +2315,9 @@ mod tests {
             assert!(!st.rt.lock().unwrap().update_hold);
             assert!(st.update.lock().unwrap().before_restart.is_none());
             drop(other);
-            assert!(crate::sweep::RUNNING.try_lock().is_ok() && crate::sweep::CLEANING.try_lock().is_ok(), "no lock left held");
+            // Other tests take the same locks for a moment: one the restart left held never comes free.
+            let free = async { (crate::sweep::RUNNING.lock().await, crate::sweep::CLEANING.lock().await) };
+            assert!(tokio::time::timeout(Duration::from_secs(60), free).await.is_ok(), "no lock left held");
         }
     }
 

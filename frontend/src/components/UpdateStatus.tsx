@@ -3,7 +3,7 @@ import { api, type UpdateStatus as Status } from "../lib/api";
 import { useServerEvents, type ServerEvent } from "../lib/events";
 import { cx } from "../lib/format";
 import { Link } from "react-router";
-import { endsSent, heldRuns, restartDisabled, restartHeld } from "../lib/restartButton";
+import { endsSent, heldRuns, restartDisabled, restartHeld, restartOffered } from "../lib/restartButton";
 import { updateStep, updateView } from "../lib/updateFrom";
 import { usePoll } from "../hooks/usePoll";
 import { useAction } from "../lib/useAction";
@@ -47,8 +47,8 @@ export const restartNote = (s: Status) =>
   (s.phase === "restart" && !restartHeld(s) && s.why && s.why.charAt(0).toUpperCase() + s.why.slice(1) + heldRuns(s.held_runs)) || null;
 
 /** The status menu's Update row: its state, the commit's subject when it waits for Update to, and the branch it follows;
- *  Restart when a build waits, and while a sweep, a clean or runs hold the restart, the run indicator with a link to the
- *  sweep's or clean's log, or the step an update is on. Nothing when it's off. */
+ *  Restart when a build waits, and while a sweep, a clean, runs or CI runs hold the restart, the run indicator with a link
+ *  to the sweep's or clean's log (beside CI runs, Restart too), or the step an update is on. Nothing when it's off. */
 export function UpdateRow({ s, live }: { s: Status; live: boolean }) {
   const ask = useAction();
   // Asked, until a later status says how it went: the request returns before the restart happens.
@@ -75,6 +75,11 @@ export function UpdateRow({ s, live }: { s: Status; live: boolean }) {
     setSent({ at: Date.now(), previous });
   });
   const working = ask.busy || !!sent;
+  const restartButton = (title?: string) => (
+    <ActionButton type="button" variant="link" className="hit-44" title={title} pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
+      Restart
+    </ActionButton>
+  );
   return (
     // The state gets the whole width and wraps rather than being cut (the timer, Restart and Update to stay whole, on a
     // line of their own when they don't fit beside it), and the branch goes on its own line under it: the menu is where
@@ -96,13 +101,11 @@ export function UpdateRow({ s, live }: { s: Status; live: boolean }) {
           <span className={cx("size-1.5 shrink-0 rounded-full", view.dot)} />
           <span data-update-label className="min-w-0 whitespace-normal">{view.state}</span>
           {s.phase === "available" && <UpdateToButton s={s} bar />}
-          {restarting && (
-            <ActionButton type="button" variant="link" className="hit-44" pending={working} pendingLabel="Restarting…" disabled={restartDisabled(s, working)} onClick={restart}>
-              Restart
-            </ActionButton>
-          )}
+          {restarting && restartButton()}
         </span>
       )}
+      {/* Under the text, never beside it: there it would squeeze the sentence into a narrow column. */}
+      {restartOffered(s) && <span className="col-start-2">{restartButton("Restart now: it ends the CI runs running")}</span>}
       {/* Why a waiting build hasn't restarted, as the Mac's Settings says it: a failed restart in failure ink, the agents
           it waits for in the usual one. A held restart says what it waits for above. break-words: an unbroken token (a
           path, a hash) wraps too, so the clamp ends in "…". */}

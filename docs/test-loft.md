@@ -13,16 +13,34 @@ scripts/test-loft.sh down <folder>
   the Sweep clears it when the ticket is done.
 - **port**: Loft's port, one of your own ports (`$LOFT_PORT_RANGE`), never 7420/7421 (the user's Loft).
 - **--web**: also starts Vite on that port, for a web app with hot reload; without it, Loft serves this checkout's
-  `frontend/dist` on its own port (run `npm run build` in `frontend/` first). Vite listens on every interface, so
-  another device opens `http://<this Mac's host name>:<web port>`.
+  `frontend/dist` on its own port (run `npm run build` in `frontend/` first). It needs Vite in
+  `frontend/node_modules` (`pnpm install` in `frontend/`): without it, `up` fails before it builds or starts anything.
+  Vite listens on every interface, so another device opens `http://<this Mac's host name>:<web port>`.
 - **--github**: the fake GitHub's seed instead of `scripts/test-loft/github.json`.
 - **--claude**: the fake Claude's scripted replies (below).
-- **--no-build**: use the backend already built. Without it, `up` runs `cargo build` for this checkout first. `LOFT_BIN`
-  names another binary.
+- **--no-build** uses the backend already built in this checkout. Setting `LOFT_BIN` to an absolute path skips the
+  build and runs that executable. With neither option, `up` runs `cargo build`.
 
-`up` prints the addresses and returns once Loft answers. `down` stops every process `up` started (Loft, the fake
-GitHub, Vite) and the ones they started (agent runs), and fails if one is left. `up` marks the folder with a
-`test-loft` file and refuses a folder that has files but no mark; `down` refuses, stopping nothing, a folder without
+For a review, use `mcp__loft__ci_run` with the ticket number, or the PR number for final review. Read the code while
+the run is pending, then call with `wait` true and no `search` to get the saved app's absolute path. Set `ci_app` to
+that path and use your own scratch folder and port.
+
+```sh
+LOFT_BIN="$ci_app" scripts/test-loft.sh up "$review_dir" "$review_port"
+scripts/test-loft.sh down "$review_dir"
+```
+
+The reviewers can use this one backend at the same time. Each has their own data and serves their own frontend.
+Use the path for the code under review. If the run has changed, ask for its output again. If the executable is
+missing or incompatible, or you changed the backend, leave `LOFT_BIN` unset and build locally.
+
+`up` prints the addresses and returns once the Loft it started answers and, with `--web`, the Vite it started is
+ready. When another process has either port, even one that took it while `up` was running, `up` stops what it started
+and fails with `port <port> is taken`: run it again on another port. Whatever makes `up` fail, it leaves nothing it
+started running: once the cause is fixed, run it again on the same folder, with no `down` first.
+
+`down` stops every process `up` started (Loft, the fake GitHub, Vite) and the ones they started (agent runs), and
+fails if one is left. `up` marks the folder with a `test-loft` file and refuses a folder that has files but no mark; `down` refuses, stopping nothing, a folder without
 the mark, such as a typo or the parent of a test Loft. The folder stays: `up` again carries on with the same data, and
 deleting the folder starts over. Two test Lofts in different folders and ports
 run side by side. Mac and Linux.
@@ -80,7 +98,9 @@ come from its remote in `remotes/` first, so a file pushed there is what GitHub 
 ```
 
 Each repo needs a sample project of the same name (below). Issues and pull requests share their numbers, as on
-GitHub; what Loft creates gets the next one.
+GitHub; what Loft creates gets the next one. As on GitHub, the comments, labels and assignees calls of an issue
+(`/repos/<owner>/<name>/issues/<n>/comments`, `/labels`, `/assignees`) take a pull request's number too, and what they
+change is kept on the pull request.
 
 To change what GitHub says while the test Loft runs, edit `github/state.json` (the fake reads it on every request
 and writes it back on every change): close an issue, add a label, merge a pull request (`"state": "closed",
@@ -147,5 +167,7 @@ git never gets the token for it: the token only goes to github.com.
 ## Checking it
 
 The kit's own test, `backend/tests/test_loft_kit.rs`, brings a test Loft up, checks it answers, keeps its files
-in its folder and talks only to the fakes, runs Loft CI on a sample project from its local remote, and brings it
-down with no process left (`cargo test --test test_loft_kit` in `backend/`).
+in its folder and talks only to the fakes, runs Loft CI on a sample project from its local remote, delivers a ticket of
+the sample spec up to its QA verdict on the spec PR, and brings it down with no process left
+(`cargo test --test test_loft_kit` in `backend/`). A test whose port another process takes tries again on another, five
+at most.

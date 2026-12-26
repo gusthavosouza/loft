@@ -352,6 +352,12 @@ impl Level {
         Level { cur: None, word: String::new(), in_word: false, live: false, redirect: None, frames: vec![Frame { list, ..Default::default() }], heredocs: vec![], quoted: false, reads: 0, closed: false, paren_cmd: None, case_pending: false, chained: false, body: false }
     }
 
+    /// Adds `$?`, `$#`, `$$` or `$!` to the word (`of` is its second character): a read, whose `?` is no glob.
+    pub(super) fn number(&mut self, of: char) {
+        self.word.extend(['$', of]);
+        self.reads += 1 + (of == '$') as usize;
+    }
+
     pub(super) fn frame(&mut self) -> &mut Frame {
         self.frames.last_mut().unwrap()
     }
@@ -633,6 +639,10 @@ pub(super) fn lex(p: &mut Parse, c: &[char], mut i: usize, stop: Option<char>) -
                             lex(p, &body, 0, Some('\0'));
                             i = next;
                         }
+                        '$' if number(c, i) => {
+                            l.number(c[i]);
+                            i += 1;
+                        }
                         _ => {
                             l.reads += (q == '$' && c.get(i).is_some_and(|&n| matches!(n, '{' | '@' | '*') || starts_name(n))) as usize;
                             l.word.push(q);
@@ -671,6 +681,11 @@ pub(super) fn lex(p: &mut Parse, c: &[char], mut i: usize, stop: Option<char>) -
             ']' if brackets > 0 => {
                 brackets -= 1;
                 l.word.push(ch);
+            }
+            '$' if number(c, i) => {
+                l.in_word = true;
+                l.number(c[i]);
+                i += 1;
             }
             '$' if next == Some('{') => {
                 l.in_word = true;
@@ -863,6 +878,17 @@ pub(super) fn lex(p: &mut Parse, c: &[char], mut i: usize, stop: Option<char>) -
         p.nest -= 1;
     }
     i
+}
+
+/// Whether the `$` before `i` starts one of the shell's numbers (`$?`, `$#`, `$$`, `$!`). Not with a name right after it
+/// (zsh's `$#M`), nor a `$$` before what may be another expansion (`$$(x)`).
+pub(super) fn number(c: &[char], i: usize) -> bool {
+    let after = c.get(i + 1).copied().unwrap_or(' ');
+    match c.get(i) {
+        Some('?' | '#' | '!') => !starts_name(after),
+        Some('$') => !starts_name(after) && !matches!(after, '(' | '{' | '['),
+        _ => false,
+    }
 }
 
 /// Whether the `(` at `i` (the second of `((`) closes with `))`: arithmetic. `((cmd); …)` is a subshell in a subshell.

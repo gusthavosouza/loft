@@ -11,6 +11,8 @@ for (const k of ["HTMLElement", "Node", "Event", "MouseEvent", "KeyboardEvent", 
 Object.assign(globalThis, { EventSource: class { addEventListener() {} removeEventListener() {} close() {} } });
 
 let delivery: object = {};
+// The CI run the card opens (`GET /api/loft-ci/runs/{id}`).
+let ciRun: object = {};
 const posted: { url: string; body: any }[] = [];
 // What Skip design answers: the Delivery after it, or a refusal; `held` keeps the answer until released.
 let skipped: { status: number; body: object } = { status: 200, body: {} };
@@ -24,7 +26,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
     }
     return new Response(JSON.stringify({ ok: true, agent_id: "d1" }), { status: 200 });
   }
-  const body = url.endsWith("/issues/t41/delivery") ? delivery : [];
+  const body = url.endsWith("/issues/t41/delivery") ? delivery : url.includes("/loft-ci/runs/") ? { run: ciRun } : [];
   return new Response(JSON.stringify(body), { status: 200 });
 }) as typeof fetch;
 
@@ -347,5 +349,34 @@ test("a handed in-progress issue keeps Run with another agent…; one sent from 
     await settle();
     assert.equal(!!run(div), handed, `handed: ${handed}`);
     act(() => root.unmount());
+  }
+});
+
+test("a standalone ticket's card warns of its CI run's slow command, with Cancel and run again; open, both are in the run (#840)", async () => {
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const pace = { command: 0, name: "test", started_at: ago(1442), usual_ms: 540_000, slow_at: ago(360) };
+  const run = { id: "slow", state: "running", sha: "a41c9e2ffff", started_at: ago(1600) };
+  ciRun = { ...run, project: "app", pace, commands: [{ phase: "check", name: "test", run: "pnpm test", timeout: "45m", state: "running", started_at: pace.started_at, log: "" }] };
+  const on = (pace: object | null) => ({ state: "running", started: true, standalone: true, state_line: { tone: "ci", text: "Waiting for Loft CI" }, agent_id: null, pr: 42, loft_ci_run: { ...run, pace } });
+  const lines = (div: Element) => [...div.querySelectorAll<HTMLElement>("[data-loft-ci-slow]")];
+
+  delivery = on(null);
+  const quiet = await render();
+  assert.equal(lines(quiet.div).length, 0, "no usual time, or the command ended");
+  quiet.unmount();
+
+  delivery = on(pace);
+  const { div, unmount } = await render();
+  try {
+    assert.deepEqual(lines(div).map((l) => l.textContent), ["test: 24m, usually 9mCancel and run again"]);
+    posted.length = 0;
+    await act(async () => lines(div)[0].querySelector("button")!.click());
+    assert.deepEqual(posted.map((p) => p.url.slice(p.url.indexOf("/loft-ci/"))), ["/loft-ci/runs/slow/run-again"]);
+    // Open: the line leaves the card, for the run's own.
+    await act(async () => div.querySelector<HTMLButtonElement>("button[data-loft-ci-mark]")!.click());
+    await settle();
+    assert.deepEqual(lines(div).map((l) => !!l.closest("[data-loft-ci-run]")), [true], "in the run only");
+  } finally {
+    unmount();
   }
 });

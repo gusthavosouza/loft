@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { GitPullRequest, Package, Users, Wrench, type LucideIcon } from "lucide-react";
+import { GitPullRequest, Package, Users, Wrench, X, type LucideIcon } from "lucide-react";
 import { api, TEAM_SETTINGS, type ProjectActions, type ProjectBranches, type ProjectMergeMethods, type ProjectSetting, type ProjectSettingsView } from "../lib/api";
 import { SettingsCard } from "../components/SettingsCard";
 import { SettingsNav } from "../components/SettingsNav";
@@ -19,10 +19,12 @@ import { monthName, percentText, planLabel, usageLine, usagePercent, usageTone }
 import { PROJECT_SETTINGS_PAGES, projectHref, projectSettingsHref, codeParts, type ProjectSettingsPageId } from "../lib/projectPage";
 import { APPLIES_NEXT, CI_MODE_HELP, CI_MODE_KEYS, CI_MODE_LINE, ciModeChanged, ciModeOptions, recipeIgnored, recipeUnknown, saveFailed, waitingBlock, type CiModeOption, type CiModeView } from "../lib/ciMode";
 import { AskLead } from "../components/AskLead";
+import { CI_LOCKS_HELP, CI_LOCKS_LINE, CI_LOCKS_PLACEHOLDER, sharedLines, withLock, withoutLock } from "../lib/ciLocks";
 
 const ICONS: Record<ProjectSettingsPageId, LucideIcon> = { delivery: Package, team: Users, github: GitPullRequest, build: Wrench };
 type Page = (typeof PROJECT_SETTINGS_PAGES)[number];
-type Plain = Exclude<ProjectSetting, { kind: "reviewers" }>;
+type Plain = Exclude<ProjectSetting, { kind: "reviewers" | "locks" }>;
+type Locks = Extract<ProjectSetting, { kind: "locks" }>;
 type Saved = (v: ProjectSettingsView) => void;
 
 /** `/projects/:name/settings/:page`: one of the four pages of a project's Project settings, opened from the Settings
@@ -83,7 +85,7 @@ export function ProjectSettings({ project, page }: { project: string; page: Page
   const shown = (view?.settings ?? []).filter((s) => keys.includes(s.key)).sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
   // The CI mode is one row for the settings it's made of, in CI mode's place.
   const ci = view?.ci;
-  const plain = shown.filter((s): s is Plain => s.kind !== "reviewers" && !TEAM_SETTINGS.includes(s.key) && !(ci && s.key !== "ci_mode" && CI_MODE_KEYS.includes(s.key)));
+  const plain = shown.filter((s): s is Plain | Locks => s.kind !== "reviewers" && !TEAM_SETTINGS.includes(s.key) && !(ci && s.key !== "ci_mode" && CI_MODE_KEYS.includes(s.key)));
   const team = shown.filter((s) => TEAM_SETTINGS.includes(s.key));
   return (
     // The column is 858 wide; at xl the LoftFlow's card may grow to 1240, for its graph beside its panel.
@@ -93,7 +95,9 @@ export function ProjectSettings({ project, page }: { project: string; page: Page
       {plain.length > 0 && (
         <Rows>
           {plain.map((s) =>
-            ci && s.key === "ci_mode" ? (
+            s.kind === "locks" ? (
+              <CiLocksRow key={s.key} project={project} setting={s} onSaved={setView} />
+            ) : ci && s.key === "ci_mode" ? (
               <CiModeRow key={s.key} project={project} setting={{ ...s, changed: ciModeChanged(view!.settings) }} ci={ci} onSaved={setView} />
             ) : (
               <SettingRow key={s.key} project={project} setting={s} onSaved={setView} />
@@ -286,6 +290,87 @@ function CiModeChoice({ option: o, ci, busy, onChoose }: { option: CiModeOption;
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The CI locks: its name (more behind (?)) and line, who set it on the right, and below, at full width, the names as
+ *  chips with ×, which other projects list each, and the field with Add (or Enter). Each change saves at once: the
+ *  list breathes, disabled, until the server answers. Refused, why shows under the field, which keeps what was typed,
+ *  and the list stays. Below 768px it stacks, × and Add with a 44px hit area. */
+function CiLocksRow({ project, setting: s, onSaved }: { project: string; setting: Locks; onSaved: Saved }) {
+  const save = useAction();
+  const [typed, setTyped] = useState("");
+  const change = (next: string[], added: boolean) => {
+    if (save.busy) return;
+    save.run(async () => {
+      onSaved(await api.setProjectSetting(project, s.key, next));
+      if (added) setTyped("");
+    });
+  };
+  const add = () => {
+    const next = withLock(s.value, typed);
+    if (next) change(next, true);
+  };
+  const lines = sharedLines(project, s.shared);
+  const mono = (text: string) => codeParts(text).map((t, n) => (n % 2 ? <span key={n} className="font-mono">{t}</span> : t));
+  return (
+    <div className="grid grid-cols-1 gap-x-6 gap-y-2.5 px-5 py-4 max-md:px-4 max-md:py-3.5 md:grid-cols-[minmax(0,1fr)_auto]" data-ci-locks-row>
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="text-[13.5px] text-fg">{s.label}</span>
+          <HelpHint label={s.label}>{CI_LOCKS_HELP}</HelpHint>
+        </div>
+        <p className="mt-px text-[12.5px] text-fg-3">{CI_LOCKS_LINE}</p>
+      </div>
+      <div className="grid min-w-0 grid-cols-1 justify-items-end self-start max-md:justify-items-start">
+        <SetBy setting={s} />
+      </div>
+      <div className="min-w-0 md:col-span-2">
+        {s.value.length > 0 && (
+          <>
+            <ul aria-label={s.label} aria-busy={save.busy} className={cx("flex flex-wrap gap-1.5", save.busy && "animate-breathe")}>
+              {s.value.map((name) => (
+                <li key={name} className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line-strong py-[3px] pl-[9px] pr-1.5 font-mono text-[11.5px] text-fg" data-ci-lock={name}>
+                  <span className="[overflow-wrap:anywhere]">{name}</span>
+                  <button
+                    type="button"
+                    className="hit-44 grid place-items-center rounded-full text-fg-3 hover:text-fg disabled:cursor-default disabled:hover:text-fg-3"
+                    aria-label={`Remove ${name}`}
+                    title={`Remove ${name}`}
+                    disabled={save.busy}
+                    onClick={() => change(withoutLock(s.value, name), false)}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-2.5 space-y-0.5 text-[12.5px] [overflow-wrap:anywhere]">
+              {lines.map((l, n) => (
+                <p key={n} className={l.shared ? "text-fg-2" : "text-fg-3"}>{mono(l.text)}</p>
+              ))}
+            </div>
+          </>
+        )}
+        <div className={cx("flex gap-2", s.value.length > 0 && "mt-2.5")}>
+          <input
+            className="input min-w-0 flex-1 py-1.5 font-mono text-[12.5px]"
+            value={typed}
+            placeholder={CI_LOCKS_PLACEHOLDER}
+            aria-label="Add a CI lock"
+            onChange={(e) => {
+              setTyped(e.target.value);
+              save.setError(null);
+            }}
+            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())}
+          />
+          <button type="button" className={cx("btn hit-44 shrink-0", save.busy && "animate-breathe")} disabled={save.busy || !typed.trim()} onClick={add}>
+            Add
+          </button>
+        </div>
+        {save.error && <p role="alert" className="mt-1.5 text-[12.5px] text-bad [overflow-wrap:anywhere]">{mono(save.error)}</p>}
+      </div>
     </div>
   );
 }

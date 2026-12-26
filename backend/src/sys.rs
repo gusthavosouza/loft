@@ -14,6 +14,45 @@ pub fn exec(cmd: &mut Command) -> std::io::Error {
     }
 }
 
+/// How many files Loft, and each program it runs, may have open at once, as far as the hard limit lets them.
+#[cfg(unix)]
+const OPEN_FILES: libc::rlim_t = 8192;
+
+/// Raises Loft's soft limit of open files to [`OPEN_FILES`], for itself and for what it runs, which inherits it: a CI
+/// run's commands then don't depend on how Loft was started (launchd gives it 256). Refused, Loft goes on with the
+/// limit it has and logs it. Windows has no such limit.
+pub fn raise_open_files() {
+    #[cfg(unix)]
+    {
+        let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: a pointer to a rlimit, for the length of each call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut now) } == 0;
+        let now = if read { Ok(now) } else { Err(std::io::Error::last_os_error()) };
+        let set = |l: libc::rlimit| if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+        if let Some(short) = open_files_short(now, set) {
+            tracing::warn!("{short}");
+        }
+    }
+}
+
+/// Raises the limit of open files `now` with `set`, never past its hard limit nor below what it is; what to log when
+/// it ends under [`OPEN_FILES`].
+#[cfg(unix)]
+fn open_files_short(now: std::io::Result<libc::rlimit>, set: impl FnOnce(libc::rlimit) -> std::io::Result<()>) -> Option<String> {
+    let libc::rlimit { rlim_cur: soft, rlim_max: hard } = match now {
+        Ok(l) => l,
+        Err(e) => return Some(format!("open files: couldn't read the limit, so it stays as it is: {e}")),
+    };
+    let to = OPEN_FILES.min(hard);
+    if soft < to
+        && let Err(e) = set(libc::rlimit { rlim_cur: to, rlim_max: hard })
+    {
+        return Some(format!("open files: the limit stays at {soft}, for Loft and what it runs: raising it to {to} was refused: {e}"));
+    }
+    let left = soft.max(to);
+    (left < OPEN_FILES).then(|| format!("open files: the limit is {left}, for Loft and what it runs: the hard limit is under {OPEN_FILES}"))
+}
+
 /// This computer's name, lowercased: `gethostname` on Unix, `COMPUTERNAME` on Windows. Empty when unknown.
 pub fn hostname() -> String {
     #[cfg(unix)]
@@ -25,40 +64,6 @@ pub fn hostname() -> String {
     }
     #[cfg(not(unix))]
     std::env::var("COMPUTERNAME").unwrap_or_default().to_ascii_lowercase()
-}
-
-/// Raises this process's soft limit on open files to its hard limit, capped at 65536, so what Loft runs inherits it:
-/// launchd starts Loft with 256, which a `cargo test` run by Loft CI soon runs out of (EMFILE). macOS refuses a limit
-/// over `kern.maxfilesperproc`, so then that. Returns the soft limit now; Err when it is still the low one.
-pub fn raise_open_files() -> Result<u64, String> {
-    #[cfg(unix)]
-    {
-        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let want = lim.rlim_max.min(65536);
-        if lim.rlim_cur >= want {
-            return Ok(lim.rlim_cur);
-        }
-        let set = |n: libc::rlim_t| unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: n, rlim_max: lim.rlim_max }) } == 0;
-        if set(want) {
-            return Ok(want);
-        }
-        let refused = std::io::Error::last_os_error();
-        #[cfg(target_os = "macos")]
-        {
-            let (mut max, mut len) = (0 as libc::c_int, std::mem::size_of::<libc::c_int>());
-            let ok = unsafe { libc::sysctlbyname(c"kern.maxfilesperproc".as_ptr(), (&raw mut max).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
-            let max = max.max(0) as libc::rlim_t;
-            if ok && max > lim.rlim_cur && set(want.min(max)) {
-                return Ok(want.min(max));
-            }
-        }
-        Err(format!("couldn't raise the open file limit from {} to {want}: {refused}", lim.rlim_cur))
-    }
-    #[cfg(not(unix))]
-    Ok(0)
 }
 
 /// When the file's metadata last changed (ctime), which an edit can't set back. Windows has none: there it is when
@@ -423,7 +428,24 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     if let Some((k, v)) = exe_search_env(std::env::consts::OS) {
         cmd.env(k, v);
     }
+    #[cfg(test)]
+    cmd.env("GIT_TEMPLATE_DIR", crate::testdir::git_template());
     cmd
+}
+
+/// Makes `at` a symlink to the folder `target`, for tests: on Windows a junction, which needs no right and Loft treats
+/// as one.
+#[cfg(test)]
+pub fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    {
+        // mklink reads a `/` in a path as an option, so the paths go with backslashes.
+        let back = |p: &Path| p.to_string_lossy().replace('/', "\\");
+        let out = command("cmd").args(["/c", "mklink", "/J"]).arg(back(at)).arg(back(target)).output().unwrap();
+        assert!(out.status.success(), "mklink: {}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// What keeps `cmd.exe` from running a program in the folder it starts in before PATH's: npm's `claude.cmd` runs a
@@ -516,37 +538,42 @@ fn install_paths(bin: &str, os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> 
 mod tests {
     use super::*;
 
-    /// Run as launchd starts Loft, with a soft limit of 256 (in a copy of this test, as lowering it here would starve
-    /// the tests beside it): the raise lifts it, and a command started afterwards has the new limit.
+    /// Raises a limit of `soft` and `hard`: what it was set to, and what is logged.
+    #[cfg(unix)]
+    fn raised(soft: libc::rlim_t, hard: libc::rlim_t, refused: bool) -> (Option<(libc::rlim_t, libc::rlim_t)>, Option<String>) {
+        let mut to = None;
+        let short = open_files_short(Ok(libc::rlimit { rlim_cur: soft, rlim_max: hard }), |l| {
+            to = Some((l.rlim_cur, l.rlim_max));
+            if refused { Err(std::io::Error::from_raw_os_error(libc::EPERM)) } else { Ok(()) }
+        });
+        (to, short)
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_low_open_file_limit_is_raised_for_what_loft_runs() {
-        if std::env::var_os("LOFT_TEST_NOFILE_CHILD").is_some() {
-            let raised = raise_open_files().unwrap();
-            let out = command("sh").args(["-c", "ulimit -n"]).output().unwrap();
-            println!("raised={raised} child={}", String::from_utf8_lossy(&out.stdout).trim());
-            return;
+    fn the_limit_of_open_files_goes_up_to_8192_never_past_the_hard_one_nor_down() {
+        assert_eq!(raised(256, libc::RLIM_INFINITY, false), (Some((8192, libc::RLIM_INFINITY)), None), "as launchd starts Loft");
+        assert_eq!(raised(1024, 524_288, false), (Some((8192, 524_288)), None), "as systemd does");
+        let (to, short) = raised(256, 4096, false);
+        assert_eq!(to, Some((4096, 4096)));
+        assert!(short.unwrap().contains("the limit is 4096"));
+        for (soft, hard) in [(8192, 8192), (10_240, libc::RLIM_INFINITY), (libc::RLIM_INFINITY, libc::RLIM_INFINITY)] {
+            assert_eq!(raised(soft, hard, false), (None, None), "{soft} is enough: left as it is");
         }
-        let mut cmd = command(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "sys::tests::a_low_open_file_limit_is_raised_for_what_loft_runs", "--nocapture", "--test-threads=1"]);
-        cmd.env("LOFT_TEST_NOFILE_CHILD", "1");
-        unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
-                let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-                libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim);
-                lim.rlim_cur = 256;
-                if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-            });
-        }
-        let out = cmd.output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{text}");
-        // The test harness prints the child's line after its own `test … ... `.
-        let line = text.split_once("raised=").map(|(_, l)| l.lines().next().unwrap()).unwrap_or_else(|| panic!("{text}"));
-        let line = format!("raised={line}");
-        let num = |k: &str| line.split_whitespace().find_map(|p| p.strip_prefix(k)).unwrap().parse::<u64>().unwrap();
-        assert!(num("raised=") > 256, "{line}");
-        assert_eq!(num("child="), num("raised="), "{line}");
+        let (to, short) = raised(256, 256, false);
+        assert_eq!(to, None);
+        assert!(short.unwrap().contains("the limit is 256"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_raise_of_the_limit_of_open_files_says_the_limit_left() {
+        let (to, short) = raised(256, libc::RLIM_INFINITY, true);
+        assert_eq!(to, Some((8192, libc::RLIM_INFINITY)));
+        let short = short.unwrap();
+        assert!(short.contains("the limit stays at 256") && short.contains("raising it to 8192 was refused"), "{short}");
+        let unread = open_files_short(Err(std::io::Error::from_raw_os_error(libc::EPERM)), |_| panic!("nothing to raise from")).unwrap();
+        assert!(unread.contains("couldn't read the limit"), "{unread}");
     }
 
     #[test]

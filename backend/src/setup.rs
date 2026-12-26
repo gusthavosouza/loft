@@ -1308,8 +1308,7 @@ mod tests {
         let st = state();
         // The avatar run really starts: point it at a stand-in for claude that stays busy and does nothing.
         let bin = st.cfg.root.as_path().join("idle-claude");
-        std::fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&bin, "#!/bin/sh\nsleep 30\n");
         let mut set = st.settings.get();
         set.claude_bin = bin.to_string_lossy().into();
         st.settings.save(set).unwrap();
@@ -1339,14 +1338,13 @@ mod tests {
         let st = state();
         // A model that only narrates: it never posts a round.
         let bin = st.cfg.root.as_path().join("chatty-claude");
-        std::fs::write(&bin, r#"#!/bin/sh
+        crate::fake_program::write(&bin, r#"#!/bin/sh
 IFS= read -r prompt
 printf '%s\n---\n' "$prompt" >> prompts.log
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Hi, I am Dev!"}]}}'
 echo '{"type":"result","subtype":"success","result":"","num_turns":1,"session_id":"s1","total_cost_usd":0}'
-"#).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+"#);
         let mut set = st.settings.get();
         set.claude_bin = bin.to_string_lossy().into();
         st.settings.save(set).unwrap();

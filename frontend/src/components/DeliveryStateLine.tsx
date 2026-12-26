@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import type { IssueDelivery } from "../lib/api";
 import { cx } from "../lib/format";
-import { deliveryStateLine, stateDot, type StateDot } from "../lib/deliveryState";
+import { deliveryStateLine, lineTick, stateDot, type StateDot } from "../lib/deliveryState";
 import { useIssueClick } from "../lib/openIssue";
 import { measuresLine } from "../lib/measures";
 import { useNow } from "../lib/useNow";
@@ -15,7 +15,7 @@ type Live = Parameters<typeof deliveryStateLine>[0] & Pick<IssueDelivery, "can_r
  *  server's words. With `issueId` (the grill's end card) it opens the spec's issue, in the chat's modal when there is
  *  one; without (the issue card, which opens the issue itself) it's plain text. Its measures line goes under it. */
 export function DeliveryStateLine({ live, issueId }: { live: NonNullable<Live>; issueId?: string | null }) {
-  const now = useNow(30_000, live.state_line?.tone === "ci");
+  const now = useNow(lineTick(live), live.state_line?.tone === "ci");
   const click = useIssueClick(issueId ?? "");
   const line = deliveryStateLine(live, now);
   if (!line) return null;

@@ -9,6 +9,8 @@ struct TaskThreadSection: View {
     let task: HBTask
     @State private var comments: [TaskComment] = []
     @State private var draft = ""
+    /// The question open when the draft was begun: if another one takes its place meanwhile, this isn't the answer to it.
+    @State private var answering: String?
     /// On a mirrored issue: whether a new comment may go to GitHub (after approval, as the setting says).
     @State private var toGitHub = true
     @State private var busy = false
@@ -38,10 +40,16 @@ struct TaskThreadSection: View {
                 TextField("Comment…", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .accessibilityIdentifier("threadField")
+                    .onChange(of: draft) { old, new in
+                        if old.isEmpty, !new.isEmpty { answering = task.asked?.item }
+                    }
                 Button {
                     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Refused as out of date, the draft stays, and sending it again goes by what the issue shows now.
+                    let question = answering ?? task.asked?.item
+                    answering = nil
                     act {
-                        try await store.addTaskComment(task.id, text: text, github: task.github == nil ? nil : toGitHub)
+                        try await store.addTaskComment(task.id, text: text, github: task.github == nil ? nil : toGitHub, question: question)
                         draft = ""
                     }
                 } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }

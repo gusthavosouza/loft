@@ -13,14 +13,31 @@ pub struct Change {
 }
 
 impl Change {
-    /// Whether Loft couldn't check the command (`TOO_COMPLEX`).
+    /// Whether Loft couldn't check the command (`TOO_COMPLEX`), or the program it runs (`VARIABLE`, `VARIABLE_HERE`).
     pub(super) fn unchecked(&self) -> bool {
-        self.command.starts_with(TOO_COMPLEX)
+        self.command.starts_with(TOO_COMPLEX) || self.variable() || self.refused()
+    }
+
+    /// Whether the command runs a program from a variable outside the agent's workspace: Loft asks (`VARIABLE`).
+    pub(super) fn variable(&self) -> bool {
+        self.command.starts_with(VARIABLE)
+    }
+
+    /// Whether it runs one in the agent's workspace: the hook refuses it without asking (`VARIABLE_HERE`).
+    pub(super) fn refused(&self) -> bool {
+        self.command.starts_with(VARIABLE_HERE)
     }
 }
 
 /// Package manager commands that build or install into the folder they run in.
 pub(super) const PM_CHANGES: &[&str] = &["install", "i", "ci", "add", "remove", "rm", "uninstall", "update", "up", "build"];
+/// Git's options before the subcommand whose value is the next word.
+pub(super) const GIT_VALUED: &[&str] = &["-C", "-c", "--work-tree", "--git-dir", "--namespace", "--config-env", "--super-prefix", "--attr-source"];
+/// Builtins, besides those `literal_program` refuses, that set a variable one of their words names (`printf -v M x`).
+const SETTERS: &[&str] = &[
+    "printf", "print", "let", "getopts", "mapfile", "readarray", "wait", "integer", "float", "private", "nameref", "vared", "zparseopts",
+    "zformat", "zregexparse", "zstat", "stat", "strftime", "sysread", "sysopen", "zsocket", "zselect", "zpty", "zcurses", "ztie", "pcre_match",
+];
 /// cargo commands that write into the folder (`target/`, `Cargo.lock`).
 pub(super) const CARGO_CHANGES: &[&str] = &["build", "b", "run", "r", "test", "t", "check", "c", "clean", "update", "install", "add", "remove"];
 
@@ -62,6 +79,10 @@ pub(super) struct Dirs {
     pub(super) olds: Vec<PathBuf>,
     /// The variables a command surely set to a literal folder (`W=/x/clone; cd $W/backend`), by name: see `note`.
     pub(super) vars: Vec<(String, String)>,
+    /// The variables a command surely set to a literal command (`M="uv run x.py"; $M a`), by name: see `with_program`.
+    pub(super) programs: Vec<(String, String)>,
+    /// The folder the agents' workspaces are in (Loft's ceiling): empty when Loft didn't run the command.
+    pub(super) storage: PathBuf,
     /// Every name the command has used so far other than to read it (`W=x`, `read W`, `X='W=1'`), shared by every copy.
     pub(super) named: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
     /// A command may have set a variable the guard can't name (`read $N`, `source x`): no variable is known after it.
@@ -163,30 +184,47 @@ impl Dirs {
     /// Follows the variables `cmd` sets, before it runs. One it surely sets (`sure`) to a literal folder (`W=/x/clone`,
     /// `export W=~/x`), named nowhere else in the command so far, is known from then on; a later command that names it
     /// (`read W`, `W=y`, `X='W=1'`) makes it unknown again. A command that may set a variable the guard can't name leaves
-    /// none known, for good: one that expands anything but a known variable or `$HOME` (`read $N`, `$(…)`, `'$W'`), has
-    /// a glob (`read ?`), sets `IFS` (the shell would split `$W`) or sources a file (`blur`).
-    pub(super) fn note(&mut self, cmd: &Cmd, sure: bool) {
+    /// none known, for good: one that expands anything `names_in` can't read (`read $N`, `$(…)`, `'$W'`), has
+    /// a glob (`read ?`), sets `IFS` (the shell would split `$W`) or sources a file (`blur`). `cmd` is as written, and
+    /// `followed` the same with its program put in (`with_program`), when it was.
+    pub(super) fn note(&mut self, cmd: &Cmd, followed: Option<&Cmd>, sure: bool) {
+        // Whether it surely sets no variable its words name: `echo`, or a program a variable held that is no such builtin.
+        let sets_none = match unwrap(&followed.unwrap_or(cmd).words, &mut false) {
+            Run::Words([name, ..]) => name == "echo" || (followed.is_some() && !matches!(name.as_str(), "eval" | "trap") && !SETTERS.contains(&name.as_str())),
+            _ => false,
+        };
         let mut used = vec![];
         let mut blurs = false;
         for (i, w) in cmd.words.iter().enumerate() {
             blurs |= (w.contains('$') && !cmd.plain[i]) || (hides(w, cmd.live[i]) && !matches!(w.as_str(), "[" | "]"));
-            blurs |= !self.names_in(w, &mut used);
+            // Once for each word: a value may have its variable's name too (`uv=/opt/bin/uv`).
+            let mut names = vec![];
+            blurs |= !self.names_in(w, sets_none, &mut names);
+            names.sort();
+            names.dedup();
+            used.extend(names);
         }
         for t in cmd.targets.iter().chain([&cmd.expands]) {
-            blurs |= !self.names_in(t, &mut used);
+            blurs |= !self.names_in(t, sets_none, &mut used);
         }
         if blurs || used.iter().any(|n| n == "IFS") {
             self.blur();
         }
         self.vars.retain(|(n, _)| !used.contains(n));
+        self.programs.retain(|(n, _)| !used.contains(n));
         let export = cmd.words.first().is_some_and(|w| w == "export") && cmd.words.len() > 1;
         if sure && !self.blurred.get() && cmd.words[export as usize..].iter().all(|w| assignment(w).is_some()) {
             for (w, &quoted) in cmd.words.iter().zip(&cmd.quoted).skip(export as usize) {
                 let Some((name, value)) = w.split_once('=') else { continue };
                 let once = used.iter().filter(|n| *n == name).count() == 1 && !self.named.borrow().contains(name);
                 // Never `INPUT`: `$INPUT` is read as the input of `xargs` or `parallel`.
-                if once && !shell_sets(name) && name != &INPUT[1..] && literal_value(value, quoted) {
-                    self.vars.push((name.to_string(), value.to_string()));
+                if once && !shell_sets(name) && name != &INPUT[1..] {
+                    if literal_value(value, quoted) {
+                        self.vars.push((name.to_string(), value.to_string()));
+                    }
+                    if literal_program(value) {
+                        self.programs.push((name.to_string(), value.to_string()));
+                    }
                 }
             }
         }
@@ -197,16 +235,20 @@ impl Dirs {
     pub(super) fn blur(&mut self) {
         self.blurred.set(true);
         self.vars.clear();
+        self.programs.clear();
     }
 
-    /// Adds the names `text` has to `used`, but those it reads (`$W`, `${W}`). False when it expands anything but a
-    /// known variable or `$HOME`.
-    pub(super) fn names_in(&self, text: &str, used: &mut Vec<String>) -> bool {
+    /// Adds the names `text` has to `used`, but those it reads (`$W`, `${W}`). A known program it reads adds the names in
+    /// its value (`N=M; read $N`), without its own when the command sets none (`sets_none`: `uv=uv; echo $uv`). False
+    /// when it expands anything but a known variable, `$HOME` or a number (`$?`).
+    pub(super) fn names_in(&self, text: &str, sets_none: bool, used: &mut Vec<String>) -> bool {
         let mut rest = text;
         while let Some(at) = rest.find(|c: char| starts_name(c) || matches!(c, '$' | '`')) {
             rest = &rest[at..];
+            let before = &text[..text.len() - rest.len()];
             let read = rest.strip_prefix('$');
-            let braced = read.and_then(|r| r.strip_prefix('{'));
+            // `${=W}` is zsh's `$W` split at blanks.
+            let braced = read.and_then(|r| r.strip_prefix('{')).map(|r| r.strip_prefix('=').unwrap_or(r));
             let name_end = |r: &str| r.find(|c: char| !starts_name(c)).unwrap_or(r.len());
             let (name, after) = match (read, braced) {
                 (_, Some(r)) => match r.split_once('}') {
@@ -214,17 +256,42 @@ impl Dirs {
                     _ => return false,
                 },
                 (Some(r), None) if r.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => r.split_at(name_end(r)),
+                // The shell's numbers name no variable.
+                (Some(r), None) if r.starts_with(['?', '#', '$', '!']) => ("", &r[1..]),
                 (Some(_), None) => return false,
                 _ if rest.starts_with('`') => return false,
                 _ => {
                     let (n, a) = rest.split_at(name_end(rest));
-                    used.push(n.to_string());
+                    // The `C` of `git -C <path>` is an option, never the variable `C`.
+                    let option = n == "C" && before.strip_suffix('-').is_some_and(|b| b.is_empty() || b.ends_with(char::is_whitespace)) && (a.is_empty() || a.starts_with(char::is_whitespace));
+                    if !option {
+                        used.push(n.to_string());
+                    }
                     rest = a;
                     continue;
                 }
             };
-            if name != "HOME" && !self.vars.iter().any(|(n, _)| n == name) {
+            // zsh reads a part of the value (`$W:t`, `$W[2]`), which may be any name.
+            if braced.is_none() && !name.is_empty() && (after.starts_with('[') || after.strip_prefix(':').is_some_and(|a| a.starts_with(|c: char| c.is_ascii_alphabetic()))) {
                 return false;
+            }
+            if name != "HOME" && !self.vars.iter().any(|(n, _)| n == name) {
+                // The shell joins it to what it touches, into another name (`read M$?`, `read M$N`).
+                if before.ends_with(starts_name) || after.starts_with(|c: char| starts_name(c) || matches!(c, '$' | '`')) {
+                    return false;
+                }
+                if !name.is_empty() {
+                    let Some((_, value)) = self.programs.iter().find(|(n, _)| n == name) else { return false };
+                    let work = self.work.get() + value.len();
+                    if work > MAX_WORK {
+                        return false;
+                    }
+                    self.work.set(work);
+                    // A literal value: it reads no variable but `$HOME`.
+                    let mut names = vec![];
+                    self.names_in(value, sets_none, &mut names);
+                    used.extend(names.into_iter().filter(|n| !sets_none || n != name));
+                }
             }
             rest = after;
         }
@@ -250,6 +317,132 @@ impl Dirs {
             let (key, value) = word.split_once('=')?;
             Some(format!("{key}={}", self.known(value)?))
         })
+    }
+
+    /// `cmd` with the literal command its program's variable surely holds put in, as the shell splits it (`M="uv run x.py";
+    /// ${=M} a` is `uv run x.py a`), and the same for the text `eval` or `trap` runs (`eval "$T"`). None when it runs no
+    /// such variable, when a kill or a program Loft can't watch is among its words (the kill scan reads the command as
+    /// written, so it wouldn't see that one), and when it may do more than the guard can tell (`unsure_program`).
+    pub(super) fn with_program(&self, cmd: &Cmd) -> Option<Cmd> {
+        if cmd.defines || cmd.arith || self.programs.is_empty() {
+            return None;
+        }
+        let mut out = cmd.clone();
+        let mut followed = false;
+        // The value may be a wrapper of another one (`$E $G status`). Each turn uses up one of the command's variables.
+        loop {
+            let Run::Words(words) = unwrap(&out.words, &mut false) else { break };
+            let at = out.words.len() - words.len();
+            let Some(name) = words.first() else { break };
+            if matches!(name.as_str(), "eval" | "trap") {
+                for i in at + 1..out.words.len() {
+                    if let Some(value) = self.program_in(&out, i) {
+                        self.work.set(self.work.get() + value.len());
+                        out.words[i] = value.to_string();
+                        followed = true;
+                    }
+                }
+                break;
+            }
+            let Some(value) = self.program_in(&out, at) else { break };
+            // zsh splits `${=M}` in quotes too; a quoted value with a blank is one word, which names no program.
+            if out.quoted[at] && value.contains(' ') && !out.words[at].starts_with("${=") {
+                break;
+            }
+            self.work.set(self.work.get() + value.len());
+            let parts: Vec<String> = value.split_whitespace().map(String::from).collect();
+            let n = parts.len();
+            out.words.splice(at..=at, parts);
+            out.live.splice(at..=at, vec![false; n]);
+            // What a variable holds is never a keyword.
+            out.quoted.splice(at..=at, vec![true; n]);
+            out.plain.splice(at..=at, vec![true; n]);
+            followed = true;
+        }
+        let stops = |text: &String| text.split(|c| !starts_name(c)).any(|w| kill_program(w).is_some() || unwatched_program(w).is_some());
+        (followed && !out.words.iter().chain([&out.stdin]).any(stops) && !self.unsure_program(&out)).then_some(out)
+    }
+
+    /// Whether `cmd`, with its program put in, may still do what the guards only see when it is written out:
+    /// - run a shell, whose script (piped in, too) the kill scan reads from the text (`echo 'kill 1' | $M bash`);
+    /// - give git or a build tool its folder by a word the guard can't read, where it lets the literal command run
+    ///   (`npm install $K`, `git -c $K=x checkout .`). A tool that is only among the words (`eval "$A" "$K"`,
+    ///   `watch npm install $K`, `find -exec`) takes no word from an expansion at all.
+    fn unsure_program(&self, cmd: &Cmd) -> bool {
+        const TOOLS: &[&str] = &["git", "cargo", "npm", "pnpm", "yarn", "bun", "xcodebuild"];
+        // Git subcommands whose arguments name no other checkout, and run nothing, besides the ones that only read.
+        const PLAIN: &[&str] = &["add", "branch", "checkout", "cherry-pick", "commit", "merge", "mv", "pull", "push", "reset", "restore", "revert", "rm", "stash", "switch", "tag"];
+        // `inside`: the command runs is among the words or in a text (`eval "$M" bash`, `watch`, `find -exec`).
+        let (words, inside) = match unwrap(&cmd.words, &mut false) {
+            Run::Words(words) => (words, words.first().is_some_and(|n| matches!(program(n).as_str(), "eval" | "trap" | "find" | "fd"))),
+            Run::Text(..) => (&[][..], true),
+        };
+        let (name, args) = words.split_first().map_or((String::new(), words), |(n, a)| (program(n), a));
+        let unread = |a: &String| folder_expands(a) && self.known_word(a).is_none();
+        if name == "git" {
+            // Git's own options come before its subcommand, some with a value in the next word.
+            let mut sub = 0;
+            while let Some(o) = args.get(sub).filter(|a| a.starts_with('-')) {
+                sub += if GIT_VALUED.contains(&o.as_str()) { 2 } else { 1 };
+            }
+            if args.get(sub).is_some_and(|s| PLAIN.contains(&s.as_str()) || git_reads(s, &[])) {
+                return cmd.words[..cmd.words.len() - args.len() + sub].iter().any(unread);
+            }
+        }
+        // Each program a word may name, also inside text (`watch 'npm install'`, `--split-string=bash`, `-Sbash`).
+        let parts = cmd.words.iter().flat_map(|w| w.split(|c: char| !c.is_alphanumeric() && !"._-/\\:".contains(c)));
+        let parts = parts.map(|n| if n.starts_with('-') { n.split_once('S').map_or("", |(_, s)| s) } else { n });
+        let names: Vec<&str> = parts.filter(|n| !n.is_empty()).collect();
+        // A shell the kill scan can't read, and `cmd`, only where they run: `--squash` and `cmd` may be arguments. So may
+        // `start` (`$M start`), and what it runs is caught by its own word.
+        let other = |n: &str| unread_shell(n) || program(n) == "cmd";
+        if names.iter().any(|n| shell_name(&program(n)) || (inside && other(n))) || other(&name) || name == "start" {
+            return true;
+        }
+        match name.as_str() {
+            // `xcodebuild -project $D/x` isn't followed even when `D` is known.
+            "cargo" | "npm" | "pnpm" | "yarn" | "bun" | "git" => cmd.words.iter().any(unread),
+            _ => names.iter().any(|n| TOOLS.contains(&program(n).as_str())) && cmd.words.iter().any(|a| folder_expands(a)),
+        }
+    }
+
+    /// The literal command the variable that is the whole word `at` of `cmd` holds (`$M`, `${M}`, zsh's `${=M}`). None
+    /// past `MAX_WORK`.
+    fn program_in(&self, cmd: &Cmd, at: usize) -> Option<&str> {
+        let name = cmd.words[at].strip_prefix('$').filter(|_| cmd.plain[at])?;
+        let name = match name.strip_prefix('{') {
+            Some(n) => n.strip_suffix('}').map(|n| n.strip_prefix('=').unwrap_or(n))?,
+            None => name,
+        };
+        let value = &self.programs.iter().find(|(n, _)| n == name)?.1;
+        (self.work.get() + value.len() <= MAX_WORK).then_some(value)
+    }
+
+    /// Each folder a command may run in here, past the folders `env -C` gives it. None when the guard can't tell one.
+    pub(super) fn places(&self, chdir: &[&str], follow: bool) -> Option<Vec<PathBuf>> {
+        if self.blind.is_some() || self.redefined.is_some() {
+            return None;
+        }
+        let places = std::iter::once(self.cwd.clone()).chain(self.maybe.iter().cloned().map(Some));
+        let enter = |cwd| {
+            let mut at = Dirs { cwd, ..self.clone() };
+            at.enter(chdir, follow, "env");
+            at.cwd
+        };
+        places.map(enter).collect()
+    }
+
+    /// The Change for `words`, whose program is a variable's: the hook refuses it when each folder it may run in is in
+    /// the agents' workspaces, and Loft asks when one isn't, or the guard can't tell.
+    pub(super) fn variable_program(&self, words: &[String], chdir: &[&str], follow: bool) -> Change {
+        let places = self.places(chdir, follow);
+        let outside = |p: &&PathBuf| !crate::storage::holds_in(&real(p.to_path_buf()), &self.storage);
+        let (mark, folder) = match &places {
+            Some(p) => p.iter().find(outside).map_or((VARIABLE_HERE, p.first()), |p| (VARIABLE, Some(p))),
+            None => (VARIABLE, None),
+        };
+        let folder = folder.or(self.cwd.as_ref()).or(self.start.as_ref()).cloned().unwrap_or_default();
+        Change { folder: outermost_checkout(&folder), command: format!("{mark}: {}", shown(words)) }
     }
 
     /// The folders the shell has been in during the command that it may go back to (`cd -`, `popd`), or may be in.
@@ -286,6 +479,26 @@ pub(super) fn literal_value(value: &str, quoted: bool) -> bool {
     rest.chars().all(|c| c.is_alphanumeric() || "/._-+@%,:".contains(c))
 }
 
+/// Whether `value`, assigned to a variable, is a command the guard reads the same from the variable as written out: plain
+/// words with nothing the shell expands, quotes or splits at but blanks. Not one that runs what the shell or the guards
+/// take from the text itself (a keyword, a builtin, an assignment), or with a shell, whose script the kill scan reads.
+pub(super) fn literal_program(value: &str) -> bool {
+    const OTHERS: &[&str] = &["function", "for", "foreach", "select", "case", "command", ".", "set", "shift", "read", "cmd", "start"];
+    let words: Vec<String> = value.split_whitespace().map(String::from).collect();
+    // The words up to the program, past its wrappers: after it, `start` or `exec` is an argument (`npm start`).
+    let runs = match unwrap(&words, &mut false) {
+        Run::Words(past) => (words.len() - past.len() + 1).min(words.len()),
+        Run::Text(..) => words.len(),
+    };
+    let taken = |w: &String| {
+        let listed = |n: &str| KEYWORDS.contains(&n) || BUILTINS.contains(&n) || OTHERS.contains(&n);
+        listed(w) || listed(&program(w)) || assignment(w).is_some() || unread_shell(w)
+    };
+    let shell = |w: &String| shell_name(&program(w));
+    let rest = value.strip_prefix("$HOME/").unwrap_or(value);
+    !value.starts_with(['-', ' ']) && !value.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || " /._-+@%,:=".contains(c)) && !words[..runs].iter().any(taken) && !words.iter().any(shell)
+}
+
 /// A command's words as the agent wrote them, near enough to name it: the lexer keeps a `$( )` or backticks as a bare
 /// `$`, shown as `$(…)`.
 pub(super) fn shown(words: &[String]) -> String {
@@ -310,16 +523,17 @@ pub(super) fn shown(words: &[String]) -> String {
 pub(crate) fn checkout_changes(command: &str, cwd: &Path, ceiling: &[PathBuf]) -> Vec<Change> {
     let mut found = vec![];
     let start = Some(cwd.to_path_buf());
+    let storage = ceiling.first().map(|c| real(c.clone())).unwrap_or_default();
     let ceiling: Vec<PathBuf> = ceiling.iter().filter(|c| c.is_absolute()).map(|c| real(c.clone())).collect();
     let ceiling = if plain_git(command, cwd, &ceiling) { ceiling } else { vec![] };
-    changes(command, &mut Dirs { start: start.clone(), cwd: start, ceiling, ..Default::default() }, 0, &mut found);
+    changes(command, &mut Dirs { start: start.clone(), cwd: start, ceiling, storage, ..Default::default() }, 0, &mut found);
     let mut out: Vec<Change> = vec![];
     for c in found {
         // A symlink into a user's checkout counts as that checkout.
-        let too_complex = c.unchecked();
+        let kind = (c.unchecked(), c.refused());
         let folder = real(c.folder);
-        // Each folder once, and the ask of a command too deep to follow once besides.
-        if !out.iter().any(|o| o.unchecked() == too_complex && (too_complex || o.folder == folder)) {
+        // Each folder once, and besides, once each, the ask of a command Loft can't check and a refusal.
+        if !out.iter().any(|o| (o.unchecked(), o.refused()) == kind && (kind.0 || o.folder == folder)) {
             out.push(Change { folder, ..c });
         }
     }
@@ -332,6 +546,11 @@ pub(crate) fn checkout_changes(command: &str, cwd: &Path, ceiling: &[PathBuf]) -
 /// The command of the Change a command gets when its shell text nests deeper than `MAX_DEPTH`. After a `cd` the guard
 /// can't place, it is followed by that `cd`: `(too complex for Loft to check): cd $X`.
 pub(super) const TOO_COMPLEX: &str = "(too complex for Loft to check)";
+
+/// The command of the Change for a program from a variable (`(program from a variable): $T commit`): Loft asks. In the
+/// agent's workspace it is `VARIABLE_HERE`, which the hook refuses without asking.
+pub(super) const VARIABLE: &str = "(program from a variable)";
+pub(super) const VARIABLE_HERE: &str = "(program from a variable, in the workspace)";
 
 /// Shell text nested deeper than this (`sh -c "eval '...'"`, or `$( )` and backticks in one another) isn't scanned: a kill there runs, and a command there asks.
 /// It keeps the hook from running on and on.
@@ -369,14 +588,20 @@ pub(super) fn run(cmds: &[Cmd], dirs: &mut Dirs, depth: usize, out: &mut Vec<Cha
     // A trap's text may run wherever the shell is by then: before each command, and at the end
     // (`trap 'git reset --hard' EXIT; cd x`). Its moves stay in it: after `trap 'cd x' DEBUG`, a command isn't read
     // as in x. A variable in it (`trap 'cd $W' EXIT`) blurs them all when the trap is set (`note`), so it follows none.
-    let traps = |dirs: &Dirs, out: &mut Vec<Change>| {
-        for t in &dirs.traps {
-            changes(t, &mut Dirs { traps: vec![], ..dirs.clone() }, depth + 1, out);
+    // One a function it runs may set (`f() { W=x; }; trap f DEBUG`) isn't known here either.
+    let traps = |dirs: &mut Dirs, out: &mut Vec<Change>| {
+        for t in dirs.traps.clone() {
+            let mut inner = Dirs { traps: vec![], ..dirs.clone() };
+            changes(&t, &mut inner, depth + 1, out);
+            dirs.vars.retain(|v| inner.vars.contains(v));
+            dirs.programs.retain(|v| inner.programs.contains(v));
         }
     };
     let mut since = (out.len(), None);
     // A function's body is read where it's called, not where it's defined: the commands up to here are its body.
     let mut body_end = 0;
+    // The commands, with the program each runs from a variable the guard knows put in (`with_program`).
+    let mut read = std::borrow::Cow::Borrowed(cmds);
     for (i, cmd) in cmds.iter().enumerate() {
         if i < body_end {
             continue;
@@ -414,15 +639,27 @@ pub(super) fn run(cmds: &[Cmd], dirs: &mut Dirs, depth: usize, out: &mut Vec<Cha
             let dollars = at.iter().flat_map(|c| &c.words).map(|w| w.matches('$').count()).sum::<usize>();
             let at: std::rc::Rc<[Cmd]> = at.into();
             let names = cmd.words.iter().skip_while(|w| KEYWORDS.contains(&w.as_str()) || *w == "function").take_while(|w| !KEYWORDS.contains(&w.as_str()));
-            dirs.functions.extend(names.map(|n| (n.clone(), at.clone(), work, dollars)));
+            for n in names {
+                // zsh runs these itself, like a trap: `TRAPDEBUG() { … }`, and `chpwd` after each `cd`.
+                if n.starts_with("TRAP") || n == "chpwd" {
+                    dirs.traps.push(n.clone());
+                }
+                dirs.functions.push((n.clone(), at.clone(), work, dollars));
+            }
             body_end = i + body.end;
             continue;
         }
-        let sure = !cmd.maybe && !dirs.unsure && !piped(cmds, cmd);
-        dirs.note(cmd, sure);
-        // A variable `note` knows is followed where the command runs in the text's order, even if it may not run
+        // A variable the guard knows is followed where the command runs in the text's order, even if it may not run
         // (`a && cd $W`): not in a loop or a function's body, which may run after a later command changed it.
         let follow = !cmd.later && !dirs.later;
+        // The shell reads the program's variable before the command runs: before `note`.
+        let followed = follow.then(|| dirs.with_program(cmd)).flatten();
+        let sure = !cmd.maybe && !dirs.unsure && !piped(cmds, cmd);
+        dirs.note(cmd, followed.as_ref(), sure);
+        if let Some(c) = followed {
+            read.to_mut()[i] = c;
+        }
+        let (cmds, cmd) = (&*read, &read[i]);
         let all = &cmd.words;
         // `export GIT_DIR=x`, `declare -x GIT_DIR=x`, `GIT_DIR=x;`, also past keywords and wrappers (`{ export …`,
         // `then GIT_DIR=x`, `builtin export …`): later git commands use that folder.
@@ -536,6 +773,7 @@ pub(super) fn run(cmds: &[Cmd], dirs: &mut Dirs, depth: usize, out: &mut Vec<Cha
             }
             continue;
         }
+        let chdir = env_chdir(&all[..all.len() - words.len()]);
         // A shell the guard doesn't read (`tcsh -c 'cd x; …'`, `fish --command`): what it runs is unknown, whatever its flags.
         // So is a command word from an expansion (`$X -C d reset`), braces or a glob (`pnpm{,} install`, `/bin/p*`).
         if (!shell_name(&program(name.trim_start_matches('='))) && unread_shell(name)) || expands(name) || (live.first().copied().unwrap_or(false) && !matches!(name.as_str(), "[" | "[[")) {
@@ -544,7 +782,11 @@ pub(super) fn run(cmds: &[Cmd], dirs: &mut Dirs, depth: usize, out: &mut Vec<Cha
             // command in any checkout. Not a program in a folder from one (`$HOME/.cargo/bin/cargo`).
             let named = name.trim_start_matches('=');
             let var = named.strip_prefix('$').is_some_and(|v| v.starts_with(|c: char| starts_name(c) || "{@*".contains(c))) && (base(named).contains('$') || named.contains('='));
-            if var {
+            // The input of `xargs`, `parallel` or `find` isn't a variable the agent can write out.
+            let input = named.strip_prefix(INPUT).is_some_and(|r| !r.starts_with(starts_name));
+            if var && !input {
+                out.push(dirs.variable_program(words, &chdir, follow));
+            } else if var {
                 let from = dirs.cwd.clone().or(dirs.start.clone()).unwrap_or_default();
                 out.push(Change { folder: outermost_checkout(&from), command: format!("{TOO_COMPLEX}: {}", shown(words)) });
             }
@@ -556,7 +798,6 @@ pub(super) fn run(cmds: &[Cmd], dirs: &mut Dirs, depth: usize, out: &mut Vec<Cha
         // a builtin only as written (`program`).
         let prog = program(base(name.trim_start_matches('=')));
         let name = prog.as_str();
-        let chdir = env_chdir(&all[..all.len() - words.len()]);
         // Another program's `cd` or `eval` (`env cd x`, `/x/eval`) runs nothing in this shell: it doesn't move it.
         let builtin = shell_builtin(&all[..all.len() - words.len()], &cmd.quoted, &words[0]);
         let moved = dirs.moved;
@@ -663,6 +904,7 @@ pub(super) fn run(cmds: &[Cmd], dirs: &mut Dirs, depth: usize, out: &mut Vec<Cha
                     let mut inner = dirs.clone();
                     inner.enter(&chdir, follow, &shown(&all[..all.len() - words.len()]));
                     inner.vars.clear();
+                    inner.programs.clear();
                     for v in vars.iter().filter_map(|v| git_env_value(v)) {
                         inner.set_git_env(v, false);
                     }
@@ -1342,7 +1584,7 @@ pub(super) fn git_changes(outer: &mut Dirs, vars: &[&String], args: &[String], l
         i += 1;
         let a = a.as_str();
         let value = |o: &str| a.strip_prefix(o).and_then(|r| r.strip_prefix('='));
-        let takes_value = matches!(a, "-C" | "--work-tree" | "--git-dir" | "-c" | "--namespace" | "--config-env" | "--super-prefix");
+        let takes_value = GIT_VALUED.contains(&a);
         // A variable, a substitution, a glob or braces in a folder option: the shell tells git where, the guard can't.
         let dir_option = matches!(a, "-C" | "--work-tree" | "--git-dir");
         let dir_value = if dir_option { args.get(i).map(|(d, live)| (d.as_str(), *live)) } else { value("--work-tree").or(value("--git-dir")).map(|d| (d, args[i - 1].1)) };
@@ -1407,7 +1649,7 @@ pub(super) fn git_changes(outer: &mut Dirs, vars: &[&String], args: &[String], l
                 *lost = true;
                 return give_up(&dirs, &hidden, None, lost);
             }
-            "--namespace" | "--config-env" | "--super-prefix" => i += 1,
+            _ if takes_value => i += 1,
             o if o.starts_with('-') => {}
             sub => break sub,
         }
@@ -1478,7 +1720,7 @@ pub(super) fn named_folders(dirs: &Dirs, vars: &[&String], args: &[String]) -> V
         match a {
             "-C" | "--work-tree" | "--git-dir" => values.extend(it.next()),
             "-c" => values.extend(it.next().and_then(|c| c.split_once('=')).filter(|(k, _)| k.eq_ignore_ascii_case("core.worktree")).map(|(_, v)| v)),
-            "--namespace" | "--config-env" | "--super-prefix" => drop(it.next()),
+            _ if GIT_VALUED.contains(&a) => drop(it.next()),
             _ => match a.strip_prefix("--work-tree=").or(a.strip_prefix("--git-dir=")) {
                 Some(v) => values.push(v),
                 None if a.starts_with('-') || expands(a) => {}

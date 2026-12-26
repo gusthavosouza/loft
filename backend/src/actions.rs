@@ -1562,7 +1562,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_billing_account_presumes_free_until_the_user_picks_a_plan_and_the_pick_outlives_a_restart() {
-        let st = crate::tasks::tests::state();
+        let st = crate::tasks::tests::state_on_file();
         let fake = crate::github::tests::own_fake(&st);
         project(&st, "app", Some("https://github.com/plans/app"));
         // An account of a repo Loft knows is listed before any repo of it is read.

@@ -261,7 +261,7 @@ struct UpdatesSettings: View {
         Section("Updates") {
             Toggle("Update automatically", isOn: $auto)
                 .accessibilityLabel("Update automatically").accessibilityIdentifier("autoUpdateToggle")
-            Text("Checks for new commits every minute. Installs once no agent is running, then restarts.").font(.caption).foregroundStyle(.secondary)
+            Text("Checks for new commits every minute. Installs once no agent is running, then restarts once the CI runs under way end.").font(.caption).foregroundStyle(.secondary)
             if let status, let view = status.view { statusRow(status, view) }
             if auto { updateFrom }
         }
@@ -293,7 +293,7 @@ struct UpdatesSettings: View {
             .accessibilityLabel("Update: \(view.label), \(s.runningOn)")
             .accessibilityIdentifier("updateStatus")
             Spacer()
-            if s.phase == "restart" {
+            if s.offersRestart {
                 let working = busy || sent == "restart"
                 Button(working ? "Restarting…" : "Restart") { Task { await act("restart") { try await store.restart() } } }
                     .disabled(s.restartDisabled(busy: working) || !store.canWrite)
