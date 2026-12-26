@@ -7,14 +7,19 @@ public struct AgentCommand: Codable, Identifiable, Hashable, Sendable {
     /// `passthrough` (sent to the CLI as the message), `loft` (Loft runs it) or `terminal` (can't run here).
     public let tag: String
     public let reason: String?
+    /// The arguments it takes, as its author wrote them (`BRANCH=<name>`); nil when it doesn't say, or from an older server.
+    public let args: String?
     public var id: String { name }
     public var isTerminal: Bool { tag == "terminal" }
+    /// Why a terminal command can't run.
+    var terminalNote: String { "\(name) can't run here. \(reason ?? "Claude Code runs it only in its own terminal app.")" }
 
-    public init(name: String, description: String, tag: String, reason: String? = nil) {
+    public init(name: String, description: String, tag: String, reason: String? = nil, args: String? = nil) {
         self.name = name
         self.description = description
         self.tag = tag
         self.reason = reason
+        self.args = args
     }
 }
 
@@ -44,6 +49,21 @@ public enum CommandQuery {
     /// The text once a command is picked: it waits for its arguments, so Enter sends it.
     public static func insert(_ c: AgentCommand) -> String { c.name + " " }
 
+    /// The composer's line once a command is in the field, picked or typed: why a terminal one can't run, or the
+    /// arguments one waits for. Nil while the menu is up, and for any other command.
+    public static func hint(for text: String, commands: [AgentCommand]) -> String? {
+        let t = text.drop { $0.isWhitespace }
+        guard t.first == "/", let end = t.firstIndex(where: \.isWhitespace), let c = find(String(t[..<end]), in: commands) else { return nil }
+        if c.isTerminal { return c.terminalNote }
+        guard let args = c.args, t[end...].allSatisfy(\.isWhitespace) else { return nil }
+        return "Add \(args), then send."
+    }
+
+    /// The command typed as `word`, in any case: a user's own can have capitals. Its exact name wins.
+    private static func find(_ word: String, in commands: [AgentCommand]) -> AgentCommand? {
+        commands.first { $0.name == word } ?? commands.first { $0.name.lowercased() == word.lowercased() }
+    }
+
     /// What sending a message that starts with a command does.
     public enum Action: Equatable {
         case chat(String)
@@ -70,10 +90,12 @@ public enum CommandQuery {
         let parts = t.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         let word = parts[0].lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        guard let c = commands.first(where: { $0.name == word }) else {
+        guard let c = find(String(parts[0]), in: commands) else {
             // "/usr/bin is odd" is text; a bare "/nope" is a mistyped command.
             return rest.isEmpty ? .unknown(word) : nil
         }
+        // Before the names: on Codex, Loft's own /compact and /resume are terminal-only.
+        if c.isTerminal { return .terminal(c.terminalNote) }
         switch word {
         case "/clear": return .clear
         case "/compact": return .compact(rest)
@@ -84,9 +106,7 @@ public enum CommandQuery {
         case "/loop": return .loop(rest)
         case "/schedule": return .schedule(rest)
         case _ where info.contains(word): return .info(name: String(word.dropFirst()), arg: rest)
-        default:
-            if c.isTerminal { return .terminal("\(c.name) can't run here. \(c.reason ?? "Claude Code runs it only in its own terminal app.")") }
-            return .chat(rest.isEmpty ? word : "\(word) \(rest)")
+        default: return .chat(rest.isEmpty ? c.name : "\(c.name) \(rest)")
         }
     }
 

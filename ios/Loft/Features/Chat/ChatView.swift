@@ -380,7 +380,7 @@ struct ChatView: View {
             }
         }
         .navigationTitle(agent.name)
-        .task(id: "\(agentId)-\(agent.running)") { commands = await store.commands(agentId) }
+        .task(id: "\(agentId)-\(agent.running)-\(agent.harness ?? "")") { commands = await store.commands(agentId) }
         // Undo on Talk's status screen: the text comes back to this message box (the chat stays the same view).
         .onChange(of: VoicePresentation.shared.returnedText, initial: true) { _, t in
             guard let t, VoicePresentation.shared.statusAgentId == agentId else { return }

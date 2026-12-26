@@ -263,10 +263,13 @@ struct ComposerView: View {
                 .accessibilityIdentifier("sendButton")
                 .sensoryFeedback(.impact(weight: .light), trigger: store.pending.count) { old, new in new > old }
             }
-            // `/grill-ui ` waiting for its topic says what to add, as a quiet line like the web's.
+            // `/grill-ui ` waiting for its topic says what to add, as a quiet line like the web's; so does a command
+            // waiting for its arguments, and a terminal-only one says why it can't run.
             Group {
                 if UIGrillRoute.awaitsTopic(text) {
                     Text(UIGrillRoute.hint).foregroundStyle(.secondary)
+                } else if let hint = CommandQuery.hint(for: text, commands: commands) {
+                    Text(hint).foregroundStyle(.secondary)
                 } else {
                     Text("/ commands · @ agents and files · # specs, issues and PRs").foregroundStyle(.tertiary)
                 }
