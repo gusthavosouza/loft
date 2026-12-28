@@ -149,6 +149,27 @@ test("⌥M again closes it, and a held key doesn't flicker", async () => {
   assert.equal(document.activeElement, box);
 });
 
+test("a click between the choices keeps the keys working, and / closes it for the chat box", async () => {
+  harnesses = [claude("Opus 9.2")];
+  const { button, box, menu } = await chat();
+  act(() => button.click());
+  act(() => (menu() as HTMLElement).focus());
+  assert.equal(document.activeElement, menu(), "the panel itself takes the focus");
+  press("ArrowDown");
+  assert.equal(focused(), "Claude Code");
+  press("/");
+  assert.equal(document.activeElement, box);
+  assert.equal(menu(), null);
+});
+
+test("Settings says when an older binding holds the model's keys", async () => {
+  localStorage.setItem("loft:shortcut:next", "Alt+M");
+  const { ShortcutSettings } = await vite.ssrLoadModule("/src/pages/Settings.tsx");
+  const div = await mount(h(ShortcutSettings));
+  assert.match(div.textContent!, /already does “Next agent that needs you”, so “Choose the model in a chat” has no keys/);
+  localStorage.removeItem("loft:shortcut:next");
+});
+
 test("a harness that isn't installed says so and can't be picked; an installed one shows its models", async () => {
   harnesses = [claude("Opus 9.2"), codex(false)];
   const { button, menu } = await chat();

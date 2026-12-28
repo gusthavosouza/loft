@@ -125,9 +125,13 @@ export function ModelPicker({ agent, onError }: { agent: Agent; onError: (e: str
           ref={panel}
           role="menu"
           aria-label="Model"
+          // A click between the choices keeps the focus in the panel, so the keys still work.
+          tabIndex={-1}
           onKeyDown={onKeyDown}
+          // `/` takes the focus to the chat box.
+          onBlur={(e) => e.relatedTarget && !box.current?.contains(e.relatedTarget) && setOpen(false)}
           style={{ maxHeight: maxH }}
-          className="absolute bottom-full right-0 z-50 mb-2 w-[22rem] overflow-y-auto overscroll-contain rounded-2xl border border-line-strong bg-ink-800/95 p-2 text-fg shadow-xl backdrop-blur max-sm:w-[calc(100vw-3rem)]"
+          className="absolute bottom-full right-0 z-50 mb-2 w-[22rem] overflow-y-auto overscroll-contain rounded-2xl border border-line-strong bg-ink-800/95 p-2 text-fg shadow-xl outline-none backdrop-blur max-sm:w-[calc(100vw-3rem)]"
         >
           <Group label="Harness">
             <Segments>

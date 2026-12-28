@@ -382,7 +382,7 @@ function Spend() {
 }
 
 /** The keyboard shortcuts: ⌘K, ⌘J and ⌥M can be recorded anew or reset, kept in this browser and used at once (no Save needed); the rest are fixed. */
-function ShortcutSettings() {
+export function ShortcutSettings() {
   const offers = useOffered();
   const [combos, setCombos] = useState(loadCombos);
   const [listening, setListening] = useState<Rebindable | null>(null);
@@ -422,6 +422,10 @@ function ShortcutSettings() {
     };
   }, [listening]);
 
+  // One bound before another shortcut came with the same default: the first in the list wins.
+  const second = REBINDABLE.find((r, i) => REBINDABLE.indexOf(comboTaken(r.id, combos[r.id], combos) ?? r) < i);
+  const clash = second && `${formatCombo(combos[second.id])} already does “${comboTaken(second.id, combos[second.id], combos)!.label}”, so “${second.label}” has no keys. Record others for one of them.`;
+
   return (
     <div className="space-y-3">
       {REBINDABLE.map((r) => (
@@ -439,7 +443,7 @@ function ShortcutSettings() {
         </div>
       ))}
       <span className="block text-[11.5px] text-fg-3">
-        {hint ?? "Work anywhere, even while typing. Kept in this browser."}
+        {hint ?? clash ?? "Work anywhere, even while typing. Kept in this browser."}
       </span>
       <ul className="space-y-2 border-t border-line pt-3">
         {fixedShortcuts(offers).map((f) => (

@@ -224,7 +224,10 @@ fn claude_models_in(out: &str) -> Option<Vec<Named>> {
 
 /// Asks Claude Code for its models: the request an SDK opens a session with, which it answers without a prompt. It keeps
 /// no session and reads none of the user's settings, so none of their hooks or MCP servers run.
-async fn ask(state: &AppState) -> anyhow::Result<Vec<Named>> {
+///
+/// It's stopped once it answered or `limit` passed, with every process it started: `claude` may be a wrapper, whose own
+/// children would outlive it and hold its output open.
+async fn ask(state: &AppState, limit: Duration) -> anyhow::Result<Vec<Named>> {
     let mut cmd = crate::sys::async_command(crate::sys::program(&state.settings.get().claude_bin));
     cmd.current_dir(&state.cfg.storage_dir)
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
@@ -234,18 +237,45 @@ async fn ask(state: &AppState) -> anyhow::Result<Vec<Named>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let run = async {
-        let mut child = cmd.spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            let line = json!({ "type": "control_request", "request_id": "1", "request": { "subtype": "initialize" } });
-            // One too old to read it may be gone already: what it printed says so.
-            let _ = stdin.write_all(format!("{line}\n").as_bytes()).await;
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(crate::job::CREATION_FLAGS);
+    let mut child = cmd.spawn()?;
+    #[cfg(windows)]
+    let job = match crate::job::own(&child).await {
+        Ok(j) => j,
+        Err(e) => {
+            let _ = child.wait().await;
+            anyhow::bail!("can't run it: {e}");
         }
-        anyhow::Ok(child.wait_with_output().await?)
     };
-    let out = tokio::time::timeout(ASK_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("it took too long"))??;
-    claude_models_in(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| anyhow::anyhow!("no list of models in its answer"))
+    let said = tokio::time::timeout(limit, answer_of(&mut child)).await;
+    #[cfg(unix)]
+    crate::git_gc::stop_group(&mut child).await;
+    #[cfg(windows)]
+    {
+        job.end();
+        let _ = child.wait().await;
+    }
+    said.map_err(|_| anyhow::anyhow!("it took too long"))?.ok_or_else(|| anyhow::anyhow!("no list of models in its answer"))
+}
+
+/// Sends the question to `child` and reads its output up to the answer.
+async fn answer_of(child: &mut tokio::process::Child) -> Option<Vec<Named>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut stdin = child.stdin.take()?;
+    let question = json!({ "type": "control_request", "request_id": "1", "request": { "subtype": "initialize" } });
+    // One too old to read it may be gone already: what it printed says so.
+    let _ = stdin.write_all(format!("{question}\n").as_bytes()).await;
+    drop(stdin);
+    let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line.contains("control_response") {
+            return claude_models_in(&line);
+        }
+    }
+    None
 }
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -253,6 +283,8 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// How often it's asked again with the same file: which model an alias is can change without an update.
 const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The same while it hasn't said: a busy machine at the start shouldn't cost an hour without versions.
+const RETRY_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Claude Code's file, as an update changes it: where it really is (each version has its own), its size and its date.
 type Binary = (PathBuf, u64, Option<SystemTime>);
@@ -268,17 +300,18 @@ fn binary(bin: &str) -> Option<Binary> {
 struct Watch(Option<(Option<Binary>, tokio::time::Instant)>);
 
 impl Watch {
-    /// Asks Claude Code for its models when it changed since the last time or an hour went by, and tells open pages
-    /// when the names changed. When it can't say, a new one goes back to the names without a version; the one that
+    /// Asks Claude Code for its models when it changed since the last time or an hour went by (less while there are no
+    /// names), and tells open pages when the names changed. When it can't say, a new one goes back to the names without a version; the one that
     /// answered before keeps its own.
     async fn look(&mut self, state: &AppState) {
         let bin = state.settings.get().claude_bin;
         let now = tokio::task::spawn_blocking(move || binary(&bin)).await.unwrap_or_default();
         let same = self.0.as_ref().is_some_and(|(b, _)| *b == now);
-        if same && self.0.as_ref().is_some_and(|(_, at)| at.elapsed() < ASK_EVERY) {
+        let every = if state.claude_models.0.lock().unwrap().is_empty() { RETRY_EVERY } else { ASK_EVERY };
+        if same && self.0.as_ref().is_some_and(|(_, at)| at.elapsed() < every) {
             return;
         }
-        let answer = if now.is_some() { ask(state).await } else { Ok(vec![]) };
+        let answer = if now.is_some() { ask(state, ASK_TIMEOUT).await } else { Ok(vec![]) };
         self.0 = Some((now, tokio::time::Instant::now()));
         let named = match answer {
             Ok(n) => n,
@@ -464,5 +497,54 @@ mod tests {
         watch.look(&st).await;
         assert_eq!(std::fs::read_to_string(st.cfg.root.join("argv")).unwrap().lines().count(), 2, "asked again after an hour");
         assert_eq!(labels(&list(&st))[1], "Opus 9.1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_first_question_that_failed_is_asked_again_within_the_hour() {
+        let st = crate::tasks::tests::state();
+        let mut watch = Watch::default();
+        std::fs::write(st.cfg.root.join("fail"), "").unwrap();
+        install(&st, &format!("[ -e \"$root/fail\" ] && exit 1\n{}", says("Opus 9.1")));
+        watch.look(&st).await;
+        std::fs::remove_file(st.cfg.root.join("fail")).unwrap();
+        watch.look(&st).await;
+        assert_eq!(labels(&list(&st))[1], "Opus", "not at every look");
+        watch.0.as_mut().unwrap().1 -= RETRY_EVERY;
+        watch.look(&st).await;
+        assert_eq!(labels(&list(&st))[1], "Opus 9.1");
+    }
+
+    /// Whether the process whose id the fake wrote to `child` is gone.
+    #[cfg(unix)]
+    async fn child_is_gone(st: &AppState) -> bool {
+        let pid: i32 = std::fs::read_to_string(st.cfg.root.join("child")).unwrap().trim().parse().unwrap();
+        for _ in 0..100 {
+            // SAFETY: no pointers; signal 0 only checks the process is there.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_code_that_hangs_is_stopped_with_what_it_started() {
+        let st = crate::tasks::tests::state();
+        install(&st, "sleep 300 & echo $! > \"$root/child\"; wait");
+        let e = ask(&st, Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!(e.to_string(), "it took too long");
+        assert!(child_is_gone(&st).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_counts_though_a_child_holds_the_output_open() {
+        let st = crate::tasks::tests::state();
+        install(&st, &format!("sleep 300 & echo $! > \"$root/child\"\n{}", says("Opus 9.1")));
+        assert_eq!(ask(&st, Duration::from_secs(60)).await.unwrap()[0].label, "Opus 9.1");
+        assert!(child_is_gone(&st).await);
     }
 }

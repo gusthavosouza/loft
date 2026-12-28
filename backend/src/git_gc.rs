@@ -198,7 +198,7 @@ pub(crate) async fn within(mut cmd: tokio::process::Command, limit: Duration) ->
 /// Ends `child`'s process group: SIGTERM, then SIGKILL to whatever is left after [`GRACE`]; returns once all of it is
 /// gone, or [`GONE`] has passed.
 #[cfg(unix)]
-async fn stop_group(child: &mut tokio::process::Child) {
+pub(crate) async fn stop_group(child: &mut tokio::process::Child) {
     // Not reaped yet (the wait didn't finish), so its PID, and the group's, are still its own.
     let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) else { return };
     // SAFETY: a plain syscall on the group the child leads.
